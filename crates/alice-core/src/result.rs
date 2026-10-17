@@ -277,4 +277,39 @@ mod tests {
             assert!(!s.to_string().is_empty());
         }
     }
+
+    #[test]
+    fn step_2_6_full_field_contract() {
+        // Контракт Шага 2.6: каждый пункт списка спеки представлен в модели.
+        let mut r = OperationResult::<String>::failure("не удалось", "err");
+        r.data.get_or_insert(String::new());
+        let d = std::time::Duration::from_millis(5);
+        let r = r.with_duration(d);
+
+        // статус — различаем 7 состояний (проверено в all_statuses_present)
+        assert_eq!(r.status, OperationStatus::Fail);
+        // полезные данные
+        assert!(r.data.is_some());
+        // сообщение пользователя
+        assert_eq!(r.user_message.as_deref(), Some("не удалось"));
+        // техническая причина ошибки
+        assert_eq!(r.technical_reason.as_deref(), Some("err"));
+        // длительность
+        assert_eq!(r.duration, Some(d));
+        // сведения о повторной попытке
+        assert!(r.retry_hint.is_none());
+        let manual = OperationResult::<()>::failure_retryable("n", "t", "через 2 с");
+        assert!(manual.retry_hint.is_some());
+        // необходимость подтверждения
+        assert_eq!(
+            OperationResult::<()>::confirm_required("требуется подтверждение").status,
+            OperationStatus::ConfirmRequired
+        );
+        // информация о частичном выполнении
+        let partial = OperationResult::partial("данные", "3 из 5");
+        assert_eq!(partial.partial_info.as_deref(), Some("3 из 5"));
+        // запрет превращать ошибку в успех
+        assert!(!r.is_success());
+        assert!(partial.is_success());
+    }
 }
