@@ -92,3 +92,60 @@ fn unknown_arg_is_fatal_error() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("неизвестный аргумент"));
 }
+
+#[test]
+fn unavailable_log_dir_is_fatal() {
+    // Шаг 1.5: недоступный каталог журнала — критическая ошибка с кодом 1
+    // и понятным сообщением, а не «тихий успех» без журнала.
+    let dir = tempfile::tempdir().unwrap();
+    // Файл на месте каталога журнала: create_dir_all обязан отказать.
+    let fake_dir = dir.path().join("logs");
+    std::fs::write(&fake_dir, b"takes dir name").unwrap();
+
+    // Каталог журнала указывается абсолютным путём, чтобы тест не зависел
+    // от рабочего каталога процесса.
+    let config = dir.path().join("alice.toml");
+    let quoted = fake_dir.to_string_lossy().replace('\\', "\\\\");
+    std::fs::write(
+        &config,
+        // TOML-строка с абсолютным путём (обратные слэши экранированы).
+        format!("schema_version = 1\n[log]\ndir = \"{quoted}\"\n"),
+    )
+    .unwrap();
+
+    let output = binary()
+        .arg("--config")
+        .arg(config.to_str().unwrap())
+        .arg("--self-check")
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(1), "нужен код 1, а не успех");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("Критическая ошибка запуска"), "{stderr}");
+    assert!(
+        stderr.contains("журнала") || stderr.contains("Logging"),
+        "нет диагностики каталога журнала: {stderr}"
+    );
+}
+
+#[test]
+fn repeated_run_limits_are_honored() {
+    // Шаг 1.5: повторный запуск в чистом окружении после штатного завершения.
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("nonexistent/alice.toml"); // нет файла — норма
+
+    for run in 0..2 {
+        let output = binary()
+            .arg("--config")
+            .arg(config.to_str().unwrap())
+            .arg("--self-check")
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "запуск #{run} должен быть штатным"
+        );
+    }
+}
