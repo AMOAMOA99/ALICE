@@ -8,6 +8,7 @@ use std::fmt;
 use std::path::Path;
 
 use serde::Deserialize;
+use std::collections::BTreeMap;
 
 /// Версия схемы конфигурации. При изменении структуры — обязательная миграция
 /// (шаг 3.3): бэкап → миграция → проверка → откат при неудаче.
@@ -118,6 +119,9 @@ pub struct AppConfig {
     #[serde(default)]
     /// Слой жизненного цикла (тайм-ауты инициализации и завершения).
     pub lifecycle: LifecycleConfig,
+    #[serde(default)]
+    /// Настройки конкретных модулей: `[modules.<имя>]` (Шаг 3.1).
+    pub modules: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 fn default_profile() -> String {
@@ -145,6 +149,7 @@ impl AppConfig {
                 init_timeout_sec: default_init_timeout_s(),
                 shutdown_timeout_sec: default_shutdown_timeout_s(),
             },
+            modules: BTreeMap::new(),
         }
     }
 

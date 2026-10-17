@@ -9,14 +9,19 @@
 
 pub mod cancel;
 pub mod config;
+pub mod contracts;
+pub mod layers;
 pub mod logging;
 pub mod result;
 pub mod runtime;
+pub mod settings;
 pub mod shutdown;
 pub mod state;
 
 pub use cancel::CancelScope;
 pub use config::{AppConfig, LoadedConfig};
+pub use contracts::{check_compatibility, ContractDescriptor, ALL_CONTRACTS};
 pub use result::{OperationResult, OperationStatus};
 pub use runtime::{CoreRuntime, InitError};
+pub use settings::{ApplyError, SettingsStore};
 pub use state::{AppState, AppStateError, StateMachine};

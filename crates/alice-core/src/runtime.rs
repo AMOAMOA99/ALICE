@@ -43,13 +43,37 @@ impl CoreRuntime {
     /// файл отсутствует или повреждён — применяется default-слой
     /// (шаг 1.5, F-05).
     pub fn init(config_path: &Path) -> Result<(Self, WorkerGuard), InitError> {
-        // 1. Загрузка конфигурации до журнала (см. док-комментарий).
-        let loaded = crate::config::load_config(config_path);
+        // 1. Разрешение слоёв конфигурации (Шаги 3.1–3.2): пользовательский +
+        //    машинный (лежит рядом: `alice-machine.toml`), каждый повреждённый
+        //    слой отбрасывается с предупреждением, следуя F-05 на уровне слоя.
+        let machine_path = config_path.parent().map(|d| d.join("alice-machine.toml"));
+        let resolved =
+            crate::layers::resolve_layers_result(Some(config_path), machine_path.as_deref());
+        let degraded = resolved.degraded || !resolved.warnings.is_empty();
+        let reason = (!resolved.warnings.is_empty()).then(|| resolved.warnings.join("; "));
+        let loaded = crate::config::LoadedConfig {
+            config: resolved.config,
+            degraded,
+            reason,
+        };
+
+        // Секреты: отдельный файл `secrets.toml` рядом с пользовательским.
+        // В журнал попадает только количество ключей, значения — никогда.
+        let secrets_path = config_path
+            .parent()
+            .map(|d| d.join("secrets.toml"))
+            .unwrap_or_else(|| Path::new("secrets.toml").to_path_buf());
+        let (secrets, _existed) = crate::layers::Secrets::load(&secrets_path);
 
         // 2. Журналирование по уже разрешённой конфигурации.
         let guard = logging::init(&loaded.config).map_err(InitError::Logging)?;
 
         info!(target: "core::runtime", "ApplicationStarted");
+
+        if let Some(reason) = &loaded.reason {
+            warn!(target: "core::runtime", "{reason}");
+        }
+        info!(target: "core::runtime", "{}", secrets);
 
         // 3. Конечный автомат: Stopped -> Initializing -> Ready|Degraded.
         let mut state = StateMachine::new();
