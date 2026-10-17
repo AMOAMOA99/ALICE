@@ -1,0 +1,20 @@
+[package]
+name = "alice-cli"
+description = "Точка входа ALICE v1 — текстовый интерфейс ядра (ADR-0005)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+alice-core = { path = "../alice-core" }
+tokio.workspace = true
+tracing.workspace = true
+tracing-appender.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tempfile = "3"

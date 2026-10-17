@@ -45,7 +45,7 @@ STOPPED → INITIALIZING → READY ⇄ DEGRADED → SHUTTING_DOWN → STOPPED
 | Состояние | Значение | Возможные переходы |
 |---|---|---|
 | STOPPED | процесс не работает | INITIALIZING |
-| INITIALIZING | загрузка модулей | READY, FAILED |
+| INITIALIZING | загрузка модулей | READY, DEGRADED, FAILED |
 | READY | полное функционирование | DEGRADED, SHUTTING_DOWN |
 | DEGRADED | часть функций недоступна (fallback-режим) | READY, SHUTTING_DOWN, FAILED |
 | SHUTTING_DOWN | штатное завершение (8 шагов) | STOPPED |
