@@ -7,12 +7,14 @@
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
+pub mod cancel;
 pub mod config;
 pub mod logging;
 pub mod result;
 pub mod runtime;
 pub mod state;
 
+pub use cancel::CancelScope;
 pub use config::{AppConfig, LoadedConfig};
 pub use result::{OperationResult, OperationStatus};
 pub use runtime::{CoreRuntime, InitError};
