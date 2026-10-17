@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "id": "demo.unit-converter",
+  "version": "1.0.0",
+  "description": "Пример плагина ALICE: конвертер единиц (длина, масса, температура)",
+  "core": "^0.1",
+  "dependencies": [],
+  "tools": [
+    {
+      "name": "unit.convert",
+      "description": "Конвертировать значение: \"<число> <из> <в>\""
+    }
+  ],
+  "config": {
+    "precision": "3"
+  },
+  "permissions": [],
+  "resources": {
+    "ram_mb": 16,
+    "cpu_share": 0.05
+  },
+  "entry": {
+    "command": "",
+    "args": []
+  },
+  "diagnostics": ["health"],
+  "origin": {
+    "kind": "signed",
+    "key": "demo-key",
+    "signature": "demo-signature"
+  }
+}
