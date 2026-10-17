@@ -12,6 +12,7 @@ pub mod config;
 pub mod logging;
 pub mod result;
 pub mod runtime;
+pub mod shutdown;
 pub mod state;
 
 pub use cancel::CancelScope;
