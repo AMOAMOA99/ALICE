@@ -19,3 +19,4 @@ workspace = true
 
 [dev-dependencies]
 toml = "0.8"
+tokio-util.workspace = true
