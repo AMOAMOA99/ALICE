@@ -1,0 +1,10 @@
+[package]
+name = "alice-services"
+version.workspace = true
+edition.workspace = true
+description = "ALICE: явный реестр сервисов (DI) без глобального состояния"
+
+[lints]
+workspace = true
+
+[dependencies]
