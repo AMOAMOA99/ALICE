@@ -52,6 +52,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "alice-fault"
+version = "0.1.0"
+dependencies = [
+ "alice-core",
+ "thiserror 1.0.69",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
 name = "alice-modules"
 version = "0.1.0"
 dependencies = [
