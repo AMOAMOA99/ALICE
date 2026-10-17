@@ -98,6 +98,7 @@ alice/
 │   ├── alice-fault/          # Fault Tolerance Manager
 │   ├── alice-memory/         # SQLite-хранилище, миграции, бэкапы
 │   ├── alice-intent/         # Predictive Intent Engine (предсказание намерений)
+│   ├── alice-plugins/        # плагины: манифест, жизненный цикл, изоляция
 │   ├── alice-security/       # политика разрешений, аудит
 │   └── alice-cli/            # точка входа v1 (текстовый интерфейс)
 ├── services/                 # (Релиз 2) Python-сервисы ИИ и голоса
