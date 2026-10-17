@@ -16,6 +16,9 @@ name = "alice-cli"
 version = "0.1.0"
 dependencies = [
  "alice-core",
+ "alice-events",
+ "alice-modules",
+ "async-trait",
  "tempfile",
  "tokio",
  "tracing",

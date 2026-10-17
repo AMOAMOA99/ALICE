@@ -18,3 +18,6 @@ workspace = true
 
 [dev-dependencies]
 tempfile = "3"
+alice-events = { path = "../alice-events" }
+alice-modules = { path = "../alice-modules" }
+async-trait.workspace = true
