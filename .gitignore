@@ -1,0 +1,46 @@
+# ALICE — минимальный каркас (Этап 1, Шаг 1.2–1.3)
+# Секреты, локальные БД, модели, логи — никогда не в репозитории.
+
+# Build artifacts
+/target/
+**/target/
+debug/
+release/
+
+# Cargo locks допускаем (workspace), но не пакеты
+*.d
+
+# Runtime data
+run/
+data/
+logs/
+*.log
+*.db
+*.db-wal
+*.db-shm
+*.sqlite*
+
+# Конфигурация пользователей и секреты
+config/
+secrets/
+*.secret
+*.key
+*.token
+.env
+.env.*
+
+# Модели и большие бинарные артефакты
+models/
+*.gguf
+*.onnx
+*.safetensors
+*.bin
+
+# Временные файлы и редакторы
+*.tmp
+*.bak
+*~
+.vs/
+.vscode/
+.idea/
+Thumbs.db
