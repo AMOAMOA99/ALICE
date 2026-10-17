@@ -1,0 +1,136 @@
+//! Бюджет ресурсов тяжёлого компонента (Шаг 6.2 спеки).
+//!
+//! Каждый тяжёлый компонент объявляет предполагаемый расход RAM/VRAM,
+//! требуемую загрузку CPU, время холодного запуска, время ответа,
+//! возможность выгрузки и восстановления. Показатели помечаются как
+//! измеренные или приблизительные — смешивать их нельзя.
+
+use std::time::Duration;
+
+/// Точность показателя бюджета.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Precision {
+    /// Показатель получен реальным измерением.
+    Measured,
+    /// Показатель приблизительный (оценка).
+    Approximate,
+}
+
+/// Бюджет ресурсов тяжёлого компонента.
+#[derive(Debug, Clone)]
+pub struct ComponentBudget {
+    /// Имя компонента (для журнала, планировщика и выгрузки).
+    pub name: String,
+    /// Предполагаемый расход RAM.
+    pub ram_bytes: u64,
+    /// Точность RAM-показателя.
+    pub ram_precision: Precision,
+    /// Предполагаемый расход VRAM (0 — не требуется).
+    pub vram_bytes: u64,
+    /// Точность VRAM-показателя.
+    pub vram_precision: Precision,
+    /// Требуемая загрузка CPU (доля, проценты от одного ядра, 1..=100).
+    pub cpu_share_pct: u8,
+    /// Время холодного запуска.
+    pub cold_start: Duration,
+    /// Время ответа.
+    pub response_time: Duration,
+    /// Можно ли безопасно выгрузить.
+    pub unloadable: bool,
+    /// Можно ли восстановить после выгрузки.
+    pub recoverable: bool,
+    /// Хранит ли компонент незавершённое состояние (запрет выгрузки).
+    pub holds_state: bool,
+    /// Исполняет ли компонент критическую операцию (запрет выгрузки).
+    pub executing_critical: bool,
+}
+
+impl ComponentBudget {
+    /// Лёгкий бюджет (для базовых компонентов ядра): типичный расход
+    /// инструментов мегабайтового порядка, помечен как приблизительный.
+    pub fn light(name: &str) -> Self {
+        Self {
+            name: name.to_string(),
+            ram_bytes: 32 * 1024 * 1024,
+            ram_precision: Precision::Approximate,
+            vram_bytes: 0,
+            vram_precision: Precision::Measured,
+            cpu_share_pct: 20,
+            cold_start: Duration::from_millis(50),
+            response_time: Duration::from_millis(100),
+            unloadable: true,
+            recoverable: true,
+            holds_state: false,
+            executing_critical: false,
+        }
+    }
+
+    /// Валидация бюджета (Шаг 6.2: объявления согласованы).
+    ///
+    /// # Errors
+    /// Строка с причиной несогласованности.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.name.trim().is_empty() {
+            return Err("бюджет без имени".to_string());
+        }
+        if self.cpu_share_pct == 0 || self.cpu_share_pct > 100 {
+            return Err(format!(
+                "компонент '{}': доля CPU {} вне диапазона 1..=100",
+                self.name, self.cpu_share_pct
+            ));
+        }
+        if self.executing_critical && self.unloadable {
+            return Err(format!(
+                "компонент '{}': помечен критическим, но объявлен как выгружаемый — противоречие",
+                self.name
+            ));
+        }
+        if self.recoverable && !self.unloadable && self.holds_state {
+            return Err(format!(
+                "компонент '{}': заявлено восстановление без выгрузки при хранении состояния",
+                self.name
+            ));
+        }
+        Ok(())
+    }
+
+    /// Можно ли выгрузить прямо сейчас (защита критического и состояния).
+    pub fn safe_to_unload(&self) -> bool {
+        self.unloadable && !self.holds_state && !self.executing_critical
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
+    use super::*;
+
+    #[test]
+    fn light_budget_is_valid_and_unloadable() {
+        let b = ComponentBudget::light("sysinfo");
+        assert!(b.validate().is_ok());
+        assert!(b.safe_to_unload());
+        assert_eq!(b.ram_precision, Precision::Approximate);
+    }
+
+    #[test]
+    fn critical_component_cannot_be_unloadable() {
+        let mut b = ComponentBudget::light("storage");
+        b.executing_critical = true;
+        assert!(b.validate().is_err());
+        b.unloadable = false;
+        assert!(b.validate().is_ok());
+        assert!(!b.safe_to_unload());
+    }
+
+    #[test]
+    fn cpu_share_bounds() {
+        let mut b = ComponentBudget::light("x");
+        b.cpu_share_pct = 0;
+        assert!(b.validate().is_err());
+        b.cpu_share_pct = 101;
+        assert!(b.validate().is_err());
+        b.cpu_share_pct = 100;
+        assert!(b.validate().is_ok());
+    }
+}
