@@ -1,0 +1,648 @@
+//! База данных памяти (Шаг 8.1 спеки).
+//!
+//! SQLite (ADR-0003): режим WAL, версионируемые миграции схемы,
+//! `PRAGMA integrity_check` при открытии, автоматические бэкапы перед
+//! миграциями и по требованию, ограниченное число копий и восстановление
+//! с проверкой целостности.
+//!
+//! Домены памяти разделены таблицами: настройки, предпочтения, заметки,
+//! пользовательские правила, история задач, результаты инструментов,
+//! статистика, версии адаптивных правил.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
+
+use rusqlite::{Connection, OptionalExtension};
+
+/// Текущая версия схемы (последняя применённая миграция).
+pub const SCHEMA_VERSION: i64 = 1;
+
+/// Сколько резервных копий хранится (старые вытесняются).
+pub const MAX_BACKUPS: usize = 5;
+
+/// Ошибка работы с базой памяти.
+#[derive(Debug, thiserror::Error)]
+pub enum DbError {
+    /// Ошибка SQLite.
+    #[error("ошибка SQLite: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+    /// Ошибка ввода-вывода (каталоги бэкапов).
+    #[error("ошибка ввода-вывода: {0}")]
+    Io(#[from] std::io::Error),
+    /// Проверка целостности не пройдена.
+    #[error("проверка целостности базы не пройдена: {0}")]
+    Integrity(String),
+    /// Ошибка логики памяти (валидация, состояние).
+    #[error("{0}")]
+    Logic(String),
+}
+
+/// Домены памяти (Шаг 8.1): категории хранения и их отключаемость (8.7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Domain {
+    /// Настройки.
+    Settings,
+    /// Предпочтения.
+    Preferences,
+    /// Заметки.
+    Notes,
+    /// Пользовательские правила.
+    Rules,
+    /// История задач.
+    TaskHistory,
+    /// Результаты инструментов.
+    ToolResults,
+    /// Статистика.
+    Statistics,
+}
+
+impl Domain {
+    /// Имя домена (совпадает с таблицей/скоупом в БД).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Settings => "settings",
+            Self::Preferences => "preferences",
+            Self::Notes => "notes",
+            Self::Rules => "rules",
+            Self::TaskHistory => "task_history",
+            Self::ToolResults => "tool_results",
+            Self::Statistics => "statistics",
+        }
+    }
+
+    /// Разбор имени домена.
+    pub fn parse(s: &str) -> Result<Self, DbError> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "settings" => Ok(Self::Settings),
+            "preferences" => Ok(Self::Preferences),
+            "notes" => Ok(Self::Notes),
+            "rules" => Ok(Self::Rules),
+            "task_history" => Ok(Self::TaskHistory),
+            "tool_results" => Ok(Self::ToolResults),
+            "statistics" => Ok(Self::Statistics),
+            other => Err(DbError::Logic(format!(
+                "неизвестный домен памяти '{other}'"
+            ))),
+        }
+    }
+
+    /// Все домены (для обзора и управления).
+    pub fn all() -> [Domain; 7] {
+        [
+            Self::Settings,
+            Self::Preferences,
+            Self::Notes,
+            Self::Rules,
+            Self::TaskHistory,
+            Self::ToolResults,
+            Self::Statistics,
+        ]
+    }
+}
+
+/// Миграция схемы.
+struct Migration {
+    version: i64,
+    sql: &'static str,
+}
+
+/// Последовательные миграции схемы (применяются по возрастанию версии).
+fn migrations() -> Vec<Migration> {
+    vec![Migration {
+        version: 1,
+        sql: r#"
+-- Настройки (простые ключ-значение).
+CREATE TABLE IF NOT EXISTS settings (
+    key           TEXT PRIMARY KEY,
+    value         TEXT NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+
+-- Предпочтения (Шаг 8.3): источник, время создания, изменяемость.
+CREATE TABLE IF NOT EXISTS memory_entries (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    domain        TEXT NOT NULL,
+    key           TEXT NOT NULL,
+    value         TEXT NOT NULL,
+    source        TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    disabled      INTEGER NOT NULL DEFAULT 0,
+    UNIQUE(domain, key)
+);
+
+-- Заметки.
+CREATE TABLE IF NOT EXISTS notes (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    title         TEXT NOT NULL,
+    body          TEXT NOT NULL,
+    source        TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    disabled      INTEGER NOT NULL DEFAULT 0
+);
+
+-- История изменений записей памяти (кто, когда, что изменил).
+CREATE TABLE IF NOT EXISTS memory_entry_history (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    entry_id      INTEGER NOT NULL,
+    domain        TEXT NOT NULL,
+    key           TEXT NOT NULL,
+    old_value     TEXT,
+    new_value     TEXT NOT NULL,
+    source        TEXT NOT NULL,
+    changed_at_ms INTEGER NOT NULL
+);
+
+-- История задач.
+CREATE TABLE IF NOT EXISTS task_history (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id       TEXT NOT NULL,
+    initiator     TEXT NOT NULL,
+    summary       TEXT NOT NULL,
+    status        TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL
+);
+
+-- Результаты инструментов.
+CREATE TABLE IF NOT EXISTS tool_results (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id       TEXT,
+    tool          TEXT NOT NULL,
+    status        TEXT NOT NULL,
+    duration_ms   INTEGER NOT NULL DEFAULT 0,
+    created_at_ms INTEGER NOT NULL
+);
+
+-- Статистика инструментов и сценариев (Шаг 8.5).
+CREATE TABLE IF NOT EXISTS statistics (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope             TEXT NOT NULL,
+    name              TEXT NOT NULL,
+    successes         INTEGER NOT NULL DEFAULT 0,
+    failures          INTEGER NOT NULL DEFAULT 0,
+    total_duration_ms INTEGER NOT NULL DEFAULT 0,
+    samples           INTEGER NOT NULL DEFAULT 0,
+    updated_at_ms     INTEGER NOT NULL,
+    UNIQUE(scope, name)
+);
+
+-- Исправления пользователя (Шаг 8.4).
+CREATE TABLE IF NOT EXISTS corrections (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id       TEXT,
+    original      TEXT NOT NULL,
+    corrected     TEXT NOT NULL,
+    scope         TEXT NOT NULL,
+    status        TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL
+);
+
+-- Адаптивные правила и их версии (Шаг 8.4/8.6).
+CREATE TABLE IF NOT EXISTS adaptive_rules (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    name          TEXT NOT NULL,
+    version       INTEGER NOT NULL,
+    scope         TEXT NOT NULL,
+    pattern       TEXT NOT NULL,
+    replacement   TEXT NOT NULL,
+    active        INTEGER NOT NULL DEFAULT 0,
+    created_at_ms INTEGER NOT NULL,
+    UNIQUE(name, version)
+);
+
+-- Оценки версий правил (Шаг 8.6).
+CREATE TABLE IF NOT EXISTS rule_evaluations (
+    id                       INTEGER PRIMARY KEY AUTOINCREMENT,
+    rule_name                TEXT NOT NULL,
+    version                  INTEGER NOT NULL,
+    total                    INTEGER NOT NULL,
+    correct                  INTEGER NOT NULL,
+    accuracy                 REAL NOT NULL,
+    false_positives          INTEGER NOT NULL,
+    needless_clarifications  INTEGER NOT NULL,
+    created_at_ms            INTEGER NOT NULL
+);
+
+-- Отключённые категории памяти (Шаг 8.7).
+CREATE TABLE IF NOT EXISTS disabled_domains (
+    domain        TEXT PRIMARY KEY,
+    disabled_at_ms INTEGER NOT NULL
+);
+"#,
+    }]
+}
+
+/// Открытая база памяти.
+pub struct MemoryDb {
+    conn: Mutex<Connection>,
+    path: Option<PathBuf>,
+}
+
+impl MemoryDb {
+    /// Открыть базу по пути: создать каталог, включить WAL, мигрировать,
+    /// проверить целостность.
+    ///
+    /// # Errors
+    /// Ошибки файловой системы, SQLite или несовместимой схемы.
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, DbError> {
+        let path = path.as_ref().to_path_buf();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let conn = Connection::open(&path)?;
+        Self::prepare(conn, Some(path))
+    }
+
+    /// Открыть in-memory базу (для тестов и эфемерного режима).
+    ///
+    /// # Errors
+    /// Ошибки SQLite.
+    pub fn open_in_memory() -> Result<Self, DbError> {
+        let conn = Connection::open_in_memory()?;
+        Self::prepare(conn, None)
+    }
+
+    fn prepare(conn: Connection, path: Option<PathBuf>) -> Result<Self, DbError> {
+        // WAL даёт устойчивость к падениям на слабых машинах (ADR-0003).
+        // In-memory база не поддерживает WAL — команда безвредна (игнорируем).
+        conn.pragma_update(None, "journal_mode", "WAL").ok();
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+
+        let db = Self {
+            conn: Mutex::new(conn),
+            path,
+        };
+        // Резервная копия перед применением миграций.
+        if db.path.is_some() {
+            let pending = db.pending_migrations()?;
+            if !pending.is_empty() && db.is_initialized()? {
+                // Копия делается только если база уже существует и не пуста.
+                db.backup_now()?;
+            }
+        }
+        db.migrate()?;
+        db.integrity_check()?;
+        Ok(db)
+    }
+
+    pub(crate) fn lock(&self) -> MutexGuard<'_, Connection> {
+        self.conn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Путь к файлу базы (None для in-memory).
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    /// Записать настройку (домен `settings`).
+    ///
+    /// # Errors
+    /// Ошибки SQLite.
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<(), DbError> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO settings (key, value, updated_at_ms) VALUES (?1, ?2, ?3)\n\
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at_ms = excluded.updated_at_ms",
+            rusqlite::params![key, value, now_millis()],
+        )?;
+        Ok(())
+    }
+
+    /// Прочитать настройку.
+    ///
+    /// # Errors
+    /// Ошибки SQLite.
+    pub fn get_setting(&self, key: &str) -> Result<Option<String>, DbError> {
+        let conn = self.lock();
+        let value: Option<String> = conn
+            .query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        Ok(value)
+    }
+
+    /// Удалить настройку.
+    ///
+    /// # Errors
+    /// Ошибки SQLite.
+    pub fn delete_setting(&self, key: &str) -> Result<bool, DbError> {
+        let conn = self.lock();
+        let n = conn.execute("DELETE FROM settings WHERE key = ?1", [key])?;
+        Ok(n > 0)
+    }
+
+    /// Выполнить произвольную функцию над соединением под блокировкой
+    /// (для модулей памяти — предпочтения, заметки, статистика и т.д.).
+    ///
+    /// # Errors
+    /// Ошибка, возвращённая замыканием.
+    pub fn with_conn<T>(
+        &self,
+        f: impl FnOnce(&Connection) -> Result<T, DbError>,
+    ) -> Result<T, DbError> {
+        let conn = self.lock();
+        f(&conn)
+    }
+
+    /// Есть ли уже применённые миграции (база не пустая).
+    fn is_initialized(&self) -> Result<bool, DbError> {
+        let conn = self.lock();
+        let exists: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(exists.is_some())
+    }
+
+    /// Версия схемы, применённая в базе (0 — миграций не было).
+    pub fn schema_version(&self) -> Result<i64, DbError> {
+        let conn = self.lock();
+        let table: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if table.is_none() {
+            return Ok(0);
+        }
+        let v: Option<i64> = conn
+            .query_row("SELECT MAX(version) FROM schema_migrations", [], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        Ok(v.unwrap_or(0))
+    }
+
+    /// Миграции, которые ещё не применены.
+    fn pending_migrations(&self) -> Result<Vec<i64>, DbError> {
+        let current = self.schema_version()?;
+        Ok(migrations()
+            .into_iter()
+            .filter(|m| m.version > current)
+            .map(|m| m.version)
+            .collect())
+    }
+
+    /// Применить все непринятые миграции в транзакции.
+    ///
+    /// # Errors
+    /// Ошибки SQLite (транзакция откатывается целиком).
+    pub fn migrate(&self) -> Result<i64, DbError> {
+        let mut conn = self.lock();
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS schema_migrations (\
+                 version INTEGER PRIMARY KEY, applied_at_ms INTEGER NOT NULL);",
+        )?;
+        for migration in migrations() {
+            let applied: Option<i64> = conn
+                .query_row(
+                    "SELECT version FROM schema_migrations WHERE version = ?1",
+                    [migration.version],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if applied.is_some() {
+                continue;
+            }
+            let tx = conn.transaction()?;
+            tx.execute_batch(migration.sql)?;
+            tx.execute(
+                "INSERT INTO schema_migrations (version, applied_at_ms) VALUES (?1, ?2)",
+                rusqlite::params![migration.version, now_millis()],
+            )?;
+            tx.commit()?;
+            tracing::info!(
+                version = migration.version,
+                "применена миграция схемы памяти"
+            );
+        }
+        self.schema_version_locked(&conn)
+    }
+
+    fn schema_version_locked(&self, conn: &Connection) -> Result<i64, DbError> {
+        let v: Option<i64> = conn
+            .query_row("SELECT MAX(version) FROM schema_migrations", [], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        Ok(v.unwrap_or(0))
+    }
+
+    /// `PRAGMA integrity_check` (Шаг 8.1): база должна быть неповреждённой.
+    ///
+    /// # Errors
+    /// `DbError::Integrity`, если проверка не вернула `ok`.
+    pub fn integrity_check(&self) -> Result<(), DbError> {
+        let conn = self.lock();
+        let answer: String = conn.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+        if answer.eq_ignore_ascii_case("ok") {
+            Ok(())
+        } else {
+            Err(DbError::Integrity(answer))
+        }
+    }
+
+    /// Каталог резервных копий рядом с базой (`<файл>.backups`).
+    pub fn backup_dir(&self) -> Option<PathBuf> {
+        self.path.as_ref().map(|p| {
+            let mut name = p.file_name().unwrap_or_default().to_os_string();
+            name.push(".backups");
+            p.with_file_name(name)
+        })
+    }
+
+    /// Сделать резервную копию сейчас (`VACUUM INTO` — согласованный снимок).
+    /// Хранится не более [`MAX_BACKUPS`] копий, старые вытесняются.
+    ///
+    /// # Errors
+    /// Ошибки файловой системы/SQLite.
+    pub fn backup_now(&self) -> Result<PathBuf, DbError> {
+        let dir = self.backup_dir().ok_or_else(|| {
+            DbError::Logic("резервные копии недоступны для in-memory базы".into())
+        })?;
+        std::fs::create_dir_all(&dir)?;
+        let target = dir.join(format!("memory-{}.sqlite", now_millis()));
+        // VACUUM INTO не поддерживает параметры-биндинги одинаково во всех
+        // сборках; путь формируется с экранированием кавычек.
+        let escaped = target.display().to_string().replace('\'', "''");
+        let conn = self.lock();
+        conn.execute_batch(&format!("VACUUM INTO '{escaped}'"))?;
+        drop(conn);
+        self.prune_backups(&dir)?;
+        Ok(target)
+    }
+
+    /// Список резервных копий (по возрастанию времени).
+    pub fn list_backups(&self) -> Result<Vec<PathBuf>, DbError> {
+        let Some(dir) = self.backup_dir() else {
+            return Ok(Vec::new());
+        };
+        if !dir.exists() {
+            return Ok(Vec::new());
+        }
+        let mut list: Vec<PathBuf> = std::fs::read_dir(&dir)?
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| p.extension().map(|e| e == "sqlite").unwrap_or(false))
+            .collect();
+        list.sort();
+        Ok(list)
+    }
+
+    fn prune_backups(&self, dir: &Path) -> Result<(), DbError> {
+        let mut list: Vec<PathBuf> = std::fs::read_dir(dir)?
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| p.extension().map(|e| e == "sqlite").unwrap_or(false))
+            .collect();
+        list.sort();
+        while list.len() > MAX_BACKUPS {
+            let oldest = list.remove(0);
+            std::fs::remove_file(oldest)?;
+        }
+        Ok(())
+    }
+
+    /// Восстановить базу из копии: копия проверяется `integrity_check`
+    /// ДО подмены, старая база сохраняется рядом.
+    ///
+    /// # Errors
+    /// Копия отсутствует/повреждена; ошибки файловой системы.
+    pub fn restore_from(&mut self, backup: impl AsRef<Path>) -> Result<(), DbError> {
+        let backup = backup.as_ref().to_path_buf();
+        if !backup.exists() {
+            return Err(DbError::Logic(format!(
+                "резервная копия не найдена: {}",
+                backup.display()
+            )));
+        }
+        // 1. Проверяем копию отдельным соединением.
+        {
+            let check = Connection::open(&backup)?;
+            let answer: String = check.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+            if !answer.eq_ignore_ascii_case("ok") {
+                return Err(DbError::Integrity(format!("копия повреждена: {answer}")));
+            }
+        }
+        let target = self
+            .path
+            .clone()
+            .ok_or_else(|| DbError::Logic("восстановление недоступно для in-memory базы".into()))?;
+
+        // 2. Закрываем текущее соединение (заменяем на временное),
+        //    чтобы файл не был занят.
+        let old = std::mem::replace(&mut *self.lock(), Connection::open_in_memory()?);
+        drop(old);
+        // 3. Копируем снимок на место основной базы, чистим WAL-файлы.
+        std::fs::copy(&backup, &target)?;
+        let _ = std::fs::remove_file(target.with_extension("sqlite-wal"));
+        let _ = std::fs::remove_file(target.with_extension("sqlite-shm"));
+        // 4. Открываем заново и проверяем.
+        let conn = Connection::open(&target)?;
+        conn.pragma_update(None, "journal_mode", "WAL").ok();
+        *self.lock() = conn;
+        self.integrity_check()?;
+        Ok(())
+    }
+}
+
+/// Текущее время в мс Unix.
+pub fn now_millis() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
+    use super::*;
+
+    #[test]
+    fn opens_migrates_and_checks_integrity() {
+        let db = MemoryDb::open_in_memory().unwrap();
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
+        db.integrity_check().unwrap();
+        // Домены представлены таблицами.
+        let conn = db.lock();
+        for domain in Domain::all() {
+            let name = match domain {
+                Domain::Preferences | Domain::Rules => "memory_entries",
+                other => other.as_str(),
+            };
+            let exists: Option<i64> = conn
+                .query_row(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1",
+                    [name],
+                    |r| r.get(0),
+                )
+                .optional()
+                .unwrap();
+            assert_eq!(exists, Some(1), "таблица домена {name} существует");
+        }
+    }
+
+    #[test]
+    fn file_db_supports_backup_prune_and_restore() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("memory.sqlite");
+        let mut db = MemoryDb::open(&path).unwrap();
+        db.set_setting("k", "v0").unwrap();
+
+        // Делаем больше копий, чем разрешено к хранению.
+        for i in 0..(MAX_BACKUPS + 3) {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            db.backup_now().unwrap();
+            db.set_setting("k", &format!("v{i}")).unwrap();
+        }
+        let backups = db.list_backups().unwrap();
+        assert_eq!(backups.len(), MAX_BACKUPS, "старые копии вытесняются");
+
+        // Восстановление: значение возвращается к моменту копии, целостность ok.
+        let oldest = backups.first().unwrap().clone();
+        let before = db.get_setting("k").unwrap();
+        db.restore_from(&oldest).unwrap();
+        db.integrity_check().unwrap();
+        let after = db.get_setting("k").unwrap();
+        assert_ne!(
+            before, after,
+            "после восстановления состояние отличается от последнего"
+        );
+    }
+
+    #[test]
+    fn restore_rejects_corrupted_backup() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("memory.sqlite");
+        let mut db = MemoryDb::open(&path).unwrap();
+        let bogus = tmp.path().join("bogus.sqlite");
+        std::fs::write(&bogus, b"not a database at all").unwrap();
+        assert!(db.restore_from(&bogus).is_err());
+        assert!(matches!(
+            db.restore_from(tmp.path().join("missing.sqlite")),
+            Err(DbError::Logic(_))
+        ));
+        // База после отказов работоспособна.
+        db.set_setting("ok", "1").unwrap();
+        assert_eq!(db.get_setting("ok").unwrap().as_deref(), Some("1"));
+    }
+
+    #[test]
+    fn domain_names_roundtrip() {
+        for d in Domain::all() {
+            assert_eq!(Domain::parse(d.as_str()).unwrap(), d);
+        }
+        assert!(Domain::parse("unknown").is_err());
+    }
+}

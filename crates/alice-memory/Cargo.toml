@@ -1,0 +1,23 @@
+[package]
+name = "alice-memory"
+description = "ALICE: память — SQLite-хранилище доменов, краткосрочный контекст, исправления, статистика, версии правил (Этап 8)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+alice-core = { path = "../alice-core" }
+rusqlite = { workspace = true }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+tokio.workspace = true
+
+[lints]
+workspace = true
