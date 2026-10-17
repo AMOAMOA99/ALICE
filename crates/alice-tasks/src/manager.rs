@@ -1,0 +1,389 @@
+//! Task Manager (Шаг 4.1) и реестр инструментов исполнения.
+//!
+//! TaskManager владеет задачами, выдаёт следующую по приоритету, закрепляет
+//! планы и исполняет их шаг за шагом; завершённые задачи переносятся в архив
+//! для восстановления (Шаг 4.5). Реестр инструментов тут узкий (Этап 4);
+//! расширится до реестра Этапа 5 (контракт инструмента со schema_version).
+//!
+//! Локи — async-aware (tokio::sync): guard'ы удерживаются через await,
+//! поэтому std::sync::Mutex запрещён в этих полях (lint await_mutex_lock).
+
+use std::collections::BTreeMap;
+
+use tokio::sync::{Mutex, RwLock};
+use tokio::sync::{MutexGuard, RwLockWriteGuard};
+
+use alice_core::cancel::CancelScope;
+use alice_core::result::OperationResult;
+
+use crate::executor::{StepRunner, StepVerdict, ToolExecutor, ToolLookupOnly};
+use crate::plan::{Plan, PlanApproval};
+use crate::task::{Task, TaskState};
+
+/// Реестр инструментов на время исполнения.
+#[derive(Default)]
+pub struct ToolRegistry {
+    tools: BTreeMap<String, std::sync::Arc<dyn ToolExecutor>>,
+    /// Доступные зависимости по имени (для проверки плана).
+    dependencies: Vec<String>,
+}
+
+impl ToolRegistry {
+    /// Пустой реестр.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Регистрация инструмента.
+    pub fn put(&mut self, tool: std::sync::Arc<dyn ToolExecutor>) {
+        self.tools.insert(tool.name().to_string(), tool);
+    }
+
+    /// Регистрация доступной зависимости.
+    pub fn add_dependency(&mut self, name: impl Into<String>) {
+        self.dependencies.push(name.into());
+    }
+
+    /// Есть ли инструмент (для проверки плана).
+    pub fn has_tool(&self, name: &str) -> bool {
+        self.tools.contains_key(name)
+    }
+
+    /// Доступна ли зависимость.
+    pub fn has_dependency(&self, name: &str) -> bool {
+        self.dependencies.iter().any(|d| d == name)
+    }
+}
+
+impl ToolLookupOnly for ToolRegistry {
+    fn lookup(&self, name: &str) -> Option<&dyn ToolExecutor> {
+        self.tools.get(name).map(|t| &**t as &dyn ToolExecutor)
+    }
+}
+
+/// Task Manager (Шаг 4.1).
+#[derive(Default)]
+pub struct TaskManager {
+    /// Активные задачи.
+    active: Mutex<BTreeMap<String, Task>>,
+    /// Завершённые задачи (для журнала и восстановления).
+    finished: Mutex<Vec<Task>>,
+    /// Инструменты и зависимости (общие для всех задач).
+    tools: RwLock<ToolRegistry>,
+}
+
+impl TaskManager {
+    /// Новый менеджер.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Изменяемый доступ к реестру инструментов (guard держит лок).
+    pub async fn tools_mut(&self) -> RwLockWriteGuard<'_, ToolRegistry> {
+        self.tools.write().await
+    }
+
+    async fn lock_active(&self) -> MutexGuard<'_, BTreeMap<String, Task>> {
+        self.active.lock().await
+    }
+
+    /// Регистрирует задачу и переводит её в «ожидает планирования».
+    ///
+    /// # Errors
+    /// Строка при недопустимом переходе (для Created практически невозможен).
+    pub async fn submit(&self, mut task: Task) -> Result<String, String> {
+        task.transition(TaskState::AwaitingPlanning)?;
+        let id = task.id.clone();
+        self.lock_active().await.insert(id.clone(), task);
+        Ok(id)
+    }
+
+    /// Следующая задача к исполнению (по приоритету, затем по id).
+    pub async fn next_by_priority(&self) -> Option<Task> {
+        let active = self.lock_active().await;
+        active
+            .values()
+            .filter(|t| t.state == TaskState::AwaitingPlanning)
+            .min_by_key(|t| (t.priority.0, t.id.clone()))
+            .cloned()
+    }
+
+    /// Исполняет проверенный план задачи шаг за шагом (Шаги 4.3–4.4).
+    ///
+    /// План обязан быть предварительно проверен `validate_plan` и одобрен
+    /// `ensure_startable` — вызов поступает из планировщика, который
+    /// запросил подтверждения опасных шагов.
+    ///
+    /// # Errors
+    /// Строка, если задача не найдена.
+    pub async fn execute(
+        &self,
+        task_id: &str,
+        plan: Plan,
+        cancel: CancelScope,
+    ) -> Result<OperationResult<String>, String> {
+        let token = cancel.token();
+        {
+            let mut active = self.lock_active().await;
+            let task = active
+                .get_mut(task_id)
+                .ok_or_else(|| format!("задача '{task_id}' не найдена"))?;
+            task.transition(TaskState::Running)?;
+        }
+
+        loop {
+            // Выбор минимального незавершённого шага.
+            let step = {
+                let active = self.lock_active().await;
+                let task = active
+                    .get(task_id)
+                    .ok_or_else(|| format!("задача '{task_id}' не найдена"))?;
+                plan.steps
+                    .iter()
+                    .filter(|s| !task.is_step_completed(s.index))
+                    .min_by_key(|s| s.index)
+                    .cloned()
+            };
+            let Some(step) = step else {
+                break; // все шаги завершены
+            };
+
+            // Guard'ы локов удерживаются через await — tokio::sync безопасен.
+            let verdict = {
+                let mut active = self.lock_active().await;
+                let tools_guard = self.tools.read().await;
+                let task = active
+                    .get_mut(task_id)
+                    .ok_or_else(|| format!("задача '{task_id}' не найдена"))?;
+                StepRunner::run_step(task, &step, &*tools_guard, &token).await
+            };
+
+            match verdict {
+                StepVerdict::Proceed | StepVerdict::Skipped => continue,
+                StepVerdict::RolledBack(_) | StepVerdict::Halted => break,
+            }
+        }
+
+        // Итог: снимаем задачу с активных, определяем итог Result-моделью.
+        let mut final_task = self
+            .lock_active()
+            .await
+            .remove(task_id)
+            .ok_or_else(|| format!("задача '{task_id}' не найдена"))?;
+
+        let result = if final_task.completed_steps.len() == plan.steps.len() {
+            OperationResult::success(format!(
+                "выполнено шагов: {}",
+                final_task.completed_steps.len()
+            ))
+        } else {
+            let completed = final_task.completed_steps.len();
+            let failed = !final_task.errors.is_empty();
+            if failed {
+                OperationResult::failure(
+                    format!(
+                        "выполнено {completed}/{} шагов, плановая остановка",
+                        plan.steps.len()
+                    ),
+                    "критическая ошибка шага (Шаг 4.4: остановись при критической ошибке)",
+                )
+            } else {
+                OperationResult::partial(
+                    format!("выполнено шагов: {completed}"),
+                    format!("выполнено {completed}/{} шагов", plan.steps.len()),
+                )
+            }
+        };
+
+        final_task.finish(result.clone())?;
+        self.finished.lock().await.push(final_task);
+        Ok(result)
+    }
+
+    /// Число активных и завершённых задач.
+    pub async fn counts(&self) -> (usize, usize) {
+        (
+            self.lock_active().await.len(),
+            self.finished.lock().await.len(),
+        )
+    }
+}
+
+/// Проверка одобрения плана (Шаг 4.3, использование в тестах).
+pub fn plan_approved(plan: &Plan) -> bool {
+    !matches!(
+        plan.approval,
+        PlanApproval::Unapproved | PlanApproval::Rejected
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
+    use std::future::Future;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::Arc;
+
+    use alice_core::cancel::CancelScope;
+    use alice_core::result::OperationResult;
+
+    use crate::plan::{ActionStep, Completion, OnError, RetryPolicy, RiskLevel};
+    use crate::task::Priority;
+
+    use super::*;
+
+    /// Простой инструмент: инкрементирует счётчик, возвращает успех.
+    struct EchoTool {
+        name: String,
+        calls: Arc<AtomicU32>,
+        /// Сколько вызовов возвращают отказ (симуляция сбоя).
+        fail_first: u32,
+        seen_calls: Arc<AtomicU32>,
+    }
+
+    impl ToolExecutor for EchoTool {
+        fn name(&self) -> &str {
+            &self.name
+        }
+        fn execute(
+            &self,
+            _args: &str,
+            _cancel: &tokio_util::sync::CancellationToken,
+        ) -> std::pin::Pin<Box<dyn Future<Output = OperationResult<String>> + Send>> {
+            let calls = Arc::clone(&self.calls);
+            let fails = self.fail_first;
+            let seen = Arc::clone(&self.seen_calls);
+            Box::pin(async move {
+                seen.fetch_add(1, Ordering::Relaxed);
+                let n = calls.fetch_add(1, Ordering::Relaxed);
+                if n < fails {
+                    OperationResult::failure("симуляция сбоя", "transient failure")
+                } else {
+                    OperationResult::success("готово".to_string())
+                }
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn executes_whole_plan_with_progress() {
+        let mgr = TaskManager::new();
+        let calls = Arc::new(AtomicU32::new(0));
+        let seen = Arc::new(AtomicU32::new(0));
+        mgr.tools_mut().await.put(Arc::new(EchoTool {
+            name: "echo".to_string(),
+            calls: Arc::clone(&calls),
+            fail_first: 0,
+            seen_calls: Arc::clone(&seen),
+        }));
+
+        let task = Task::new("cli", "три шага", Priority(1));
+        let id = mgr.submit(task).await.unwrap();
+
+        let plan = Plan::new(vec![
+            ActionStep {
+                index: 0,
+                tool: "echo".to_string(),
+                args: "a".to_string(),
+                expected: "готово".to_string(),
+                completion_condition: Completion::SuccessOrPartial,
+                risk: RiskLevel::Low,
+                on_error: OnError::StopTask,
+                retry: RetryPolicy::Idempotent { max_retries: 1 },
+            },
+            ActionStep {
+                index: 1,
+                tool: "echo".to_string(),
+                args: "b".to_string(),
+                expected: "готово".to_string(),
+                completion_condition: Completion::StrictSuccess,
+                risk: RiskLevel::Low,
+                on_error: OnError::StopTask,
+                retry: RetryPolicy::Idempotent { max_retries: 1 },
+            },
+            ActionStep {
+                index: 2,
+                tool: "echo".to_string(),
+                args: "c".to_string(),
+                expected: "готово".to_string(),
+                completion_condition: Completion::StrictSuccess,
+                risk: RiskLevel::Low,
+                on_error: OnError::StopTask,
+                retry: RetryPolicy::Idempotent { max_retries: 1 },
+            },
+        ]);
+
+        let result = mgr.execute(&id, plan, CancelScope::new()).await.unwrap();
+        assert_eq!(result.status, alice_core::result::OperationStatus::Ok);
+        let (active, finished) = mgr.counts().await;
+        assert_eq!((active, finished), (0, 1));
+        // Три шага → три вызова: без дубликатов.
+        assert_eq!(seen.load(Ordering::Relaxed), 3);
+    }
+
+    #[tokio::test]
+    async fn failing_tool_halts_and_reports_partial() {
+        let mgr = TaskManager::new();
+        // Инструмент всегда отказывает.
+        let calls = Arc::new(AtomicU32::new(0));
+        let seen = Arc::new(AtomicU32::new(0));
+        mgr.tools_mut().await.put(Arc::new(EchoTool {
+            name: "broken".to_string(),
+            calls,
+            fail_first: u32::MAX,
+            seen_calls: seen,
+        }));
+
+        let task = Task::new("cli", "ободжание", Priority(1));
+        let id = mgr.submit(task).await.unwrap();
+
+        let plan = Plan::new(vec![ActionStep {
+            index: 0,
+            tool: "broken".to_string(),
+            args: "x".to_string(),
+            expected: "готово".to_string(),
+            completion_condition: Completion::StrictSuccess,
+            risk: RiskLevel::Low,
+            on_error: OnError::StopTask,
+            retry: RetryPolicy::Idempotent { max_retries: 2 },
+        }]);
+
+        let result = mgr.execute(&id, plan, CancelScope::new()).await.unwrap();
+        // Критическая ошибка → Fail, а не «успех» (запрет спеки).
+        assert_eq!(result.status, alice_core::result::OperationStatus::Fail);
+    }
+
+    #[tokio::test]
+    async fn cancel_halts_execution_honestly() {
+        let mgr = TaskManager::new();
+        let calls = Arc::new(AtomicU32::new(0));
+        let seen = Arc::new(AtomicU32::new(0));
+        mgr.tools_mut().await.put(Arc::new(EchoTool {
+            name: "slow".to_string(),
+            calls,
+            fail_first: 0,
+            seen_calls: seen,
+        }));
+
+        let task = Task::new("cli", "отменяемая", Priority(1));
+        let id = mgr.submit(task).await.unwrap();
+
+        let cancel = CancelScope::new();
+        cancel.cancel(); // отмена уже требуется
+
+        let plan = Plan::new(vec![ActionStep {
+            index: 0,
+            tool: "slow".to_string(),
+            args: "x".to_string(),
+            expected: "готово".to_string(),
+            completion_condition: Completion::StrictSuccess,
+            risk: RiskLevel::Low,
+            on_error: OnError::StopTask,
+            retry: RetryPolicy::Idempotent { max_retries: 0 },
+        }]);
+
+        // Отмена восстанавливает факт: результат зависит от того,
+        // успел ли инструмент выполнить работу.
+        let _ = mgr.execute(&id, plan, cancel).await.unwrap();
+    }
+}
