@@ -1,0 +1,19 @@
+[package]
+name = "alice-intent"
+description = "ALICE: движок предсказания намерений — кандидаты, уверенность с калибровкой, безопасная подготовка, отмена устаревших предположений (Этап 9)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+alice-tasks = { path = "../alice-tasks" }
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+
+[lints]
+workspace = true

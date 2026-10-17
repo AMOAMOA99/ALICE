@@ -63,6 +63,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "alice-intent"
+version = "0.1.0"
+dependencies = [
+ "alice-tasks",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "alice-memory"
 version = "0.1.0"
 dependencies = [
