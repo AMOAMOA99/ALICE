@@ -126,6 +126,10 @@ struct AliceApp {
     barged_in: bool,
     /// Промежуточный результат распознавания (подсказка в поле ввода).
     voice_hint: String,
+    /// Какое устройство записи слушается.
+    mic_device: String,
+    /// Держатель тёплой модели: сервер не перезапускается на каждый вопрос.
+    model: ModelHost,
     memory_category: String,
     memory_key: String,
     memory_value: String,
@@ -168,6 +172,8 @@ impl AliceApp {
             fps_worst: 999.0,
             barged_in: false,
             voice_hint: String::new(),
+            mic_device: String::new(),
+            model: ModelHost::start(),
             memory_category: "preferences".to_string(),
             memory_key: String::new(),
             memory_value: String::new(),
@@ -265,10 +271,8 @@ impl AliceApp {
         self.log(format!("запрос: {text}"));
         self.busy = true;
         self.state = CoreState::Thinking;
-        let (tx, rx) = mpsc::channel();
-        self.answer_rx = Some(rx);
-        let profile = self.profile;
-        std::thread::spawn(move || answer(&text, profile, tx));
+        // Модель уже загружена в фоновом потоке: ждём только генерацию.
+        self.answer_rx = self.model.ask(text, self.profile);
     }
 
     fn poll_answer(&mut self, ctx: &egui::Context) {
@@ -1538,6 +1542,13 @@ impl AliceApp {
                     }),
             );
             ui.add_space(4.0);
+            if !self.mic_device.is_empty() {
+                ui.label(
+                    egui::RichText::new(format!("устройство: {}", truncate(&self.mic_device, 30)))
+                        .size(10.0)
+                        .color(MUTED),
+                );
+            }
             ui.checkbox(&mut self.voice_on, "Озвучивать ответы");
             if self.barged_in {
                 ui.label(
@@ -1745,6 +1756,11 @@ impl AliceApp {
                         self.state = CoreState::Idle;
                     }
                 }
+                audio::MicEvent::Device(name) => {
+                    self.mic_device = name.clone();
+                    self.log(format!("микрофон: {name}"));
+                    ctx.request_repaint();
+                }
                 audio::MicEvent::Unavailable(reason) => {
                     self.log(format!("распознавание недоступно: {reason}"));
                     self.listening = false;
@@ -1853,6 +1869,10 @@ impl eframe::App for AliceApp {
         } else {
             0.0
         };
+        // Пока ALICE говорит, распознавание на паузе: иначе она слышит
+        // саму себя (в живом прогоне это дало команду «алиса» из эха).
+        self.mic
+            .set_paused(matches!(self.state, CoreState::Speaking));
         self.handle_barge_in();
         self.poll_voice(&ctx);
         if self.motion.frame_interval().is_some() {
@@ -2416,47 +2436,124 @@ fn short_time(at: Instant) -> String {
     }
 }
 
-fn answer(text: &str, profile_name: &str, sender: Sender<Answer>) {
-    let runtime = match alice_ai::LocalRuntime::discover() {
-        Ok(runtime) => runtime,
-        Err(error) => {
-            let _ = sender.send(Answer::Failed(format!(
-                "локальный runtime недоступен ({error}); установите llama.cpp и GGUF-модель"
-            )));
-            return;
-        }
-    };
-    let local = alice_ai::LocalAi::new(runtime, resources_profile(profile_name));
-    let prepared = match local.prepare(&alice_ai::Requirements {
-        needs_tools: false,
-        min_context: 4096,
-        ..Default::default()
-    }) {
-        Ok(prepared) => prepared,
-        Err(error) => {
-            let _ = sender.send(Answer::Failed(format!("модель не подготовлена: {error}")));
-            return;
-        }
-    };
+/// Запрос к модели.
+struct Ask {
+    text: String,
+    profile: &'static str,
+    reply: Sender<Answer>,
+}
+
+/// Держатель модели: один поток, один llama-server на всё приложение.
+///
+/// Раньше `answer()` поднимал сервер на каждое сообщение: около 4 секунд на
+/// загрузку плюс генерация, и столько же на остановку. Теперь сервер
+/// загружается один раз и живёт до выхода из приложения — ответ приходит
+/// за время генерации, а не за время загрузки.
+struct ModelHost {
+    requests: Sender<Ask>,
+}
+
+impl ModelHost {
+    /// Запустить фоновый поток с моделью.
+    fn start() -> Self {
+        let (requests, inbox) = mpsc::channel::<Ask>();
+        std::thread::Builder::new()
+            .name("alice-model".into())
+            .spawn(move || {
+                let mut prepared: Option<PreparedServer> = None;
+                while let Ok(ask) = inbox.recv() {
+                    // Готовим модель под запрошенный профиль, если нужно.
+                    let needed = prepared
+                        .as_ref()
+                        .map(|server| server.profile == ask.profile)
+                        .unwrap_or(false);
+                    if !needed {
+                        prepared = None;
+                        match prepare_model(ask.profile) {
+                            Ok(server) => prepared = Some(server),
+                            Err(reason) => {
+                                let _ = ask.reply.send(Answer::Failed(reason));
+                                continue;
+                            }
+                        }
+                    }
+                    let Some(server) = prepared.as_ref() else {
+                        let _ = ask
+                            .reply
+                            .send(Answer::Failed("модель не подготовлена".into()));
+                        continue;
+                    };
+                    match generate(server, &ask.text) {
+                        Ok(text) => {
+                            let _ = ask.reply.send(Answer::Reply(text));
+                        }
+                        Err(reason) => {
+                            // Сервер мог умереть: сбрасываем и поднимем заново.
+                            prepared = None;
+                            let _ = ask.reply.send(Answer::Failed(reason));
+                        }
+                    }
+                }
+            })
+            .ok();
+        Self { requests }
+    }
+
+    /// Отправить запрос модели.
+    fn ask(&self, text: String, profile: &'static str) -> Option<Receiver<Answer>> {
+        let (sender, receiver) = mpsc::channel();
+        self.requests
+            .send(Ask {
+                text,
+                profile,
+                reply: sender,
+            })
+            .ok()?;
+        Some(receiver)
+    }
+}
+
+/// Подготовленный локальный сервер.
+///
+/// `prepared` владеет живым `llama-server`: именно поэтому модель грузится
+/// один раз, а не на каждый вопрос.
+struct PreparedServer {
+    prepared: alice_ai::PreparedAi,
+    profile: &'static str,
+}
+
+/// Поднять модель под профиль.
+fn prepare_model(profile: &'static str) -> Result<PreparedServer, String> {
+    let runtime = alice_ai::LocalRuntime::discover().map_err(|error| {
+        format!("runtime недоступен ({error}); установите llama.cpp и GGUF-модель")
+    })?;
+    let ai = alice_ai::LocalAi::new(runtime, resources_profile(profile));
+    let prepared = ai
+        .prepare(&alice_ai::Requirements {
+            needs_tools: false,
+            min_context: 4096,
+            ..Default::default()
+        })
+        .map_err(|error| format!("модель не подготовлена: {error}"))?;
+    Ok(PreparedServer { prepared, profile })
+}
+
+/// Сгенерировать ответ на уже загруженной модели.
+fn generate(server: &PreparedServer, text: &str) -> Result<String, String> {
     let request = alice_ai::ChatRequest::new(
         "local",
         vec![
             alice_ai::Message::system(
-                "Ты — Алиса, локальный ассистент. Отвечай кратко, по-русски, без выдуманных фактов.",
+                "Ты ALICE, локальный ассистент. Отвечай коротко, по-русски, без лишних пояснений.",
             ),
             alice_ai::Message::user(text),
         ],
     )
     .with_max_tokens(256);
     let cancel = alice_core::cancel::CancelScope::new();
-    match alice_ai::AiProvider::generate(prepared.server.provider(), &request, &cancel) {
-        Ok(response) => {
-            let _ = sender.send(Answer::Reply(response.text.trim().to_string()));
-        }
-        Err(error) => {
-            let _ = sender.send(Answer::Failed(error.to_string()));
-        }
-    }
+    alice_ai::AiProvider::generate(server.prepared.server.provider(), &request, &cancel)
+        .map(|response| response.text.trim().to_string())
+        .map_err(|error| error.to_string())
 }
 
 fn speak_async(text: String) {

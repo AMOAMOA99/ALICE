@@ -351,7 +351,11 @@ impl SpeechEngine for VoskEngine {
             return Ok(Vec::new());
         }
         self.write_pcm(samples)?;
-        self.drain(Duration::from_millis(50))
+        // Ждать события долго нельзя: кадр приходит каждые 20 мс, и блок на
+        // 50 мс означает, что распознавание не успевает за микрофоном —
+        // часть речи теряется, а индикатор уровня при этом двигается.
+        // Частичные результаты забираем коротко, остальное — в `finish`.
+        self.drain(Duration::from_millis(2))
     }
 
     fn finish(&mut self) -> Result<Vec<AsrEvent>> {

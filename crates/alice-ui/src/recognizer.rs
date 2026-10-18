@@ -3,6 +3,13 @@
 //! Логика отделена от потока микрофона, чтобы её можно было проверить
 //! детерминированно: тот же код работает и на живом устройстве, и в тесте,
 //! который скармливает заранее синтезированную речь.
+//!
+//! Важное решение: в Vosk уходят **все** кадры, пока включён микрофон, а VAD
+//! используется только для границ фразы. Иначе тихий микрофон (RMS 10–30)
+//! не проходит порог, кадры не доходят до распознавателя — и ALICE молчит,
+//! хотя индикатор уровня двигается.
+
+use std::time::Duration;
 
 use alice_voice::{AsrEvent, EnergyVad, SpeechEngine, VadConfig, VadEvent, VoskConfig, VoskEngine};
 
@@ -23,18 +30,18 @@ pub enum Speech {
 pub struct Recognizer {
     vad: EnergyVad,
     engine: Option<VoskEngine>,
-    /// Кадров тишины после речи (для определения конца фразы).
-    silent: u32,
-    /// Сколько кадров тишины считать концом фразы.
-    hangover: u32,
+    /// Кадров с начала текущей фразы (защита от бесконечной речи).
+    spoken: u32,
     speaking: bool,
+    /// Идёт ли приём звука (микрофон включён).
+    active: bool,
     error: Option<String>,
 }
 
 impl Recognizer {
-    /// Создать распознаватель. `None` — если Vosk недоступен.
+    /// Создать распознаватель. `None` — если VAD не создался.
     ///
-    /// Причина недоступности сохраняется и отдаётся через [`Self::error`].
+    /// Причина недоступности Vosk сохраняется и отдаётся через [`Self::error`].
     pub fn new() -> Option<Self> {
         let vad = EnergyVad::new(vad_config()).ok()?;
         let (engine, error) = match VoskConfig::discover() {
@@ -47,9 +54,9 @@ impl Recognizer {
         Some(Self {
             vad,
             engine,
-            silent: 0,
-            hangover: 35,
+            spoken: 0,
             speaking: false,
+            active: true,
             error,
         })
     }
@@ -64,47 +71,66 @@ impl Recognizer {
         self.engine.is_some()
     }
 
+    /// Включить или выключить приём звука.
+    pub fn set_active(&mut self, active: bool) {
+        if !active {
+            self.reset();
+        }
+        self.active = active;
+    }
+
     /// Обработать кадр PCM 16 кГц.
     ///
-    /// Кадры должны быть одинакового размера: VAD считает длительность
-    /// речи по их количеству.
-    pub fn push(&mut self, frame: &[i16], frame_ms: u32) -> Vec<Speech> {
+    /// Кадры должны быть одинакового размера: длительность речи считается
+    /// по их количеству.
+    pub fn push(&mut self, frame: &[i16]) -> Vec<Speech> {
         let mut out = Vec::new();
+        if !self.active {
+            return out;
+        }
+
+        // 1. VAD: только границы фразы. Его собственный hangover уже
+        //    учитывает паузы, поэтому второй счётчик не нужен: дублирование
+        //    закрывало фразу раньше, чем Vosk успевал отдать финал.
         let event = self.vad.push(frame);
+        let mut ended = false;
         match event {
             VadEvent::SpeechStart => {
                 if !self.speaking {
                     self.speaking = true;
-                    self.silent = 0;
+                    self.spoken = 0;
                     out.push(Speech::Start);
                 }
             }
-            VadEvent::Speech | VadEvent::Silence => {
-                if self.speaking {
-                    self.silent += 1;
-                }
-            }
+            VadEvent::Speech => {}
             VadEvent::SpeechEnd => {
-                if self.speaking {
-                    self.silent += 1;
+                ended = true;
+            }
+            VadEvent::Silence => {}
+        }
+
+        // 2. Распознавание: кормим ВСЕ кадры, пока микрофон включён.
+        //    Vosk сам отбрасывает тишину, а VAD решает, когда закончить.
+        if let Some(engine) = self.engine.as_mut() {
+            match engine.feed(frame) {
+                Ok(events) => out.extend(self.absorb(events)),
+                Err(failure) => {
+                    self.error = Some(format!("распознавание: {failure}"));
+                    self.engine = None;
+                    out.push(Speech::End);
+                    self.reset();
+                    return out;
                 }
             }
         }
 
         if self.speaking {
-            if let Some(engine) = self.engine.as_mut() {
-                match engine.feed(frame) {
-                    Ok(events) => out.extend(self.absorb(events)),
-                    Err(failure) => {
-                        self.error = Some(format!("распознавание: {failure}"));
-                        self.engine = None;
-                    }
-                }
-            }
+            self.spoken += 1;
         }
 
-        let _ = frame_ms;
-        if self.speaking && self.silent > self.hangover {
+        // 3. Конец фразы: VAD сказал «тишина» или речь слишком длинная.
+        let too_long = self.spoken > 750; // 15 с при кадре 20 мс
+        if self.speaking && (ended || too_long) {
             out.extend(self.close());
         }
         out
@@ -116,7 +142,7 @@ impl Recognizer {
             return Vec::new();
         }
         self.speaking = false;
-        self.silent = 0;
+        self.spoken = 0;
         let mut out = Vec::new();
         if let Some(engine) = self.engine.as_mut() {
             if let Ok(events) = engine.finish() {
@@ -148,10 +174,15 @@ impl Recognizer {
         let frame = 320;
         let mut out = Vec::new();
         for chunk in samples.chunks(frame) {
-            out.extend(self.push(chunk, 20));
+            out.extend(self.push(chunk));
         }
         out.extend(self.close());
         out
+    }
+
+    fn reset(&mut self) {
+        self.speaking = false;
+        self.spoken = 0;
     }
 
     fn absorb(&mut self, events: Vec<AsrEvent>) -> Vec<Speech> {
@@ -182,18 +213,19 @@ impl Recognizer {
 /// сигнал с нормальной речью даёт RMS порядка 10–200, и порог 250 (как в
 /// настройках по умолчанию) считает такую речь тишиной. Границу между
 /// речью и фоном в этом случае держит адаптивный `ratio`, а не абсолют.
-fn vad_config() -> VadConfig {
+pub fn vad_config() -> VadConfig {
     VadConfig {
         sample_rate: 16_000,
         ratio: 1.6,
         absolute_floor: 6.0,
-        min_speech: std::time::Duration::from_millis(120),
-        hangover: std::time::Duration::from_millis(700),
+        min_speech: Duration::from_millis(120),
+        hangover: Duration::from_millis(640),
         noise_adaptation: 0.03,
     }
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 
@@ -203,5 +235,20 @@ mod tests {
         assert_eq!(config.sample_rate, 16_000);
         assert!(config.validate().is_ok());
         assert!(config.ratio > 1.0);
+        assert!(config.absolute_floor < 50.0);
+    }
+
+    #[test]
+    fn inactive_recognizer_ignores_frames() {
+        let mut recognizer = Recognizer {
+            vad: EnergyVad::new(vad_config()).expect("vad"),
+            engine: None,
+            spoken: 0,
+            speaking: false,
+            active: false,
+            error: None,
+        };
+        let loud = vec![8_000_i16; 320];
+        assert!(recognizer.push(&loud).is_empty());
     }
 }

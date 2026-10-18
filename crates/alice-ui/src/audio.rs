@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use alice_platform::{PcmFormat, Platform};
+use alice_platform::{AudioCapture, PcmFormat, Platform};
 
 use crate::recognizer::{Recognizer, Speech};
 
@@ -38,6 +38,8 @@ pub enum MicEvent {
     SpeechEnd,
     /// Распознавание недоступно, с точной причиной.
     Unavailable(String),
+    /// Какое устройство записи слушается.
+    Device(String),
 }
 
 /// Живой монитор микрофона.
@@ -46,6 +48,8 @@ pub struct MicMonitor {
     floor: Arc<AtomicU32>,
     stop: Arc<AtomicBool>,
     listening: Arc<AtomicBool>,
+    /// Пауза распознавания (ALICE говорит — не слушаем эхо).
+    paused: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
     events: Receiver<MicEvent>,
     error: Arc<Mutex<Option<String>>>,
@@ -73,6 +77,7 @@ impl MicMonitor {
                 floor,
                 stop,
                 listening,
+                paused: Arc::new(AtomicBool::new(false)),
                 handle: None,
                 events,
                 error,
@@ -84,6 +89,8 @@ impl MicMonitor {
         let floor_thread = Arc::clone(&floor);
         let stop_thread = Arc::clone(&stop);
         let listening_thread = Arc::clone(&listening);
+        let paused = Arc::new(AtomicBool::new(false));
+        let paused_thread = Arc::clone(&paused);
         let error_thread = Arc::clone(&error);
         let handle = std::thread::Builder::new()
             .name("alice-mic".into())
@@ -93,6 +100,7 @@ impl MicMonitor {
                     floor_thread,
                     stop_thread,
                     listening_thread,
+                    paused_thread,
                     error_thread,
                     sender,
                 );
@@ -104,6 +112,7 @@ impl MicMonitor {
             floor,
             stop,
             listening,
+            paused,
             handle,
             events,
             error,
@@ -119,6 +128,15 @@ impl MicMonitor {
     /// Идёт ли сейчас распознавание.
     pub fn is_listening(&self) -> bool {
         self.listening.load(Ordering::Relaxed)
+    }
+
+    /// Приостановить распознавание, не выключая микрофон.
+    ///
+    /// Нужно, пока ALICE говорит: иначе она слышит свою озвучку и
+    /// принимает её за команду. Уровень при этом считается, поэтому
+    /// перебивание по громкости продолжает работать.
+    pub fn set_paused(&self, paused: bool) {
+        self.paused.store(paused, Ordering::Relaxed);
     }
 
     /// Текущая громкость, 0..1 (логарифмическая шкала).
@@ -169,16 +187,26 @@ fn run(
     floor: Arc<AtomicU32>,
     stop: Arc<AtomicBool>,
     listening: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
     error: Arc<Mutex<Option<String>>>,
     sender: Sender<MicEvent>,
 ) {
     let Ok(platform) = Platform::current() else {
         return;
     };
-    let Ok(mut capture) = platform.microphone().start(None, PcmFormat::SPEECH) else {
-        report(&error, &sender, "микрофон не открылся".to_string());
-        return;
+    // Автовыбор: сначала устройство по умолчанию, затем остальные.
+    let (mut capture, device_name) = match open_microphone(&platform) {
+        Some(pair) => pair,
+        None => {
+            report(
+                &error,
+                &sender,
+                "ни одно устройство записи не открылось".to_string(),
+            );
+            return;
+        }
     };
+    let _ = sender.send(MicEvent::Device(device_name));
 
     // Распознаватель поднимается один раз: Vosk грузит модель несколько
     // секунд, повторять это на каждое нажатие нельзя.
@@ -189,7 +217,6 @@ fn run(
 
     let mut smooth = 0.0_f32;
     let mut noise = 0.0_f32;
-    const FRAME_MS: u32 = 20;
 
     while !stop.load(Ordering::Relaxed) {
         match capture.read(FRAME, Duration::from_millis(120)) {
@@ -203,6 +230,10 @@ fn run(
                 floor.store(noise.to_bits(), Ordering::Relaxed);
 
                 if !listening.load(Ordering::Relaxed) {
+                    continue;
+                }
+                // ALICE говорит — не слушаем собственную озвучку.
+                if paused.load(Ordering::Relaxed) {
                     continue;
                 }
 
@@ -220,7 +251,7 @@ fn run(
                 let Some(recognizer) = recognizer.as_mut() else {
                     continue;
                 };
-                for event in recognizer.push(&amplified, FRAME_MS) {
+                for event in recognizer.push(&amplified) {
                     match event {
                         Speech::Start => {
                             let _ = sender.send(MicEvent::SpeechStart);
@@ -250,6 +281,31 @@ fn run(
         }
     }
     capture.stop();
+}
+
+/// Открыть микрофон: по умолчанию, затем по очереди остальные.
+///
+/// Возвращает поток записи и имя устройства, чтобы интерфейс мог показать,
+/// что именно слушается.
+fn open_microphone(platform: &Platform) -> Option<(Box<dyn AudioCapture>, String)> {
+    let service = platform.microphone();
+    let devices = service.devices().ok().unwrap_or_default();
+
+    if let Ok(capture) = service.start(None, PcmFormat::SPEECH) {
+        let name = devices
+            .iter()
+            .find(|device| device.is_default)
+            .map(|device| device.name.clone())
+            .unwrap_or_else(|| "устройство по умолчанию".to_string());
+        return Some((capture, name));
+    }
+
+    for device in &devices {
+        if let Ok(capture) = service.start(Some(&device.id), PcmFormat::SPEECH) {
+            return Some((capture, device.name.clone()));
+        }
+    }
+    None
 }
 
 fn report(error: &Arc<Mutex<Option<String>>>, sender: &Sender<MicEvent>, message: String) {
