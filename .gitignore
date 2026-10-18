@@ -49,3 +49,10 @@ models/
 .vscode/
 .idea/
 Thumbs.db
+
+# Личные файлы пользователя (не публикуются)
+global_mod.txt
+mod1.txt
+mod2.txt
+new_gui.txt
+Promt.txt
