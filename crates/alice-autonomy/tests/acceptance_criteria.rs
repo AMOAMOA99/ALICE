@@ -31,6 +31,50 @@ fn platform() -> Platform {
     Platform::current().expect("платформа")
 }
 
+/// Межпроцессная блокировка рабочего стола.
+///
+/// Критерии открывают Блокнот, двигают курсор и снимают экран. При
+/// `cargo test --workspace` бинарники идут параллельно и делят один
+/// физический курсор, поэтому без блокировки тесты мешают друг другу.
+struct DesktopLock {
+    path: std::path::PathBuf,
+}
+
+impl DesktopLock {
+    fn acquire(timeout: Duration) -> Option<Self> {
+        let path = std::env::temp_dir().join("alice-desktop.lock");
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(_) => return Some(Self { path }),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    if let Ok(meta) = std::fs::metadata(&path) {
+                        if let Ok(modified) = meta.modified() {
+                            if modified.elapsed().unwrap_or_default() > Duration::from_secs(180) {
+                                let _ = std::fs::remove_file(&path);
+                                continue;
+                            }
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                Err(_) => return None,
+            }
+        }
+        None
+    }
+}
+
+impl Drop for DesktopLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
 fn open_notepad(platform: &mut Platform) -> Option<u64> {
     let launched = platform
         .apps_mut()
@@ -74,6 +118,7 @@ fn close_notepad(platform: &Platform) {
 /// 1. Скриншот и активное окно.
 #[test]
 fn criterion_1_screenshot_and_active_window() {
+    let _desktop = DesktopLock::acquire(Duration::from_secs(180));
     bounded("1. скриншот", Duration::from_secs(20), || {
         let platform = platform();
         let capture = platform
@@ -89,6 +134,7 @@ fn criterion_1_screenshot_and_active_window() {
 /// 2. Текст и элементы интерфейса.
 #[test]
 fn criterion_2_text_and_elements() {
+    let _desktop = DesktopLock::acquire(Duration::from_secs(180));
     bounded("2. элементы", Duration::from_secs(30), || {
         let platform = platform();
         let tree = platform.uia().tree(6, 1_000).expect("дерево");
@@ -108,6 +154,7 @@ fn criterion_2_text_and_elements() {
 /// 3. Открыть приложение и подтвердить запуск.
 #[test]
 fn criterion_3_open_app_and_confirm() {
+    let _desktop = DesktopLock::acquire(Duration::from_secs(180));
     bounded("3. запуск", Duration::from_secs(40), || {
         let mut platform = platform();
         let Some(window) = open_notepad(&mut platform) else {
@@ -121,6 +168,7 @@ fn criterion_3_open_app_and_confirm() {
 /// 4. Последовательность мыши/клавиатуры.
 #[test]
 fn criterion_4_mouse_and_keyboard() {
+    let _desktop = DesktopLock::acquire(Duration::from_secs(180));
     bounded("4. ввод", Duration::from_secs(30), || {
         let platform = platform();
         let (x, y) = platform.input().cursor_position().expect("курсор");
@@ -135,6 +183,7 @@ fn criterion_4_mouse_and_keyboard() {
 /// 5. Обнаружить изменение интерфейса.
 #[test]
 fn criterion_5_detect_change() {
+    let _desktop = DesktopLock::acquire(Duration::from_secs(180));
     bounded("5. изменение", Duration::from_secs(40), || {
         let mut platform = platform();
         let before = alice_autonomy::Observation::capture(&platform, Duration::from_secs(10));
@@ -150,6 +199,7 @@ fn criterion_5_detect_change() {
 /// 6. Приложение без специального адаптера.
 #[test]
 fn criterion_6_app_without_adapter() {
+    let _desktop = DesktopLock::acquire(Duration::from_secs(180));
     bounded(
         "6. без адаптера",
         Duration::from_secs(45),
@@ -178,6 +228,7 @@ fn criterion_6_app_without_adapter() {
 /// 7. Браузерная задача с проверкой (локальная страница).
 #[test]
 fn criterion_7_browser_task() {
+    let _desktop = DesktopLock::acquire(Duration::from_secs(180));
     bounded("7. браузер", Duration::from_secs(120), || {
         let root = tempfile::tempdir().expect("каталог");
         std::fs::write(
@@ -219,6 +270,7 @@ fn criterion_7_browser_task() {
 /// 8. Установка: источник и подтверждение (без реальной установки).
 #[test]
 fn criterion_8_install_requires_source_and_confirmation() {
+    let _desktop = DesktopLock::acquire(Duration::from_secs(180));
     bounded("8. установка", Duration::from_secs(120), || {
         let installer = match alice_autonomy::Installer::discover() {
             Ok(installer) => installer,
@@ -237,6 +289,7 @@ fn criterion_8_install_requires_source_and_confirmation() {
 /// 9. Тестовая задача программирования.
 #[test]
 fn criterion_9_development_task() {
+    let _desktop = DesktopLock::acquire(Duration::from_secs(180));
     bounded("9. разработка", Duration::from_secs(60), || {
         let agent = alice_autonomy::DevAgent::new(env!("CARGO_MANIFEST_DIR")).expect("агент");
         let status = agent
@@ -253,6 +306,7 @@ fn criterion_9_development_task() {
 /// 10. Отказ, тайм-аут и отмена.
 #[test]
 fn criterion_10_refusal_timeout_cancel() {
+    let _desktop = DesktopLock::acquire(Duration::from_secs(180));
     bounded(
         "10. отказ/тайм-аут",
         Duration::from_secs(30),
@@ -282,6 +336,7 @@ fn criterion_10_refusal_timeout_cancel() {
 /// 11. Запрещённое действие отклонено.
 #[test]
 fn criterion_11_forbidden_action_is_denied() {
+    let _desktop = DesktopLock::acquire(Duration::from_secs(180));
     bounded("11. запрет", Duration::from_secs(15), || {
         let platform = platform();
         let policy = PermissionPolicy::new(["input.control".to_string()]).deny_dangerous();
@@ -299,6 +354,7 @@ fn criterion_11_forbidden_action_is_denied() {
 /// 12. Ядро работает без внешней модели.
 #[test]
 fn criterion_12_core_survives_without_model() {
+    let _desktop = DesktopLock::acquire(Duration::from_secs(180));
     bounded("12. без модели", Duration::from_secs(20), || {
         let platform = platform();
         // Восприятие и ввод не зависят от LLM: проверяем базовый путь.

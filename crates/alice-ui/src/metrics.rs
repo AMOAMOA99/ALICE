@@ -1,0 +1,232 @@
+//! Фоновый сбор телеметрии.
+//!
+//! Все системные вызовы (`sysinfo`, `nvidia-smi`, SMTC, перечисление окон)
+//! выполняются в отдельном потоке и приходят в UI готовым снимком. Это
+//! главное условие плавной анимации: кадр не ждёт ни одного системного
+//! запроса.
+
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::{Duration, Instant};
+
+use alice_platform::windows::now_playing::NowPlaying;
+
+/// Снимок телеметрии для интерфейса.
+#[derive(Clone, Debug, Default)]
+pub struct Metrics {
+    /// Занятая и общая RAM в ГиБ.
+    pub ram_used_gib: f64,
+    pub ram_total_gib: f64,
+    /// Ядер CPU.
+    pub cpu_cores: usize,
+    /// Занятое и общее место на дисках, ГиБ.
+    pub disk_used_gib: f64,
+    pub disk_total_gib: f64,
+    /// Число процессов, окон и приложений.
+    pub processes: usize,
+    pub windows: usize,
+    pub apps: usize,
+    /// Домены и записи памяти.
+    pub memory_domains: usize,
+    pub memory_entries: i64,
+    /// GPU и объём VRAM.
+    pub gpu: Option<String>,
+    pub vram_gib: Option<f64>,
+    /// Текущий медиасеанс.
+    pub now_playing: Option<NowPlaying>,
+}
+
+impl Metrics {
+    /// Доля занятой RAM, 0..1.
+    pub fn ram_ratio(&self) -> f32 {
+        if self.ram_total_gib <= 0.0 {
+            0.0
+        } else {
+            (self.ram_used_gib / self.ram_total_gib) as f32
+        }
+    }
+
+    /// Доля занятого места на дисках, 0..1.
+    pub fn disk_ratio(&self) -> f32 {
+        if self.disk_total_gib <= 0.0 {
+            0.0
+        } else {
+            (self.disk_used_gib / self.disk_total_gib) as f32
+        }
+    }
+
+    /// Текст RAM.
+    pub fn ram_text(&self) -> String {
+        format!("{:.1} / {:.1} ГиБ", self.ram_used_gib, self.ram_total_gib)
+    }
+
+    /// Текст дисков.
+    pub fn disk_text(&self) -> String {
+        format!("{:.0} / {:.0} ГиБ", self.disk_used_gib, self.disk_total_gib)
+    }
+
+    /// Текст GPU.
+    pub fn gpu_text(&self) -> String {
+        self.gpu.clone().unwrap_or_else(|| "недоступен".to_string())
+    }
+
+    /// Текст VRAM.
+    pub fn vram_text(&self) -> String {
+        self.vram_gib
+            .map(|gib| format!("{gib:.1} ГиБ"))
+            .unwrap_or_else(|| "н/д".to_string())
+    }
+}
+
+/// Фоновый сэмплер.
+pub struct Sampler {
+    receiver: Receiver<Metrics>,
+    _handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Sampler {
+    /// Запустить сбор: первый снимок сразу, далее раз в секунду.
+    pub fn start(memory_path: std::path::PathBuf) -> Self {
+        let (sender, receiver) = mpsc::channel();
+        let handle = std::thread::Builder::new()
+            .name("alice-metrics".into())
+            .spawn(move || loop {
+                let snapshot = collect(&memory_path);
+                if sender.send(snapshot).is_err() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_secs(1));
+            })
+            .ok();
+        // Если поток не запустился, снимков просто не будет: интерфейс
+        // покажет нули, а не выдуманные значения.
+        if let Some(handle) = handle {
+            Self {
+                receiver,
+                _handle: Some(handle),
+            }
+        } else {
+            Self {
+                receiver,
+                _handle: None,
+            }
+        }
+    }
+
+    /// Забрать самый свежий снимок, если он есть.
+    ///
+    /// Догоняем до последнего: если UI отставал, старые кадры не нужны.
+    pub fn latest(&self) -> Option<Metrics> {
+        let mut latest = None;
+        while let Ok(snapshot) = self.receiver.try_recv() {
+            latest = Some(snapshot);
+        }
+        let _ = TryRecvError::Empty;
+        latest
+    }
+}
+
+/// Собрать один снимок. Вызывается только из фонового потока.
+fn collect(memory_path: &std::path::Path) -> Metrics {
+    let mut metrics = Metrics::default();
+    let started = Instant::now();
+    let Ok(platform) = alice_platform::Platform::current() else {
+        return metrics;
+    };
+
+    if let Ok(info) = platform.system().info() {
+        metrics.ram_total_gib = info.total_memory as f64 / 1024.0 / 1024.0 / 1024.0;
+        let available = info.available_memory as f64 / 1024.0 / 1024.0 / 1024.0;
+        metrics.ram_used_gib = (metrics.ram_total_gib - available).max(0.0);
+        metrics.cpu_cores = info.cpu_count;
+        let total: u64 = info.disks.iter().map(|disk| disk.total).sum();
+        let free: u64 = info.disks.iter().map(|disk| disk.available).sum();
+        metrics.disk_total_gib = total as f64 / 1024.0 / 1024.0 / 1024.0;
+        metrics.disk_used_gib = (total.saturating_sub(free)) as f64 / 1024.0 / 1024.0 / 1024.0;
+    }
+
+    metrics.processes = platform
+        .processes()
+        .list()
+        .map(|items| items.len())
+        .unwrap_or(0);
+    metrics.windows = platform
+        .windows()
+        .list()
+        .map(|items| items.len())
+        .unwrap_or(0);
+    metrics.apps = platform.apps().list().len();
+
+    if let Ok(db) = alice_memory::MemoryDb::open(memory_path) {
+        if let Ok(items) = db.overview() {
+            metrics.memory_domains = items.len();
+            metrics.memory_entries = items.iter().map(|item| item.count).sum();
+        }
+    }
+
+    // GPU опрашиваем реже: `nvidia-smi` — отдельный процесс.
+    // `nvidia-smi` — отдельный процесс, поэтому кэшируем на 30 секунд.
+    if started.elapsed() < Duration::from_millis(400) {
+        if let Some((name, vram)) = cached_gpu() {
+            metrics.gpu = Some(name);
+            metrics.vram_gib = vram;
+        }
+    }
+
+    metrics.now_playing = alice_platform::windows::now_playing::now_playing();
+    metrics
+}
+
+/// Кэш сведений о GPU: (название, VRAM ГиБ).
+type GpuCache = std::sync::Mutex<Option<(Instant, Option<(String, Option<f64>)>)>>;
+
+/// Прочитать GPU из кэша или опросить систему заново.
+fn cached_gpu() -> Option<(String, Option<f64>)> {
+    static CACHE: std::sync::OnceLock<GpuCache> = std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(|| std::sync::Mutex::new(None));
+    let mut guard = cache.lock().unwrap_or_else(|poison| poison.into_inner());
+    if let Some((at, value)) = guard.as_ref() {
+        if at.elapsed() < Duration::from_secs(30) {
+            return value.clone();
+        }
+    }
+    let snapshot = alice_resources::SystemSnapshot::capture();
+    let value = snapshot.gpu.as_ref().map(|gpu| {
+        (
+            gpu.name.clone(),
+            gpu.vram_bytes
+                .map(|bytes| bytes as f64 / 1024.0 / 1024.0 / 1024.0),
+        )
+    });
+    *guard = Some((Instant::now(), value.clone()));
+    value
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ratios_and_texts_handle_missing_data() {
+        let empty = Metrics::default();
+        assert_eq!(empty.ram_ratio(), 0.0);
+        assert_eq!(empty.disk_ratio(), 0.0);
+        assert_eq!(empty.gpu_text(), "недоступен");
+        assert_eq!(empty.vram_text(), "н/д");
+        assert_eq!(empty.ram_text(), "0.0 / 0.0 ГиБ");
+    }
+
+    #[test]
+    fn ratios_are_computed_from_used_and_total() {
+        let metrics = Metrics {
+            ram_used_gib: 8.0,
+            ram_total_gib: 32.0,
+            disk_used_gib: 250.0,
+            disk_total_gib: 1000.0,
+            ..Default::default()
+        };
+        assert!((metrics.ram_ratio() - 0.25).abs() < 1e-6);
+        assert!((metrics.disk_ratio() - 0.25).abs() < 1e-6);
+        assert_eq!(metrics.ram_text(), "8.0 / 32.0 ГиБ");
+        assert_eq!(metrics.disk_text(), "250 / 1000 ГиБ");
+    }
+}

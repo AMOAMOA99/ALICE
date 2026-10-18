@@ -1,0 +1,29 @@
+[package]
+name = "alice-ui"
+description = "ALICE: нативное окно интерфейса (Этап 15) — HUD, чат, задачи, память, диагностика"
+version.workspace = true
+edition.workspace = true
+rust-version = "1.85"
+license.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "alice-ui"
+path = "src/main.rs"
+
+[dependencies]
+accesskit = "0.21"
+eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts", "accesskit"] }
+alice-core = { path = "../alice-core" }
+alice-ai = { path = "../alice-ai" }
+alice-resources = { path = "../alice-resources" }
+alice-platform = { path = "../alice-platform" }
+alice-memory = { path = "../alice-memory" }
+alice-autonomy = { path = "../alice-autonomy" }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+egui_kittest = { version = "0.37", features = ["eframe"] }

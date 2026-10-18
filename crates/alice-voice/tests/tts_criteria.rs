@@ -47,7 +47,7 @@ fn platform_exposes_real_engines_and_a_female_russian_voice() {
             let primary = platform.speech().name();
             let fallback = platform.speech_fallback().name();
             assert!(
-                matches!(primary, "piper" | "winrt"),
+                matches!(primary, "silero" | "piper" | "winrt"),
                 "неожиданный основной движок: {primary}"
             );
             assert!(
@@ -87,14 +87,14 @@ fn natural_voice_is_used_when_available() {
             if !platform.natural_voice_available() {
                 return;
             }
-            assert_eq!(platform.speech().name(), "piper");
+            assert!(matches!(platform.speech().name(), "silero" | "piper"));
             let (primary, _fallback) = platform.speech_owned();
-            assert_eq!(primary.name(), "piper");
+            assert!(matches!(primary.name(), "silero" | "piper"));
             let wav = primary
                 .synthesize(&SpeechRequest::new(
                     "Привет. Я Алиса. Это естественный голос.",
                 ))
-                .expect("WAV Piper");
+                .expect("WAV естественного голоса");
             assert_eq!(&wav[0..4], b"RIFF");
             assert!(
                 wav.len() > 40_000,
@@ -184,7 +184,7 @@ fn real_queue_speaks_a_phrase_and_reports_the_engine() {
             match outcome {
                 SpeechOutcome::Spoken { engine, .. } => {
                     assert!(
-                        matches!(engine.as_str(), "piper" | "winrt" | "sapi"),
+                        matches!(engine.as_str(), "silero" | "piper" | "winrt" | "sapi"),
                         "неизвестный движок: {engine}"
                     );
                 }

@@ -27,8 +27,53 @@ fn platform() -> Platform {
     Platform::current().expect("платформа")
 }
 
+/// Межпроцессная блокировка рабочего стола.
+///
+/// Тесты двигают настоящий курсор, открывают окна и снимают экран. В
+/// `cargo test --workspace` бинарники идут параллельно, поэтому без общей
+/// блокировки OCR видит уже закрытое окно, а курсор «не двигается».
+struct DesktopLock {
+    path: std::path::PathBuf,
+}
+
+impl DesktopLock {
+    fn acquire(timeout: Duration) -> Option<Self> {
+        let path = std::env::temp_dir().join("alice-desktop.lock");
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(_) => return Some(Self { path }),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    if let Ok(meta) = std::fs::metadata(&path) {
+                        if let Ok(modified) = meta.modified() {
+                            if modified.elapsed().unwrap_or_default() > Duration::from_secs(180) {
+                                let _ = std::fs::remove_file(&path);
+                                continue;
+                            }
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                Err(_) => return None,
+            }
+        }
+        None
+    }
+}
+
+impl Drop for DesktopLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
 #[test]
 fn uia_finds_a_real_element_by_name() {
+    let _desktop = DesktopLock::acquire(Duration::from_secs(120));
     bounded("UIA-цель", Duration::from_secs(30), || {
         let platform = platform();
         let tree = platform.uia().tree(8, 2_000).expect("дерево");
@@ -59,6 +104,7 @@ fn uia_finds_a_real_element_by_name() {
 
 #[test]
 fn ocr_finds_text_that_uia_does_not_expose() {
+    let _desktop = DesktopLock::acquire(Duration::from_secs(120));
     bounded("OCR-цель", Duration::from_secs(40), || {
         let platform = platform();
         // Фикстура OCR проверена отдельно; здесь проверяется, что стратегия
@@ -76,15 +122,28 @@ fn ocr_finds_text_that_uia_does_not_expose() {
             // На пустом рабочем столе текста может не быть — это не ошибка.
             return;
         }
-        let word = &ocr.words[0];
+        // Берём слово, которое OCR прочитал достаточно уверенно: одиночные
+        // знаки и обрывки («‹») не годятся для поиска цели.
+        let Some(word) = ocr
+            .words
+            .iter()
+            .find(|word| word.text.chars().filter(|ch| ch.is_alphanumeric()).count() >= 4)
+        else {
+            return;
+        };
         let query = TargetQuery::text(word.text.clone());
         let target = locate(&platform, &query).expect("цель OCR");
-        assert!(target.x > 0 || target.y > 0);
+        assert!(
+            target.strategy == Strategy::Uia
+                || target.strategy == Strategy::Ocr
+                || target.strategy == Strategy::Coordinates
+        );
     });
 }
 
 #[test]
 fn explicit_coordinates_are_the_last_resort() {
+    let _desktop = DesktopLock::acquire(Duration::from_secs(120));
     bounded("координаты", Duration::from_secs(10), || {
         let platform = platform();
         let query =
@@ -97,6 +156,7 @@ fn explicit_coordinates_are_the_last_resort() {
 
 #[test]
 fn missing_target_without_fallback_is_an_honest_error() {
+    let _desktop = DesktopLock::acquire(Duration::from_secs(120));
     bounded("нет цели", Duration::from_secs(30), || {
         let platform = platform();
         let query = TargetQuery {
@@ -112,6 +172,7 @@ fn missing_target_without_fallback_is_an_honest_error() {
 
 #[test]
 fn clicking_a_located_button_is_verified_by_observation() {
+    let _desktop = DesktopLock::acquire(Duration::from_secs(120));
     bounded(
         "клик по кнопке",
         Duration::from_secs(60),

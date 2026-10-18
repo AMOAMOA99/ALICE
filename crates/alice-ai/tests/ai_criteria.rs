@@ -329,14 +329,16 @@ async fn step_12_1_tool_call_goes_through_core_and_back_to_model() {
         }))
         .expect("регистрация инструмента");
 
-    let request = ChatRequest::new(
+    let mut request = ChatRequest::new(
         "local",
         vec![
-            Message::system("Ты — Алиса. Используй инструмент file_read. Аргумент path должен быть ровно note.txt, без кавычек и без полного пути."),
+            Message::system("Ты — Алиса. Обязательно вызови инструмент file_read с аргументом path=note.txt. Не отвечай, пока не вызовешь инструмент."),
             Message::user("Прочитай файл note.txt через file_read и назови число из него."),
         ],
     )
-    .with_max_tokens(128);
+    .with_max_tokens(128)
+    .with_temperature(0.0);
+    request.seed = Some(42);
 
     let outcome = tokio::time::timeout(
         LIMIT,

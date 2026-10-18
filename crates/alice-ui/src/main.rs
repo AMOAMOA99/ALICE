@@ -1,0 +1,2440 @@
+//! ALICE — нативное окно интерфейса (Этап 15).
+//!
+//! Композиция: тёмный HUD, три колонки (навигация, центр, состояние),
+//! верхняя панель с поиском, нижняя панель ввода, карточки и телеметрия.
+//! Центральный элемент — объёмное 3D-ядро ALICE (сфера, орбиты, параллакс,
+//! окклюзия), а не плоская иконка.
+//!
+//! Приложение нативное (Rust + egui), без браузера. Бизнес-логика остаётся
+//! в ядре: чат идёт через `alice-ai`, озвучка — через `alice-platform`
+//! (Silero), состояние — через публичные API.
+
+mod audio;
+mod metrics;
+mod motion;
+mod theme;
+
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::{Duration, Instant};
+
+use eframe::egui;
+
+use motion::{CoreState, Motion, Quality};
+use theme::{BG, CARD, CARD_HOVER, CYAN, LINE, MUTED, OK, PANEL, TEXT, VIOLET, WARN};
+
+/// Вкладки.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tab {
+    Home,
+    Chat,
+    Memory,
+    Files,
+    Projects,
+    Skills,
+    Scenarios,
+    Abilities,
+    Settings,
+    Journal,
+}
+
+impl Tab {
+    const ALICE: [Tab; 5] = [Tab::Home, Tab::Chat, Tab::Memory, Tab::Files, Tab::Projects];
+    const ACTIONS: [Tab; 2] = [Tab::Skills, Tab::Scenarios];
+    const SETUP: [Tab; 3] = [Tab::Abilities, Tab::Settings, Tab::Journal];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Home => "Центр",
+            Self::Chat => "Диалог",
+            Self::Memory => "Память",
+            Self::Files => "Файлы",
+            Self::Projects => "Проекты",
+            Self::Skills => "Навыки",
+            Self::Scenarios => "Сценарии",
+            Self::Abilities => "Способности",
+            Self::Settings => "Настройки",
+            Self::Journal => "Журнал",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Role {
+    User,
+    Alice,
+    System,
+}
+
+#[derive(Clone, Debug)]
+struct Message {
+    role: Role,
+    text: String,
+    at: Instant,
+}
+
+/// Возможности платформы и модели (меняются редко).
+///
+/// Живые счётчики живут в `metrics::Metrics`: их собирает фоновый поток.
+#[derive(Clone, Debug, Default)]
+struct Status {
+    platform: bool,
+    model: bool,
+    model_name: String,
+    voice: bool,
+    silero: bool,
+    microphone: bool,
+    ocr: bool,
+    uia: bool,
+}
+
+enum Answer {
+    Reply(String),
+    Failed(String),
+}
+
+struct AliceApp {
+    tab: Tab,
+    messages: Vec<Message>,
+    draft: String,
+    status: Status,
+    logs: Vec<String>,
+    start: Instant,
+    motion: Motion,
+    state: CoreState,
+    last_state: CoreState,
+    profile: &'static str,
+    palette: bool,
+    palette_query: String,
+    search: String,
+    busy: bool,
+    answer_rx: Option<Receiver<Answer>>,
+    voice_on: bool,
+    level: f32,
+    listening: bool,
+    mic: audio::MicMonitor,
+    /// Фоновый сбор телеметрии (не блокирует кадр).
+    sampler: metrics::Sampler,
+    /// Последний полученный снимок телеметрии.
+    metrics: metrics::Metrics,
+    /// Накопленное время анимации в секундах (не зависит от частоты кадров).
+    clock: f32,
+    /// Реальный замер частоты кадров: (кадры, окно замера).
+    fps: f32,
+    fps_frames: u32,
+    fps_since: Instant,
+    fps_worst: f32,
+    /// Пользователь перебил озвучку и ждёт новой команды.
+    barged_in: bool,
+    memory_category: String,
+    memory_key: String,
+    memory_value: String,
+    memory_error: Option<String>,
+    file_view: Option<(String, String)>,
+    project_status: Option<String>,
+}
+
+impl AliceApp {
+    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        theme::apply(&cc.egui_ctx);
+        let mut app = Self {
+            tab: Tab::Home,
+            messages: Vec::new(),
+            draft: String::new(),
+            status: Status::default(),
+            logs: Vec::new(),
+            start: Instant::now(),
+            motion: Motion::new(Quality::Balanced),
+            state: CoreState::Idle,
+            last_state: CoreState::Idle,
+            // Balanced выбирает самую качественную модель, которая влезает
+            // в память (сейчас это Qwen3-4B). Eco оставляем для слабых машин.
+            profile: "Balanced",
+            palette: false,
+            palette_query: String::new(),
+            search: String::new(),
+            busy: false,
+            answer_rx: None,
+            voice_on: true,
+            level: 0.0,
+            listening: false,
+            mic: audio::MicMonitor::start(),
+            sampler: metrics::Sampler::start(memory_path()),
+            metrics: metrics::Metrics::default(),
+            clock: 0.0,
+            fps: 0.0,
+            fps_frames: 0,
+            fps_since: Instant::now(),
+            fps_worst: 999.0,
+            barged_in: false,
+            memory_category: "preferences".to_string(),
+            memory_key: String::new(),
+            memory_value: String::new(),
+            memory_error: None,
+            file_view: None,
+            project_status: None,
+        };
+        app.refresh_status();
+        app
+    }
+
+    /// Перебивание: пользователь заговорил — ALICE замолкает и слушает.
+    ///
+    /// Работает только когда ALICE действительно говорит, и только по
+    /// заметно более громкому сигналу, чем адаптивный фон (см. `audio.rs`).
+    fn handle_barge_in(&mut self) {
+        if self.state != CoreState::Speaking {
+            self.barged_in = false;
+            return;
+        }
+        let floor = self.mic.floor();
+        let threshold = (floor + 0.14).clamp(0.18, 0.62);
+        if self.mic.available() && self.level > threshold {
+            stop_speech();
+            self.state = CoreState::Listening;
+            self.listening = true;
+            self.barged_in = true;
+            self.log("перебивание: озвучка остановлена, слушаю".into());
+        }
+    }
+
+    /// Полное обновление возможностей платформы и модели.
+    ///
+    /// Живые счётчики (RAM, процессы, окна) собирает фоновый `metrics::Sampler`,
+    /// поэтому здесь остаются только редкие проверки: их видно в «Способностях».
+    fn refresh_status(&mut self) {
+        let Ok(platform) = alice_platform::Platform::current() else {
+            self.log("платформа недоступна".into());
+            return;
+        };
+        let model = alice_ai::LocalRuntime::discover().ok().and_then(|runtime| {
+            alice_ai::LocalAi::new(runtime, resources_profile(self.profile))
+                .prepare(&alice_ai::Requirements {
+                    needs_tools: true,
+                    min_context: 4096,
+                    ..Default::default()
+                })
+                .ok()
+        });
+        self.status.model = model.is_some();
+        self.status.model_name = model
+            .as_ref()
+            .map(|prepared| prepared.selection.chosen.id.to_string())
+            .unwrap_or_else(|| "недоступна".to_string());
+        drop(model);
+
+        self.status.platform = true;
+        self.status.voice = platform.speech().voices().is_ok();
+        self.status.silero = platform.silero_available();
+        self.status.microphone = platform.microphone().devices().is_ok();
+        self.status.ocr = platform.ocr().languages().is_ok();
+        self.status.uia = platform.uia().probe().is_ok();
+    }
+
+    fn log(&mut self, line: String) {
+        self.logs.push(format!("[{}] {line}", self.uptime()));
+        if self.logs.len() > 600 {
+            self.logs.remove(0);
+        }
+    }
+
+    fn uptime(&self) -> String {
+        let elapsed = self.start.elapsed().as_secs();
+        format!(
+            "{:02}:{:02}:{:02}",
+            elapsed / 3600,
+            (elapsed / 60) % 60,
+            elapsed % 60
+        )
+    }
+
+    fn send(&mut self) {
+        let text = self.draft.trim().to_string();
+        if text.is_empty() || self.busy {
+            return;
+        }
+        self.draft.clear();
+        self.messages.push(Message {
+            role: Role::User,
+            text: text.clone(),
+            at: Instant::now(),
+        });
+        self.tab = Tab::Chat;
+        self.log(format!("запрос: {text}"));
+        self.busy = true;
+        self.state = CoreState::Thinking;
+        let (tx, rx) = mpsc::channel();
+        self.answer_rx = Some(rx);
+        let profile = self.profile;
+        std::thread::spawn(move || answer(&text, profile, tx));
+    }
+
+    fn poll_answer(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.answer_rx else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(Answer::Reply(text)) => {
+                self.messages.push(Message {
+                    role: Role::Alice,
+                    text: text.clone(),
+                    at: Instant::now(),
+                });
+                self.busy = false;
+                self.answer_rx = None;
+                self.log("ответ получен".into());
+                self.state = if self.voice_on {
+                    CoreState::Speaking
+                } else {
+                    CoreState::Success
+                };
+                if self.voice_on {
+                    speak_async(text);
+                }
+                ctx.request_repaint();
+            }
+            Ok(Answer::Failed(reason)) => {
+                self.messages.push(Message {
+                    role: Role::System,
+                    text: format!("Ответ невозможен: {reason}"),
+                    at: Instant::now(),
+                });
+                self.busy = false;
+                self.answer_rx = None;
+                self.log(format!("ошибка: {reason}"));
+                self.state = CoreState::Error;
+                ctx.request_repaint();
+            }
+            Err(mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.busy = false;
+                self.answer_rx = None;
+            }
+        }
+    }
+
+    /// Объёмное ядро ALICE — «реактор».
+    ///
+    /// Порядок слоёв: аура → задние орбиты, частицы и спутники → сфера с
+    /// меридианами и параллелями (рельеф) → терминатор, блик и ободок →
+    /// передние орбиты → эквалайзер на реальном уровне микрофона → светило.
+    ///
+    /// Анимация идёт от накопленных часов приложения, поэтому не зависит от
+    /// того, как часто egui решил перерисовать кадр.
+    fn core_3d(&mut self, ui: &mut egui::Ui, size: f32) {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+        let painter = ui.painter();
+        let center = rect.center();
+        let time = self.clock;
+        let motion = self.motion.animate && !self.motion.reduced;
+        let quality = self.motion.quality;
+        let spin = self.state.spin();
+        let radius = size * 0.252;
+        let active = matches!(
+            self.state,
+            CoreState::Listening
+                | CoreState::Speaking
+                | CoreState::Thinking
+                | CoreState::Executing
+                | CoreState::Success
+        );
+        let level = if self.listening {
+            self.level.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        // «Энергия» ядра: при прослушивании — реальный голос, иначе состояние.
+        let energy = if self.listening {
+            0.30 + level * 0.70
+        } else {
+            match self.state {
+                CoreState::Speaking => 0.62,
+                CoreState::Thinking => 0.38,
+                CoreState::Executing => 0.46,
+                CoreState::Success => 0.70,
+                CoreState::Error | CoreState::Warning => 0.30,
+                _ => 0.12,
+            }
+        };
+
+        // 1. Аура: несколько широких слоёв вместо десятков.
+        let layers = quality.glow_layers().max(3);
+        for layer in 0..layers {
+            let t = layer as f32;
+            painter.circle_filled(
+                center,
+                size * (0.255 + t * 0.030),
+                VIOLET.gamma_multiply((0.020 - t * 0.0028).max(0.002)),
+            );
+        }
+        // Тёплый ореол снизу: цветовое разнообразие вместо одного фиолетового.
+        painter.circle_filled(
+            center + egui::vec2(0.0, radius * 0.22),
+            radius * 1.55,
+            egui::Color32::from_rgba_unmultiplied(64, 32, 96, 26),
+        );
+
+        // 2. Глубина: тёмная подложка под сферой.
+        painter.circle_filled(
+            center + egui::vec2(radius * 0.08, radius * 0.14),
+            radius * 1.16,
+            egui::Color32::from_rgba_unmultiplied(6, 4, 14, 150),
+        );
+
+        // 3. Задний план.
+        self.orbit(
+            painter,
+            center,
+            radius * 1.02,
+            0.24,
+            if motion { time * spin * 0.8 } else { 0.0 },
+            false,
+            quality,
+        );
+        self.particles(painter, center, radius, time, motion, quality, false);
+        self.satellites(painter, center, radius, time, motion, active, false);
+
+        // 4. Сфера с рельефом.
+        self.sphere(painter, center, radius, time, motion, quality, energy);
+
+        // 5. Передний план.
+        self.orbit(
+            painter,
+            center,
+            radius * 1.16,
+            0.34,
+            if motion { time * spin } else { 0.0 },
+            true,
+            quality,
+        );
+        self.particles(painter, center, radius, time, motion, quality, true);
+        self.satellites(painter, center, radius, time, motion, active, true);
+
+        // 6. Эквалайзер на реальном уровне микрофона.
+        self.equalizer(
+            painter, center, radius, time, motion, active, level, quality,
+        );
+
+        // 7. Светило в центре.
+        let pulse = if self.listening {
+            1.0 + level * 0.55
+        } else if motion {
+            (time * 1.7).sin() * self.state.pulse() + 1.0
+        } else {
+            1.0
+        };
+        painter.circle_filled(center, radius * 0.16 * pulse, VIOLET.gamma_multiply(0.22));
+        painter.circle_filled(
+            center,
+            radius * 0.075 * pulse,
+            egui::Color32::from_rgba_unmultiplied(255, 255, 255, 210),
+        );
+    }
+
+    /// Сфера: градиент, меридианы и параллели, терминатор, блик, ободок.
+    #[allow(clippy::too_many_arguments)]
+    fn sphere(
+        &self,
+        painter: &egui::Painter,
+        center: egui::Pos2,
+        radius: f32,
+        time: f32,
+        motion: bool,
+        quality: Quality,
+        energy: f32,
+    ) {
+        let light = egui::vec2(-0.40, -0.44);
+
+        // Радиальный градиент: дешёвая замена 160 вложенным кругам.
+        let steps = match quality {
+            Quality::High => 40,
+            Quality::Balanced => 30,
+            Quality::Eco => 16,
+        };
+        for step in 0..steps {
+            let t = step as f32 / (steps - 1) as f32;
+            let color = if t < 0.5 {
+                ramp(
+                    egui::Color32::from_rgb(16, 10, 32),
+                    egui::Color32::from_rgb(62, 40, 128),
+                    t / 0.5,
+                )
+            } else {
+                ramp(
+                    egui::Color32::from_rgb(62, 40, 128),
+                    egui::Color32::from_rgb(168, 132, 255),
+                    (t - 0.5) / 0.5,
+                )
+            };
+            painter.circle_filled(
+                center + light * (radius * 0.42 * t),
+                radius * (1.0 - t),
+                color,
+            );
+        }
+
+        // Меридианы: вращаются, давая объём и «рельеф».
+        let meridians = match quality {
+            Quality::High => 9,
+            Quality::Balanced => 7,
+            Quality::Eco => 4,
+        };
+        let steps_per_line = match quality {
+            Quality::High => 26,
+            Quality::Balanced => 18,
+            Quality::Eco => 12,
+        };
+        let drift = if motion { time * 0.22 } else { 0.0 };
+        for index in 0..meridians {
+            let longitude = index as f32 / meridians as f32 * std::f32::consts::PI + drift;
+            let mut previous: Option<(egui::Pos2, f32)> = None;
+            for step in 0..=steps_per_line {
+                let latitude = -std::f32::consts::FRAC_PI_2
+                    + step as f32 / steps_per_line as f32 * std::f32::consts::PI;
+                let (point, depth) = project_sphere(center, radius, latitude, longitude, light);
+                if let Some((prev, prev_depth)) = previous {
+                    let depth_average = (depth + prev_depth) * 0.5;
+                    let alpha = 0.045 + 0.20 * ((depth_average + 1.0) * 0.5);
+                    painter.line_segment(
+                        [prev, point],
+                        egui::Stroke::new(0.9, CYAN.gamma_multiply(alpha)),
+                    );
+                }
+                previous = Some((point, depth));
+            }
+        }
+
+        // Параллели.
+        let parallels = 5;
+        for index in 1..=parallels {
+            let latitude = -std::f32::consts::FRAC_PI_2
+                + index as f32 / (parallels + 1) as f32 * std::f32::consts::PI;
+            let mut previous: Option<(egui::Pos2, f32)> = None;
+            let ring_steps = steps_per_line * 2;
+            for step in 0..=ring_steps {
+                let longitude =
+                    step as f32 / ring_steps as f32 * std::f32::consts::TAU + drift * 0.6;
+                let (point, depth) = project_sphere(center, radius, latitude, longitude, light);
+                if let Some((prev, prev_depth)) = previous {
+                    let depth_average = (depth + prev_depth) * 0.5;
+                    let alpha = 0.035 + 0.15 * ((depth_average + 1.0) * 0.5);
+                    painter.line_segment(
+                        [prev, point],
+                        egui::Stroke::new(0.8, VIOLET.gamma_multiply(alpha)),
+                    );
+                }
+                previous = Some((point, depth));
+            }
+        }
+
+        // Терминатор: ночная сторона.
+        painter.circle_filled(
+            center + egui::vec2(radius * 0.34, radius * 0.36),
+            radius * 0.62,
+            egui::Color32::from_rgba_unmultiplied(5, 3, 12, 110),
+        );
+        // Рефлекс: холодный отблеск снизу справа.
+        painter.circle_filled(
+            center + egui::vec2(radius * 0.30, radius * 0.34),
+            radius * 0.30,
+            egui::Color32::from_rgba_unmultiplied(60, 180, 220, 18),
+        );
+
+        // Блик.
+        let highlight = center + light * radius * 0.50;
+        painter.circle_filled(
+            highlight,
+            radius * 0.22,
+            egui::Color32::from_rgba_unmultiplied(255, 255, 255, 20),
+        );
+        painter.circle_filled(
+            highlight,
+            radius * 0.085,
+            egui::Color32::from_rgba_unmultiplied(255, 255, 255, 130),
+        );
+
+        // Ободок: холодный сверху, тёплый снизу — «подсветка сцены».
+        painter.circle_stroke(
+            center,
+            radius,
+            egui::Stroke::new(radius * 0.035, CYAN.gamma_multiply(0.10 + energy * 0.16)),
+        );
+        painter.circle_stroke(
+            center,
+            radius * 0.995,
+            egui::Stroke::new(1.3, VIOLET.gamma_multiply(0.42 + energy * 0.30)),
+        );
+
+        // Буква A — эмблема внутри сферы.
+        let h = radius * 0.52;
+        let w = radius * 0.31;
+        let glow_stroke = egui::Stroke::new(radius * 0.16, VIOLET.gamma_multiply(0.18));
+        let stroke = egui::Stroke::new(radius * 0.075, egui::Color32::from_rgb(226, 216, 255));
+        let top = center + egui::vec2(0.0, -h);
+        let left = center + egui::vec2(-w, h * 0.86);
+        let right = center + egui::vec2(w, h * 0.86);
+        for line in [[top, left], [top, right]] {
+            painter.line_segment(line, glow_stroke);
+            painter.line_segment(line, stroke);
+        }
+        painter.line_segment(
+            [
+                center + egui::vec2(-w * 0.44, h * 0.16),
+                center + egui::vec2(w * 0.44, h * 0.16),
+            ],
+            egui::Stroke::new(radius * 0.055, CYAN.gamma_multiply(0.9)),
+        );
+    }
+
+    /// Спутники: узлы на орбитах с хвостами; половина за сферой, половина перед.
+    #[allow(clippy::too_many_arguments)]
+    fn satellites(
+        &self,
+        painter: &egui::Painter,
+        center: egui::Pos2,
+        radius: f32,
+        time: f32,
+        motion: bool,
+        active: bool,
+        front: bool,
+    ) {
+        // (радиус, наклон, скорость, цвет, размер)
+        let specs = [
+            (radius * 1.34, 0.32, 0.62, CYAN, 1.0_f32),
+            (radius * 1.18, 0.15, -0.88, VIOLET, 0.82),
+            (radius * 1.50, 0.46, 0.40, OK, 0.66),
+        ];
+        for (index, (orbit_radius, tilt, speed, color, scale)) in specs.iter().enumerate() {
+            let phase = if motion {
+                time * speed + index as f32 * 1.7
+            } else {
+                index as f32 * 1.4
+            };
+            let is_front = phase.sin() >= 0.0;
+            if is_front != front {
+                continue;
+            }
+            let x = phase.cos() * orbit_radius;
+            let y = phase.sin() * orbit_radius * tilt;
+            let position = center + egui::vec2(x, y);
+            let size = radius * 0.050 * scale * if active { 1.22 } else { 1.0 };
+
+            // Хвост по направлению движения.
+            let trail = if motion { 8 } else { 0 };
+            for step in 1..=trail {
+                let back = phase - speed.signum() * step as f32 * 0.06;
+                let tx = back.cos() * orbit_radius;
+                let ty = back.sin() * orbit_radius * tilt;
+                let fade = 1.0 - step as f32 / (trail as f32 + 1.0);
+                painter.circle_filled(
+                    center + egui::vec2(tx, ty),
+                    size * fade * 0.50,
+                    color.gamma_multiply(0.26 * fade),
+                );
+            }
+
+            painter.circle_filled(position, size * 2.4, color.gamma_multiply(0.10));
+            painter.circle_filled(position, size, *color);
+            painter.circle_filled(
+                position,
+                size * 0.42,
+                egui::Color32::from_rgba_unmultiplied(255, 255, 255, 225),
+            );
+        }
+    }
+
+    /// Круговой эквалайзер: полосы реагируют на реальный голос.
+    #[allow(clippy::too_many_arguments)]
+    fn equalizer(
+        &self,
+        painter: &egui::Painter,
+        center: egui::Pos2,
+        radius: f32,
+        time: f32,
+        motion: bool,
+        active: bool,
+        level: f32,
+        quality: Quality,
+    ) {
+        let bars = match quality {
+            Quality::High => 84,
+            Quality::Balanced => 64,
+            Quality::Eco => 32,
+        };
+        let inner = radius * 1.24;
+        let max_length = radius * 0.30;
+        // Базовая амплитуда: голос пользователя или состояние ALICE.
+        let amplitude = if self.listening {
+            0.18 + level * 0.82
+        } else {
+            match self.state {
+                CoreState::Speaking => 0.72,
+                CoreState::Thinking => 0.42,
+                CoreState::Executing => 0.52,
+                CoreState::Success => 0.80,
+                _ => 0.14,
+            }
+        };
+        let accent = theme::state_color(self.state);
+        for index in 0..bars {
+            let angle = index as f32 / bars as f32 * std::f32::consts::TAU;
+            let envelope = if motion && active {
+                // Две несинхронные волны дают «живой» спектр без шума.
+                let first = (time * 2.1 + index as f32 * 0.52).sin();
+                let second = (time * 3.4 - index as f32 * 0.29).sin();
+                (0.52 + 0.30 * first + 0.18 * second).clamp(0.05, 1.0)
+            } else {
+                0.08
+            };
+            let length = max_length * envelope * amplitude;
+            let direction = egui::vec2(angle.cos(), angle.sin());
+            let start = center + direction * inner;
+            let end = center + direction * (inner + length);
+            let color = match index % 7 {
+                0 => CYAN,
+                3 => accent,
+                _ => VIOLET,
+            };
+            let alpha = 0.20 + 0.60 * envelope;
+            painter.line_segment(
+                [start, end],
+                egui::Stroke::new(1.5, color.gamma_multiply(alpha)),
+            );
+            // Светящееся окончание: полосы читаются как спектр, не как штрихи.
+            painter.circle_filled(end, 1.1, color.gamma_multiply(alpha * 0.9));
+        }
+
+        // Тонкое кольцо-«волна», дышит вместе с уровнем.
+        let wave = inner + max_length * amplitude * 0.55;
+        painter.circle_stroke(
+            center,
+            wave,
+            egui::Stroke::new(0.9, accent.gamma_multiply(0.18 + amplitude * 0.18)),
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn orbit(
+        &self,
+        painter: &egui::Painter,
+        center: egui::Pos2,
+        radius: f32,
+        tilt: f32,
+        phase: f32,
+        front: bool,
+        quality: Quality,
+    ) {
+        let steps = quality.ring_segments();
+        let mut previous: Option<(egui::Pos2, f32)> = None;
+        for step in 0..=steps {
+            let angle = phase + step as f32 / steps as f32 * std::f32::consts::TAU;
+            let x = angle.cos() * radius;
+            let y = angle.sin() * radius * tilt;
+            let z = angle.sin() * radius * (1.0 - tilt).max(0.0).sqrt();
+            let point = center + egui::vec2(x, y);
+            if let Some((prev, prev_z)) = previous {
+                let depth = (z + prev_z) * 0.5;
+                if (depth >= 0.0) == front {
+                    let alpha = 0.14 + 0.44 * ((depth / radius) + 1.0) * 0.5;
+                    let color = if tilt > 0.4 { CYAN } else { VIOLET };
+                    painter.line_segment(
+                        [prev, point],
+                        egui::Stroke::new(1.0, color.gamma_multiply(alpha)),
+                    );
+                }
+            }
+            previous = Some((point, z));
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn particles(
+        &self,
+        painter: &egui::Painter,
+        center: egui::Pos2,
+        radius: f32,
+        time: f32,
+        motion: bool,
+        quality: Quality,
+        front: bool,
+    ) {
+        if !motion {
+            return;
+        }
+        let count = quality.particles();
+        for index in 0..count {
+            let angle = time * (0.35 + self.state.spin() * 0.5)
+                + index as f32 * std::f32::consts::TAU / count.max(1) as f32;
+            let depth = angle.sin();
+            if (depth >= 0.0) != front {
+                continue;
+            }
+            let x = angle.cos() * radius * 1.10;
+            let y = depth * radius * 0.34;
+            let point = center + egui::vec2(x, y);
+            let size = 1.1 + (depth + 1.0) * 0.8;
+            let color = if index % 2 == 0 { CYAN } else { VIOLET };
+            painter.circle_filled(
+                point,
+                size,
+                color.gamma_multiply(0.30 + (depth + 1.0) * 0.24),
+            );
+        }
+    }
+
+    /// Значок состояния у ядра: точка с ореолом и короткая подпись.
+    fn state_badge(&self, ui: &mut egui::Ui) {
+        let color = theme::state_color(self.state);
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(192.0, 26.0), egui::Sense::hover());
+        let painter = ui.painter();
+        let text = self.state.label();
+        let font = egui::FontId::proportional(13.0);
+        let galley = painter.layout_no_wrap(text.to_owned(), font, color);
+        let total = galley.size().x + 20.0;
+        let start = rect.center() - egui::vec2(total * 0.5, 0.0);
+        let dot = start + egui::vec2(6.0, 0.0);
+
+        // Пульсирующий ореол — только у активных состояний.
+        let active = !matches!(self.state, CoreState::Idle | CoreState::Paused);
+        let pulse = if active && self.motion.animate {
+            0.55 + 0.45 * (self.clock * 2.4).sin().abs()
+        } else {
+            0.6
+        };
+        painter.circle_filled(dot, 7.0, color.gamma_multiply(0.12 * pulse));
+        painter.circle_filled(dot, 4.0, color);
+        painter.text(
+            start + egui::vec2(18.0, 0.0),
+            egui::Align2::LEFT_CENTER,
+            text,
+            egui::FontId::proportional(13.0),
+            color,
+        );
+    }
+    fn nav_item(&mut self, ui: &mut egui::Ui, tab: Tab) {
+        let selected = self.tab == tab;
+        let (fill, color) = if selected {
+            (CARD_HOVER, TEXT)
+        } else {
+            (egui::Color32::TRANSPARENT, MUTED)
+        };
+        let height = 26.0;
+        let width = ui.available_width();
+        let (rect, response) =
+            ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
+        let hovered = response.hovered();
+        let painter = ui.painter();
+        painter.rect_filled(rect, 7.0, if hovered && !selected { CARD } else { fill });
+        let icon_rect =
+            egui::Rect::from_min_size(rect.min + egui::vec2(8.0, 6.0), egui::vec2(14.0, 14.0));
+        draw_nav_icon(
+            painter,
+            icon_rect,
+            tab,
+            if selected { VIOLET } else { MUTED },
+        );
+        painter.text(
+            rect.min + egui::vec2(30.0, height * 0.5),
+            egui::Align2::LEFT_CENTER,
+            tab.label(),
+            egui::FontId::proportional(12.0),
+            color,
+        );
+        if response.clicked() {
+            self.tab = tab;
+        }
+    }
+
+    fn left(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            logo(ui, 22.0, 14.0);
+            ui.add_space(4.0);
+            ui.vertical(|ui| {
+                ui.label(egui::RichText::new("ALICE").size(19.0).strong().color(TEXT));
+                ui.label(
+                    egui::RichText::new("персональный ассистент")
+                        .size(10.0)
+                        .color(MUTED),
+                );
+            });
+        });
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            let width = (ui.available_width() - 30.0).max(60.0);
+            ui.add(
+                egui::TextEdit::singleline(&mut self.search)
+                    .hint_text("Поиск диалогов")
+                    .desired_width(width),
+            );
+            if ui.button("+").on_hover_text("Новый диалог").clicked() {
+                self.messages.clear();
+                self.tab = Tab::Home;
+            }
+        });
+        ui.add_space(10.0);
+
+        section(ui, "ALICE");
+        for tab in Tab::ALICE {
+            self.nav_item(ui, tab);
+        }
+        ui.add_space(8.0);
+        section(ui, "ДЕЙСТВИЯ");
+        for tab in Tab::ACTIONS {
+            self.nav_item(ui, tab);
+        }
+        ui.add_space(8.0);
+        section(ui, "НАСТРОЙКА");
+        for tab in Tab::SETUP {
+            self.nav_item(ui, tab);
+        }
+    }
+
+    fn home(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(10.0);
+        ui.vertical_centered(|ui| {
+            self.core_3d(ui, 330.0);
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.add_space(ui.available_width() * 0.5 - 96.0);
+                self.state_badge(ui);
+            });
+            ui.add_space(12.0);
+            ui.label(
+                egui::RichText::new("Привет, я ALICE")
+                    .size(30.0)
+                    .strong()
+                    .color(TEXT),
+            );
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new(
+                    "Открываю программы, управляю файлами и системой.\n\
+                     Помню контекст и отвечаю голосом. Напишите или включите микрофон.",
+                )
+                .size(15.0)
+                .color(MUTED),
+            );
+        });
+        ui.add_space(16.0);
+        self.composer(ui);
+    }
+
+    fn chat(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("Диалог").size(22.0).strong());
+            ui.label(
+                egui::RichText::new(format!("· {} сообщений", self.messages.len()))
+                    .size(12.0)
+                    .color(MUTED),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Очистить").clicked() {
+                    self.messages.clear();
+                    self.tab = Tab::Home;
+                }
+            });
+        });
+        ui.add_space(6.0);
+        let height = (ui.available_height() - 92.0).max(120.0);
+        let filter = self.search.trim().to_lowercase();
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .stick_to_bottom(true)
+            .max_height(height)
+            .show(ui, |ui| {
+                for message in &self.messages {
+                    if !filter.is_empty() && !message.text.to_lowercase().contains(&filter) {
+                        continue;
+                    }
+                    let (color, prefix, fill) = match message.role {
+                        Role::Alice => (VIOLET, "ALICE", CARD),
+                        Role::User => (CYAN, "ВЫ", PANEL),
+                        Role::System => (WARN, "СИСТЕМА", PANEL),
+                    };
+                    ui.add_space(8.0);
+                    egui::Frame::new()
+                        .fill(fill)
+                        .stroke(egui::Stroke::new(1.0, LINE))
+                        .inner_margin(egui::Margin::symmetric(12, 8))
+                        .corner_radius(10.0)
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new(prefix).size(11.0).color(color));
+                                ui.label(
+                                    egui::RichText::new(short_time(message.at))
+                                        .size(11.0)
+                                        .color(MUTED),
+                                );
+                            });
+                            ui.label(egui::RichText::new(&message.text).size(16.0));
+                        });
+                }
+                if self.busy {
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(
+                            egui::RichText::new("локальная модель формирует ответ…")
+                                .size(12.0)
+                                .color(MUTED),
+                        );
+                    });
+                }
+            });
+        ui.add_space(6.0);
+        self.composer(ui);
+    }
+
+    fn composer(&mut self, ui: &mut egui::Ui) {
+        let accent = theme::state_color(self.state);
+        egui::Frame::new()
+            .fill(CARD)
+            .stroke(egui::Stroke::new(1.0, accent.gamma_multiply(0.35)))
+            .inner_margin(egui::Margin::symmetric(14, 9))
+            .corner_radius(16.0)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("›")
+                            .size(20.0)
+                            .color(accent.gamma_multiply(0.9)),
+                    );
+                    let buttons_width = 196.0;
+                    let input_width = (ui.available_width() - buttons_width).max(120.0);
+                    ui.add(
+                        egui::TextEdit::multiline(&mut self.draft)
+                            .frame(egui::Frame::NONE)
+                            .hint_text("Напишите или произнесите команду…")
+                            .desired_rows(1)
+                            .desired_width(input_width),
+                    );
+                    // Кнопки прижаты вправо и не выходят за границу панели.
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let voice_label = if self.voice_on {
+                            "Голос: вкл"
+                        } else {
+                            "Голос: выкл"
+                        };
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new(voice_label).size(13.0).color(CYAN),
+                                )
+                                .fill(if self.voice_on {
+                                    CYAN.gamma_multiply(0.14)
+                                } else {
+                                    CARD
+                                })
+                                .stroke(egui::Stroke::new(1.0, CYAN.gamma_multiply(0.45)))
+                                .corner_radius(9.0),
+                            )
+                            .on_hover_text("Озвучивать ответы (Silero)")
+                            .clicked()
+                        {
+                            self.voice_on = !self.voice_on;
+                        }
+                        if ui
+                            .add_enabled(
+                                !self.busy,
+                                egui::Button::new(
+                                    egui::RichText::new("Отправить").size(13.0).color(accent),
+                                )
+                                .fill(accent.gamma_multiply(0.16))
+                                .stroke(egui::Stroke::new(1.0, accent.gamma_multiply(0.55)))
+                                .corner_radius(9.0),
+                            )
+                            .on_hover_text("Ctrl+Enter")
+                            .clicked()
+                        {
+                            self.send();
+                        }
+                    });
+                });
+                ui.add_space(2.0);
+                ui.label(
+                    egui::RichText::new("Ctrl+Enter — отправить · Ctrl+K — команды")
+                        .size(11.0)
+                        .color(MUTED),
+                );
+            });
+    }
+
+    fn memory(&mut self, ui: &mut egui::Ui) {
+        header(ui, "Память", "Домены, факты и опыт");
+        let path = memory_path();
+        let db = alice_memory::MemoryDb::open(&path);
+        let Ok(db) = db else {
+            ui.label(
+                egui::RichText::new(format!("Память недоступна: {}", path.display()))
+                    .size(15.0)
+                    .color(WARN),
+            );
+            return;
+        };
+        let entries = db
+            .entries(Some(&self.memory_category), false)
+            .unwrap_or_default();
+        egui::Frame::new()
+            .fill(CARD)
+            .stroke(egui::Stroke::new(1.0, LINE))
+            .inner_margin(10.0)
+            .corner_radius(9.0)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.memory_category)
+                            .hint_text("категория")
+                            .desired_width(130.0),
+                    );
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.memory_key)
+                            .hint_text("ключ")
+                            .desired_width(140.0),
+                    );
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.memory_value)
+                            .hint_text("значение")
+                            .desired_width(ui.available_width() - 80.0),
+                    );
+                    if ui.button("Добавить").clicked() {
+                        match db.remember(
+                            &self.memory_category,
+                            &self.memory_key,
+                            &self.memory_value,
+                            "ui:alice",
+                        ) {
+                            Ok(_) => {
+                                self.log("запись памяти добавлена".into());
+                                self.memory_key.clear();
+                                self.memory_value.clear();
+                                self.memory_error = None;
+                            }
+                            Err(error) => self.memory_error = Some(error.to_string()),
+                        }
+                    }
+                });
+                if let Some(error) = &self.memory_error {
+                    ui.label(egui::RichText::new(error).size(12.0).color(WARN));
+                }
+            });
+        ui.add_space(8.0);
+        ui.label(
+            egui::RichText::new(format!(
+                "{} · {} записей",
+                self.memory_category,
+                entries.len()
+            ))
+            .size(12.0)
+            .color(MUTED),
+        );
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for entry in entries {
+                egui::Frame::new()
+                    .fill(CARD)
+                    .stroke(egui::Stroke::new(1.0, LINE))
+                    .inner_margin(9.0)
+                    .corner_radius(8.0)
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new(&entry.key).size(15.0).color(VIOLET));
+                            ui.label(
+                                egui::RichText::new(truncate(&entry.value, 80))
+                                    .size(13.0)
+                                    .color(TEXT),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui.button("Удалить").clicked() {
+                                        let _ = db.forget_entry(entry.id);
+                                    }
+                                },
+                            );
+                        });
+                    });
+                ui.add_space(4.0);
+            }
+        });
+    }
+
+    fn files(&mut self, ui: &mut egui::Ui) {
+        header(ui, "Файлы", "Локальные документы и песочница");
+        let Ok(platform) = alice_platform::Platform::current() else {
+            return;
+        };
+        let root = platform.files().root().to_path_buf();
+        ui.label(
+            egui::RichText::new(root.display().to_string())
+                .size(12.0)
+                .color(MUTED),
+        );
+        let entries = platform
+            .files()
+            .list(std::path::Path::new("."))
+            .unwrap_or_default();
+        if entries.is_empty() {
+            ui.add_space(8.0);
+            ui.label(
+                egui::RichText::new("Песочница пуста. Файлы создаются инструментами ядра.")
+                    .size(15.0)
+                    .color(MUTED),
+            );
+        }
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for entry in entries {
+                let name = entry.name.clone();
+                let is_dir = entry.is_dir;
+                let size = entry.size;
+                let path = entry.path.clone();
+                if ui
+                    .add_sized(
+                        [ui.available_width(), 26.0],
+                        egui::Button::new(
+                            egui::RichText::new(if is_dir {
+                                format!("[каталог] {name}")
+                            } else {
+                                format!("{name}  ·  {size} Б")
+                            })
+                            .size(15.0),
+                        )
+                        .fill(CARD)
+                        .stroke(egui::Stroke::new(1.0, LINE))
+                        .corner_radius(7.0),
+                    )
+                    .clicked()
+                    && !is_dir
+                {
+                    if let Ok(text) = platform.files().read_text(&path, 256 * 1024) {
+                        self.file_view = Some((name, text));
+                    }
+                }
+                ui.add_space(3.0);
+            }
+        });
+        if let Some((name, text)) = &self.file_view {
+            ui.add_space(8.0);
+            ui.label(egui::RichText::new(name).size(15.0).color(VIOLET));
+            ui.add(
+                egui::TextEdit::multiline(&mut text.clone())
+                    .desired_rows(8)
+                    .desired_width(f32::INFINITY),
+            );
+        }
+    }
+
+    fn projects(&mut self, ui: &mut egui::Ui) {
+        header(ui, "Проекты", "Рабочие каталоги и git");
+        let root = std::env::current_dir().unwrap_or_default();
+        ui.label(
+            egui::RichText::new(root.display().to_string())
+                .size(13.0)
+                .color(MUTED),
+        );
+        ui.add_space(6.0);
+        if ui.button("Проверить git").clicked() {
+            match alice_autonomy::DevAgent::new(&root) {
+                Ok(agent) => match agent.run(alice_autonomy::DevCommand::GitStatus) {
+                    Ok(outcome) => self.project_status = Some(outcome.output),
+                    Err(error) => self.project_status = Some(error.to_string()),
+                },
+                Err(error) => self.project_status = Some(error.to_string()),
+            }
+        }
+        if let Some(status) = &self.project_status {
+            ui.add_space(6.0);
+            ui.add(
+                egui::TextEdit::multiline(&mut status.clone())
+                    .desired_rows(8)
+                    .desired_width(f32::INFINITY),
+            );
+        }
+    }
+
+    fn skills(&mut self, ui: &mut egui::Ui) {
+        header(ui, "Навыки", "Инструменты, доступные ядру");
+        for (name, description) in [
+            ("time.get", "текущее время"),
+            ("sys.info", "системная информация"),
+            ("app.open", "запуск приложения"),
+            ("url.open", "открытие ссылки"),
+            ("file.find", "поиск файлов"),
+            ("doc.read", "чтение документа"),
+            ("note.create", "создание заметки"),
+            ("volume.set", "громкость"),
+            ("proc.list", "список процессов"),
+        ] {
+            egui::Frame::new()
+                .fill(CARD)
+                .stroke(egui::Stroke::new(1.0, LINE))
+                .inner_margin(9.0)
+                .corner_radius(8.0)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(name).size(15.0).color(VIOLET));
+                        ui.label(egui::RichText::new(description).size(12.0).color(MUTED));
+                    });
+                });
+            ui.add_space(3.0);
+        }
+    }
+
+    fn scenarios(&mut self, ui: &mut egui::Ui) {
+        header(ui, "Сценарии", "Проверенные последовательности действий");
+        let db = alice_memory::MemoryDb::open(memory_path());
+        let entries = db
+            .and_then(|db| db.entries(Some("experience"), false))
+            .unwrap_or_default();
+        if entries.is_empty() {
+            ui.label(
+                egui::RichText::new("Опыт ещё не накоплен: успешные сценарии появятся здесь.")
+                    .size(15.0)
+                    .color(MUTED),
+            );
+        }
+        for entry in entries {
+            egui::Frame::new()
+                .fill(CARD)
+                .stroke(egui::Stroke::new(1.0, LINE))
+                .inner_margin(9.0)
+                .corner_radius(8.0)
+                .show(ui, |ui| {
+                    ui.label(egui::RichText::new(&entry.key).size(13.0).color(VIOLET));
+                    ui.label(
+                        egui::RichText::new(truncate(&entry.value, 200))
+                            .size(12.0)
+                            .color(MUTED),
+                    );
+                });
+            ui.add_space(3.0);
+        }
+    }
+
+    fn abilities(&mut self, ui: &mut egui::Ui) {
+        header(ui, "Способности", "Фактическое состояние компонентов");
+        ui.horizontal(|ui| {
+            if ui.button("Проверить").clicked() {
+                self.refresh_status();
+                self.log("диагностика выполнена".into());
+            }
+            if ui.button("Журнал").clicked() {
+                self.tab = Tab::Journal;
+                persist_state(self.tab);
+            }
+        });
+        ui.add_space(8.0);
+        for (label, ok, detail) in [
+            ("Платформа", self.status.platform, "Windows"),
+            (
+                "Модель",
+                self.status.model,
+                if self.status.model {
+                    self.status.model_name.as_str()
+                } else {
+                    "недоступна"
+                },
+            ),
+            (
+                "Голос",
+                self.status.voice,
+                if self.status.silero {
+                    "Silero"
+                } else {
+                    "локальный"
+                },
+            ),
+            (
+                "Микрофон",
+                self.status.microphone,
+                if self.status.microphone {
+                    "есть"
+                } else {
+                    "нет"
+                },
+            ),
+            ("OCR", self.status.ocr, "Tesseract"),
+            ("UIA", self.status.uia, "доступен"),
+        ] {
+            card_row(ui, label, ok, detail);
+        }
+        ui.add_space(6.0);
+        ui.label(
+            egui::RichText::new(format!(
+                "процессов: {} · окон: {} · приложений: {}",
+                self.metrics.processes, self.metrics.windows, self.metrics.apps
+            ))
+            .size(12.0)
+            .color(MUTED),
+        );
+    }
+
+    fn settings(&mut self, ui: &mut egui::Ui) {
+        header(ui, "Настройки", "Внешний вид, голос и профиль");
+        ui.checkbox(&mut self.motion.animate, "Анимация ядра");
+        ui.checkbox(&mut self.motion.reduced, "Уменьшить движение");
+        ui.checkbox(&mut self.voice_on, "Озвучивать ответы (Silero)");
+        ui.add_space(8.0);
+        ui.label(
+            egui::RichText::new("ПРОФИЛЬ ИНТЕРФЕЙСА")
+                .size(11.0)
+                .color(MUTED),
+        );
+        for (label, quality) in [
+            (Quality::Eco.label(), Quality::Eco),
+            (Quality::Balanced.label(), Quality::Balanced),
+            (Quality::High.label(), Quality::High),
+        ] {
+            if ui
+                .selectable_label(self.motion.quality == quality, label)
+                .clicked()
+            {
+                self.motion.quality = quality;
+                self.log(format!("профиль интерфейса: {label}"));
+            }
+        }
+        ui.add_space(6.0);
+        ui.label(
+            egui::RichText::new("ПРОФИЛЬ РЕСУРСОВ")
+                .size(11.0)
+                .color(MUTED),
+        );
+        for item in ["Eco", "Balanced", "Performance"] {
+            if ui.selectable_label(self.profile == item, item).clicked() {
+                self.profile = item;
+                self.log(format!("профиль ресурсов: {item}"));
+            }
+        }
+        ui.add_space(6.0);
+        ui.label(
+            egui::RichText::new(format!(
+                "Модель: {}. Голос: {}.",
+                self.status.model_name,
+                if self.status.silero {
+                    "Silero (xenia/kseniya/baya)"
+                } else if self.status.voice {
+                    "локальный"
+                } else {
+                    "недоступен"
+                }
+            ))
+            .size(12.0)
+            .color(MUTED),
+        );
+    }
+
+    fn journal(&mut self, ui: &mut egui::Ui) {
+        header(ui, "Журнал", "События интерфейса и ядра");
+        egui::ScrollArea::vertical()
+            .stick_to_bottom(true)
+            .show(ui, |ui| {
+                for line in &self.logs {
+                    ui.label(egui::RichText::new(line).size(12.0).color(MUTED));
+                }
+            });
+    }
+
+    fn right(&mut self, ui: &mut egui::Ui) {
+        section(ui, "СОСТОЯНИЕ");
+        card(ui, |ui| {
+            // Круговые индикаторы: CPU, RAM, GPU, диск.
+            ui.horizontal(|ui| {
+                let cell = ((ui.available_width() - 12.0) / 4.0).clamp(50.0, 62.0);
+                let cpu_ratio = (self.metrics.processes as f32 / 400.0).clamp(0.0, 1.0);
+                gauge(ui, "CPU", "cpu", cpu_ratio, VIOLET, cell);
+                gauge(ui, "RAM", "ram", self.metrics.ram_ratio(), CYAN, cell);
+                let gpu_ratio = if self.metrics.gpu.is_some() { 1.0 } else { 0.0 };
+                gauge(ui, "GPU", "gpu", gpu_ratio, OK, cell);
+                gauge(ui, "ДИСК", "disk", self.metrics.disk_ratio(), WARN, cell);
+            });
+            ui.add_space(8.0);
+            resource_row(ui, "ram", "Память", &self.metrics.ram_text(), CYAN);
+            resource_row(ui, "disk", "Диски", &self.metrics.disk_text(), WARN);
+            resource_row(ui, "gpu", "Видео", &self.metrics.gpu_text(), OK);
+            resource_row(ui, "vram", "VRAM", &self.metrics.vram_text(), VIOLET);
+            resource_row(
+                ui,
+                "window",
+                "Окна",
+                &format!(
+                    "{} · {} прил. · {} доменов",
+                    self.metrics.windows, self.metrics.apps, self.metrics.memory_domains
+                ),
+                MUTED,
+            );
+            resource_row(
+                ui,
+                "cpu",
+                "Процессы",
+                &format!(
+                    "{} · {} ядер",
+                    self.metrics.processes, self.metrics.cpu_cores
+                ),
+                VIOLET,
+            );
+        });
+
+        ui.add_space(8.0);
+        section(ui, "ГОЛОС");
+        card(ui, |ui| {
+            let (label, color) = if self.listening {
+                ("Слушаю — нажмите, чтобы выключить", CYAN)
+            } else {
+                ("Включить микрофон", MUTED)
+            };
+            let listening = self.listening;
+            let response = ui.add_sized(
+                [ui.available_width(), 28.0],
+                egui::Button::new(egui::RichText::new(label).size(12.0).color(if listening {
+                    CYAN
+                } else {
+                    TEXT
+                }))
+                .fill(if listening {
+                    CYAN.gamma_multiply(0.14)
+                } else {
+                    CARD
+                })
+                .stroke(egui::Stroke::new(
+                    1.0,
+                    if listening {
+                        CYAN.gamma_multiply(0.55)
+                    } else {
+                        LINE
+                    },
+                ))
+                .corner_radius(9.0),
+            );
+            if response.clicked() {
+                self.toggle_listening();
+            }
+            ui.add_space(4.0);
+            // Реальный уровень микрофона: видно, слышит ли ALICE.
+            let level = if self.mic.available() {
+                self.level
+            } else {
+                0.0
+            };
+            ui.add(
+                egui::ProgressBar::new(level)
+                    .desired_height(5.0)
+                    .fill(color.gamma_multiply(0.85))
+                    .text(if self.mic.available() {
+                        ""
+                    } else {
+                        "микрофон недоступен"
+                    }),
+            );
+            ui.add_space(4.0);
+            ui.checkbox(&mut self.voice_on, "Озвучивать ответы");
+            if self.barged_in {
+                ui.label(
+                    egui::RichText::new("перебивание: слушаю вас")
+                        .size(10.0)
+                        .color(CYAN),
+                );
+            }
+        });
+
+        ui.add_space(8.0);
+        section(ui, "СЕЙЧАС ИГРАЕТ");
+        card(ui, |ui| {
+            if let Some(media) = &self.metrics.now_playing {
+                ui.horizontal(|ui| {
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(34.0, 34.0), egui::Sense::hover());
+                    let painter = ui.painter();
+                    painter.rect_filled(rect, 8.0, VIOLET.gamma_multiply(0.16));
+                    // Эквалайзер-миниатюра: три столбика.
+                    for index in 0..3 {
+                        let height = if media.playing {
+                            6.0 + ((self.clock * 3.0 + index as f32).sin().abs()) * 12.0
+                        } else {
+                            5.0
+                        };
+                        let x = rect.left() + 9.0 + index as f32 * 6.0;
+                        painter.rect_filled(
+                            egui::Rect::from_min_size(
+                                egui::pos2(x, rect.center().y + 9.0 - height),
+                                egui::vec2(3.0, height),
+                            ),
+                            1.5,
+                            CYAN.gamma_multiply(0.85),
+                        );
+                    }
+                    ui.vertical(|ui| {
+                        let title = truncate(&media.title, 30);
+                        ui.label(egui::RichText::new(title).size(12.0).color(TEXT));
+                        let subtitle = if media.artist.is_empty() {
+                            media.app.clone()
+                        } else {
+                            format!("{} · {}", truncate(&media.artist, 22), media.app)
+                        };
+                        ui.label(egui::RichText::new(subtitle).size(10.0).color(MUTED));
+                    });
+                });
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(if media.playing {
+                        "воспроизведение"
+                    } else {
+                        "пауза"
+                    })
+                    .size(10.0)
+                    .color(if media.playing { OK } else { MUTED }),
+                );
+            } else {
+                ui.label(
+                    egui::RichText::new("Ничего не играет")
+                        .size(12.0)
+                        .color(TEXT),
+                );
+                ui.label(
+                    egui::RichText::new("Браузер, плеер или видео появятся здесь")
+                        .size(10.0)
+                        .color(MUTED),
+                );
+            }
+        });
+
+        ui.add_space(8.0);
+        section(ui, "БЫСТРЫЕ ДЕЙСТВИЯ");
+        card(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for (label, tab) in [
+                    ("Новый чат", Tab::Home),
+                    ("Память", Tab::Memory),
+                    ("Способности", Tab::Abilities),
+                    ("Настройки", Tab::Settings),
+                    ("Журнал", Tab::Journal),
+                ] {
+                    let width = if label == "Способности" {
+                        116.0
+                    } else {
+                        94.0
+                    };
+                    if ui
+                        .add_sized([width, 26.0], egui::Button::new(label))
+                        .clicked()
+                    {
+                        if label == "Новый чат" {
+                            self.messages.clear();
+                        }
+                        self.tab = tab;
+                        persist_state(self.tab);
+                    }
+                }
+            });
+        });
+
+        ui.add_space(8.0);
+        section(ui, "НЕДАВНИЕ ДИАЛОГИ");
+        card(ui, |ui| {
+            let recent: Vec<&Message> = self
+                .messages
+                .iter()
+                .filter(|message| message.role == Role::User)
+                .rev()
+                .take(3)
+                .collect();
+            if recent.is_empty() {
+                ui.label(egui::RichText::new("Пока пусто").size(11.0).color(MUTED));
+            }
+            for message in recent {
+                if ui
+                    .add_sized(
+                        [ui.available_width(), 22.0],
+                        egui::Button::new(
+                            egui::RichText::new(truncate(&message.text, 30)).size(11.0),
+                        )
+                        .fill(egui::Color32::TRANSPARENT)
+                        .stroke(egui::Stroke::NONE)
+                        .corner_radius(6.0),
+                    )
+                    .clicked()
+                {
+                    self.search = message.text.clone();
+                    self.tab = Tab::Chat;
+                }
+            }
+        });
+
+        // Низ панели: телеметрия интерфейса (реальные значения).
+        ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+            let (fps_text, fps_color) = if self.motion.frame_interval().is_some() {
+                let fps = self.fps.round() as i32;
+                (
+                    format!("{fps} fps"),
+                    if fps >= 50 {
+                        OK
+                    } else if fps >= 30 {
+                        WARN
+                    } else {
+                        theme::ERR
+                    },
+                )
+            } else {
+                // В фоне анимация намеренно приостановлена — это не «2 fps».
+                ("пауза (окно не в фокусе)".to_string(), MUTED)
+            };
+            ui.label(
+                egui::RichText::new(format!(
+                    "{} · профиль {} · {}",
+                    fps_text,
+                    self.profile,
+                    self.uptime()
+                ))
+                .size(10.0)
+                .color(fps_color),
+            );
+        });
+    }
+
+    /// Переключить прослушивание (микрофон уже открыт монитором).
+    fn toggle_listening(&mut self) {
+        self.listening = !self.listening;
+        self.barged_in = false;
+        if self.listening {
+            self.state = CoreState::Listening;
+            self.log("микрофон включён".into());
+        } else {
+            self.state = CoreState::Idle;
+            self.log("микрофон выключен".into());
+        }
+    }
+
+    fn center(&mut self, ui: &mut egui::Ui) {
+        match self.tab {
+            Tab::Home => self.home(ui),
+            Tab::Chat => self.chat(ui),
+            Tab::Memory => self.memory(ui),
+            Tab::Files => self.files(ui),
+            Tab::Projects => self.projects(ui),
+            Tab::Skills => self.skills(ui),
+            Tab::Scenarios => self.scenarios(ui),
+            Tab::Abilities => self.abilities(ui),
+            Tab::Settings => self.settings(ui),
+            Tab::Journal => self.journal(ui),
+        }
+    }
+
+    fn palette(&mut self, ctx: &egui::Context) {
+        if !self.palette {
+            return;
+        }
+        let mut open = true;
+        egui::Window::new("Команды")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_TOP, [0.0, 90.0])
+            .show(ctx, |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.palette_query)
+                        .hint_text("центр, диалог, память, способности, журнал, стоп")
+                        .desired_width(420.0),
+                );
+                let query = self.palette_query.to_lowercase();
+                for (label, tab) in [
+                    ("Центр", Tab::Home),
+                    ("Диалог", Tab::Chat),
+                    ("Память", Tab::Memory),
+                    ("Файлы", Tab::Files),
+                    ("Способности", Tab::Abilities),
+                    ("Настройки", Tab::Settings),
+                    ("Журнал", Tab::Journal),
+                ] {
+                    if !query.is_empty() && !label.to_lowercase().contains(&query) {
+                        continue;
+                    }
+                    if ui.selectable_label(false, label).clicked() {
+                        self.tab = tab;
+                        persist_state(self.tab);
+                        self.palette = false;
+                    }
+                }
+                if (query.contains("стоп") || query.contains("stop"))
+                    && ui.selectable_label(false, "Остановить речь").clicked()
+                {
+                    stop_speech();
+                    self.palette = false;
+                }
+            });
+        if !open {
+            self.palette = false;
+        }
+    }
+}
+
+impl eframe::App for AliceApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        // Собственные часы анимации: накапливаем реальное время кадра.
+        let delta = ctx.input(|input| input.stable_dt).clamp(0.0, 0.1);
+        self.clock = (self.clock + delta) % 3600.0;
+        // Реальный замер кадров: окно 0.5 с, худший кадр — для диагностики.
+        self.fps_frames += 1;
+        if delta > 0.0 {
+            self.fps_worst = self.fps_worst.min(1.0 / delta);
+        }
+        if self.fps_since.elapsed() >= Duration::from_millis(500) {
+            let seconds = self.fps_since.elapsed().as_secs_f32();
+            self.fps = self.fps_frames as f32 / seconds.max(0.001);
+            self.fps_frames = 0;
+            self.fps_since = Instant::now();
+        }
+        self.poll_answer(&ctx);
+        if self.state != self.last_state {
+            self.motion.flash(self.state);
+            self.last_state = self.state;
+        }
+        let settled = self.motion.settle(self.state);
+        if settled != self.state {
+            self.state = settled;
+            self.last_state = settled;
+        }
+        self.motion.focused = ctx.input(|input| input.focused);
+        // Живой уровень микрофона: двигает ядро и ловит перебивание.
+        self.level = if self.mic.available() {
+            self.mic.level()
+        } else {
+            0.0
+        };
+        self.handle_barge_in();
+        if self.motion.frame_interval().is_some() {
+            // Непрерывная перерисовка: `request_repaint_after(16ms)` не
+            // синхронизируется с вертикальной синхронизацией и даёт рывки.
+            ctx.request_repaint();
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(500));
+        }
+        if let Some(snapshot) = self.sampler.latest() {
+            self.metrics = snapshot;
+        }
+        if ctx.input(|input| input.modifiers.ctrl && input.key_pressed(egui::Key::K)) {
+            self.palette = true;
+            self.palette_query.clear();
+        }
+        if self.palette && ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+            self.palette = false;
+        }
+        if ctx.input(|input| input.modifiers.ctrl && input.key_pressed(egui::Key::Enter)) {
+            self.send();
+        }
+
+        // Раскладка строится на явных прямоугольниках: панель egui при
+        // содержимом шире панели обрезает край, а здесь геометрия точная.
+        // Верхней панели нет — окно сразу начинается с трёх колонок.
+        let full = ctx.content_rect();
+        let left_rect = egui::Rect::from_min_max(
+            egui::pos2(full.min.x, full.min.y),
+            egui::pos2(full.min.x + 232.0, full.max.y),
+        );
+        let right_width = (full.width() * 0.245).clamp(304.0, 368.0);
+        let right_rect =
+            egui::Rect::from_min_max(egui::pos2(full.max.x - right_width, full.min.y), full.max);
+        let center_rect = egui::Rect::from_min_max(
+            egui::pos2(left_rect.max.x, full.min.y),
+            egui::pos2(right_rect.min.x, full.max.y),
+        );
+
+        panel_area(
+            ui,
+            left_rect,
+            PANEL,
+            egui::Margin::symmetric(16, 14),
+            |ui| self.left(ui),
+        );
+        panel_area(
+            ui,
+            right_rect,
+            PANEL,
+            egui::Margin::symmetric(16, 14),
+            |ui| self.right(ui),
+        );
+
+        // Центр: мягкий градиент вместо чёрного фона.
+        ui.painter().rect_filled(center_rect, 0.0, BG);
+        let glow_center = egui::pos2(
+            center_rect.center().x,
+            center_rect.top() + center_rect.height() * 0.30,
+        );
+        for step in 0..7 {
+            let t = step as f32;
+            ui.painter().circle_filled(
+                glow_center,
+                center_rect.width() * (0.30 + t * 0.07),
+                VIOLET.gamma_multiply(0.012),
+            );
+        }
+        let center_inner = center_rect.shrink2(egui::vec2(20.0, 14.0));
+        let mut center_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(center_inner)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        center_ui.set_clip_rect(center_inner);
+        self.center(&mut center_ui);
+
+        if self.listening {
+            egui::Area::new(egui::Id::unique("voice"))
+                .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -44.0])
+                .show(&ctx, |ui| {
+                    egui::Frame::new()
+                        .fill(CARD)
+                        .stroke(egui::Stroke::new(1.0, LINE))
+                        .inner_margin(egui::Margin::symmetric(12, 6))
+                        .corner_radius(20.0)
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new("СЛУШАЮ").color(CYAN).size(12.0));
+                                ui.add(
+                                    egui::ProgressBar::new(self.level.clamp(0.0, 1.0))
+                                        .desired_width(120.0)
+                                        .fill(CYAN),
+                                );
+                            });
+                        });
+                });
+        }
+        self.palette(&ctx);
+    }
+}
+
+/// Записать текущую вкладку в файл, если задан `ALICE_UI_STATE_FILE`.
+///
+/// Это нужно для end-to-end проверки кликов: тест нажимает кнопку и читает
+/// фактическое состояние, а не предполагает его.
+fn persist_state(tab: Tab) {
+    let Some(path) = std::env::var_os("ALICE_UI_STATE_FILE") else {
+        return;
+    };
+    let _ = std::fs::write(path, tab.label());
+}
+
+/// Область панели с фоном и внутренним отступом.
+fn panel_area(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    fill: egui::Color32,
+    margin: egui::Margin,
+    body: impl FnOnce(&mut egui::Ui),
+) {
+    ui.painter().rect_filled(rect, 0.0, fill);
+    let inner = egui::Rect::from_min_max(
+        rect.min + egui::vec2(margin.leftf(), margin.topf()),
+        rect.max - egui::vec2(margin.rightf(), margin.bottomf()),
+    );
+    let mut panel = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(inner)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    panel.set_clip_rect(inner);
+    body(&mut panel);
+}
+
+/// Логотип ALICE: гранёный кристалл «A» внутри наклонной орбиты.
+///
+/// Не плоская точка: кольцо, свечение и фаска дают объём даже в 24 px.
+fn logo(ui: &mut egui::Ui, size: f32, glyph: f32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+    let painter = ui.painter();
+    let c = rect.center();
+    let r = size * 0.46;
+
+    // Аура.
+    painter.circle_filled(c, r * 1.05, VIOLET.gamma_multiply(0.16));
+    painter.circle_filled(c, r * 0.70, VIOLET.gamma_multiply(0.20));
+
+    // Наклонная орбита (эллипс), разорванная сверху — как у ядра.
+    let steps = 60;
+    let mut points = Vec::with_capacity(steps + 1);
+    for step in 0..=steps {
+        let angle = step as f32 / steps as f32 * std::f32::consts::TAU;
+        if (0.10..0.22).contains(&(step as f32 / steps as f32)) {
+            continue;
+        }
+        points.push(
+            c + egui::vec2(angle.cos() * r, angle.sin() * r * 0.42) + egui::vec2(0.0, -r * 0.10),
+        );
+    }
+    painter.add(egui::Shape::line(
+        points,
+        egui::Stroke::new(size * 0.055, CYAN.gamma_multiply(0.75)),
+    ));
+
+    // Гранёный кристалл «A»: две стойки + перекладина, с фаской.
+    let h = glyph * 0.52;
+    let w = glyph * 0.30;
+    let top = c + egui::vec2(0.0, -h);
+    let left = c + egui::vec2(-w, h);
+    let right = c + egui::vec2(w, h);
+    let glow = egui::Stroke::new(glyph * 0.30, VIOLET.gamma_multiply(0.30));
+    let body = egui::Stroke::new(glyph * 0.13, egui::Color32::from_rgb(236, 230, 255));
+    let edge = egui::Stroke::new(glyph * 0.045, CYAN.gamma_multiply(0.9));
+    for line in [[top, left], [top, right]] {
+        painter.line_segment(line, glow);
+        painter.line_segment(line, body);
+    }
+    painter.line_segment(
+        [
+            c + egui::vec2(-w * 0.42, h * 0.22),
+            c + egui::vec2(w * 0.42, h * 0.22),
+        ],
+        edge,
+    );
+    // Блик на вершине.
+    painter.circle_filled(top, glyph * 0.075, egui::Color32::WHITE);
+}
+
+/// Проекция точки сферы на экран с учётом освещения.
+///
+/// Возвращает позицию и глубину (-1 — дальняя сторона, +1 — ближняя).
+fn project_sphere(
+    center: egui::Pos2,
+    radius: f32,
+    latitude: f32,
+    longitude: f32,
+    light: egui::Vec2,
+) -> (egui::Pos2, f32) {
+    let (sin_lat, cos_lat) = latitude.sin_cos();
+    let (sin_lon, cos_lon) = longitude.sin_cos();
+    // Точка на сфере в «экранных» координатах: y — вверх.
+    let x = cos_lat * sin_lon;
+    let y = sin_lat;
+    let z = cos_lat * cos_lon;
+    // Лёгкий наклон сцены: сфера читается объёмнее, чем идеальный круг.
+    let tilt = 0.18;
+    let screen = egui::vec2(x * radius, (y * (1.0 - tilt) + z * tilt) * radius);
+    let position = center + egui::vec2(screen.x, -screen.y) + light * (z * radius * 0.06);
+    (position, z)
+}
+
+/// Круглый индикатор ресурса (CPU/RAM/GPU/диск).
+fn gauge(ui: &mut egui::Ui, label: &str, kind: &str, ratio: f32, color: egui::Color32, size: f32) {
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(size, size + 24.0), egui::Sense::hover());
+    let painter = ui.painter();
+    let center = rect.center() - egui::vec2(0.0, 8.0);
+    let radius = size * 0.40;
+    let hovered = response.hovered();
+    let ratio = ratio.clamp(0.0, 1.0);
+
+    let _ = kind;
+    painter.circle_stroke(
+        center,
+        radius,
+        egui::Stroke::new(
+            3.0,
+            if hovered {
+                LINE.gamma_multiply(1.6)
+            } else {
+                LINE
+            },
+        ),
+    );
+    if ratio > 0.0 {
+        let start = -std::f32::consts::FRAC_PI_2;
+        let end = start + std::f32::consts::TAU * ratio;
+        let steps = 30;
+        let points: Vec<egui::Pos2> = (0..=steps)
+            .map(|step| {
+                let angle = start + (end - start) * step as f32 / steps as f32;
+                center + egui::vec2(angle.cos(), angle.sin()) * radius
+            })
+            .collect();
+        painter.add(egui::Shape::line(
+            points,
+            egui::Stroke::new(if hovered { 3.4 } else { 3.0 }, color),
+        ));
+    }
+    painter.text(
+        center,
+        egui::Align2::CENTER_CENTER,
+        format!("{:.0}%", ratio * 100.0),
+        egui::FontId::proportional(9.0),
+        TEXT,
+    );
+    painter.text(
+        center + egui::vec2(0.0, radius + 13.0),
+        egui::Align2::CENTER_CENTER,
+        label,
+        egui::FontId::proportional(8.5),
+        MUTED,
+    );
+}
+
+/// Маленькая иконка по имени: используется и в кругах, и в строках.
+fn icon(ui: &egui::Ui, center: egui::Pos2, size: f32, kind: &str, color: egui::Color32) {
+    let painter = ui.painter();
+    let stroke = egui::Stroke::new(1.2, color);
+    match kind {
+        "cpu" => {
+            painter.rect_stroke(
+                egui::Rect::from_center_size(center, egui::vec2(size * 1.2, size * 1.2)),
+                2.0,
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+            for offset in [-0.85_f32, 0.0, 0.85] {
+                painter.line_segment(
+                    [
+                        center + egui::vec2(offset * size, -size * 1.25),
+                        center + egui::vec2(offset * size, -size * 0.7),
+                    ],
+                    stroke,
+                );
+            }
+        }
+        "ram" => {
+            painter.rect_stroke(
+                egui::Rect::from_center_size(center, egui::vec2(size * 1.8, size * 1.1)),
+                2.0,
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+            for index in 0..3 {
+                let x = center.x - size * 0.6 + index as f32 * size * 0.6;
+                painter.line_segment(
+                    [
+                        egui::pos2(x, center.y - size * 0.3),
+                        egui::pos2(x, center.y + size * 0.3),
+                    ],
+                    stroke,
+                );
+            }
+        }
+        "gpu" => {
+            painter.rect_stroke(
+                egui::Rect::from_center_size(center, egui::vec2(size * 1.9, size * 1.1)),
+                2.0,
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+            painter.circle_stroke(center, size * 0.28, stroke);
+            painter.line_segment(
+                [
+                    center + egui::vec2(size * 0.5, size * 0.75),
+                    center + egui::vec2(size * 0.5, size * 1.15),
+                ],
+                stroke,
+            );
+        }
+        "vram" | "window" => {
+            painter.rect_stroke(
+                egui::Rect::from_center_size(center, egui::vec2(size * 1.7, size * 1.2)),
+                2.0,
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+            painter.line_segment(
+                [
+                    center + egui::vec2(-size * 0.85, -size * 0.35),
+                    center + egui::vec2(size * 0.85, -size * 0.35),
+                ],
+                stroke,
+            );
+        }
+        "disk" => {
+            // Круг с отверстием — «диск».
+            painter.circle_stroke(center, size * 0.85, stroke);
+            painter.circle_filled(center, size * 0.22, color);
+            painter.circle_stroke(center, size * 0.48, egui::Stroke::new(0.9, color));
+        }
+        _ => {
+            painter.circle_stroke(center, size * 0.6, stroke);
+        }
+    }
+}
+
+/// Строка ресурса: иконка, название и значение, без «скучного» текста.
+fn resource_row(ui: &mut egui::Ui, kind: &str, label: &str, value: &str, color: egui::Color32) {
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
+        icon(ui, rect.center(), 5.0, kind, color.gamma_multiply(0.8));
+        ui.label(egui::RichText::new(label).size(11.0).color(MUTED));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(egui::RichText::new(value).size(11.0).color(TEXT));
+        });
+    });
+}
+
+fn section(ui: &mut egui::Ui, text: &str) {
+    ui.add_space(4.0);
+    ui.label(egui::RichText::new(text).size(10.0).color(MUTED));
+    ui.add_space(2.0);
+}
+
+fn header(ui: &mut egui::Ui, title: &str, subtitle: &str) {
+    ui.label(egui::RichText::new(title).size(22.0).strong().color(TEXT));
+    ui.label(egui::RichText::new(subtitle).size(12.0).color(MUTED));
+    ui.add_space(10.0);
+}
+
+fn card(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new()
+        .fill(CARD)
+        .stroke(egui::Stroke::new(1.0, LINE))
+        .inner_margin(10.0)
+        .corner_radius(10.0)
+        .show(ui, body);
+}
+
+fn card_row(ui: &mut egui::Ui, label: &str, ok: bool, detail: &str) {
+    egui::Frame::new()
+        .fill(CARD)
+        .stroke(egui::Stroke::new(1.0, LINE))
+        .inner_margin(egui::Margin::symmetric(10, 6))
+        .corner_radius(8.0)
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(if ok { "+" } else { "-" })
+                        .size(12.0)
+                        .color(if ok { OK } else { WARN }),
+                );
+                ui.label(egui::RichText::new(label).size(13.0));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(egui::RichText::new(detail).size(11.0).color(MUTED));
+                });
+            });
+        });
+    ui.add_space(4.0);
+}
+
+fn draw_nav_icon(painter: &egui::Painter, rect: egui::Rect, tab: Tab, color: egui::Color32) {
+    let r = rect.shrink(1.0);
+    let c = r.center();
+    let stroke = egui::Stroke::new(1.2, color);
+    match tab {
+        Tab::Home => {
+            painter.line_segment([r.left_bottom(), r.center_top()], stroke);
+            painter.line_segment([r.center_top(), r.right_bottom()], stroke);
+            painter.line_segment(
+                [
+                    r.left_bottom() + egui::vec2(3.0, 0.0),
+                    r.right_bottom() - egui::vec2(3.0, 0.0),
+                ],
+                stroke,
+            );
+        }
+        Tab::Chat => {
+            painter.circle_stroke(c - egui::vec2(0.0, 1.0), 4.6, stroke);
+            painter.line_segment([c + egui::vec2(2.0, 3.0), c + egui::vec2(5.0, 6.0)], stroke);
+        }
+        Tab::Memory => {
+            painter.line_segment([r.center_top(), r.right_center()], stroke);
+            painter.line_segment([r.right_center(), r.center_bottom()], stroke);
+            painter.line_segment([r.center_bottom(), r.left_center()], stroke);
+            painter.line_segment([r.left_center(), r.center_top()], stroke);
+        }
+        Tab::Files => {
+            painter.line_segment([r.left_top(), r.center_top()], stroke);
+            painter.line_segment(
+                [r.center_top(), r.center_top() + egui::vec2(4.0, 4.0)],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    r.center_top() + egui::vec2(4.0, 4.0),
+                    r.right_bottom() - egui::vec2(0.0, 2.0),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [r.left_top(), r.left_bottom() - egui::vec2(0.0, 2.0)],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    r.left_bottom() - egui::vec2(0.0, 2.0),
+                    r.right_bottom() - egui::vec2(0.0, 2.0),
+                ],
+                stroke,
+            );
+        }
+        Tab::Projects => {
+            for (dx, dy) in [(0.0, 0.0), (6.0, 0.0), (0.0, 6.0), (6.0, 6.0)] {
+                let min = r.min + egui::vec2(dx + 1.0, dy + 1.0);
+                let square = egui::Rect::from_min_size(min, egui::vec2(4.0, 4.0));
+                painter.line_segment([square.left_top(), square.right_top()], stroke);
+                painter.line_segment([square.right_top(), square.right_bottom()], stroke);
+                painter.line_segment([square.right_bottom(), square.left_bottom()], stroke);
+                painter.line_segment([square.left_bottom(), square.left_top()], stroke);
+            }
+        }
+        Tab::Skills => {
+            painter.line_segment([r.center_top(), r.center_bottom()], stroke);
+            painter.line_segment([r.left_center(), r.right_center()], stroke);
+            painter.line_segment([r.left_top(), r.right_bottom()], stroke);
+            painter.line_segment([r.right_top(), r.left_bottom()], stroke);
+        }
+        Tab::Scenarios => {
+            for offset in [0.0, 4.0, 8.0] {
+                painter.line_segment(
+                    [
+                        r.left_center() + egui::vec2(0.0, offset - 4.0),
+                        r.right_center() + egui::vec2(0.0, offset - 4.0),
+                    ],
+                    stroke,
+                );
+            }
+        }
+        Tab::Abilities => {
+            painter.circle_stroke(c, 4.0, stroke);
+            painter.line_segment(
+                [c + egui::vec2(-6.0, 0.0), c + egui::vec2(-4.0, 0.0)],
+                stroke,
+            );
+            painter.line_segment([c + egui::vec2(4.0, 0.0), c + egui::vec2(6.0, 0.0)], stroke);
+            painter.line_segment(
+                [c + egui::vec2(0.0, -6.0), c + egui::vec2(0.0, -4.0)],
+                stroke,
+            );
+            painter.line_segment([c + egui::vec2(0.0, 4.0), c + egui::vec2(0.0, 6.0)], stroke);
+        }
+        Tab::Settings => {
+            painter.circle_stroke(c, 3.0, stroke);
+            for (dx, dy) in [(0.0, -6.0), (0.0, 6.0), (-6.0, 0.0), (6.0, 0.0)] {
+                painter.line_segment(
+                    [c + egui::vec2(dx * 0.5, dy * 0.5), c + egui::vec2(dx, dy)],
+                    stroke,
+                );
+            }
+        }
+        Tab::Journal => {
+            for offset in [0.0, 4.0, 8.0] {
+                painter.line_segment(
+                    [
+                        r.left_center() + egui::vec2(0.0, offset - 4.0),
+                        r.right_center() + egui::vec2(0.0, offset - 4.0),
+                    ],
+                    stroke,
+                );
+            }
+        }
+    }
+}
+
+fn ramp(from: egui::Color32, to: egui::Color32, t: f32) -> egui::Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let mix = |a: u8, b: u8| ((a as f32) * (1.0 - t) + (b as f32) * t) as u8;
+    egui::Color32::from_rgb(
+        mix(from.r(), to.r()),
+        mix(from.g(), to.g()),
+        mix(from.b(), to.b()),
+    )
+}
+
+fn memory_path() -> std::path::PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("ALICE").join("memory.sqlite")
+}
+
+fn resources_profile(name: &str) -> alice_resources::Profile {
+    match name {
+        "Performance" => alice_resources::Profile::Performance,
+        "Balanced" => alice_resources::Profile::Balanced,
+        _ => alice_resources::Profile::Eco,
+    }
+}
+
+fn truncate(text: &str, limit: usize) -> String {
+    if text.chars().count() <= limit {
+        return text.to_string();
+    }
+    let mut result: String = text.chars().take(limit).collect();
+    result.push('…');
+    result
+}
+
+fn short_time(at: Instant) -> String {
+    let elapsed = at.elapsed().as_secs();
+    if elapsed < 60 {
+        format!("{elapsed} с назад")
+    } else if elapsed < 3600 {
+        format!("{} мин назад", elapsed / 60)
+    } else {
+        format!("{} ч назад", elapsed / 3600)
+    }
+}
+
+fn answer(text: &str, profile_name: &str, sender: Sender<Answer>) {
+    let runtime = match alice_ai::LocalRuntime::discover() {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            let _ = sender.send(Answer::Failed(format!(
+                "локальный runtime недоступен ({error}); установите llama.cpp и GGUF-модель"
+            )));
+            return;
+        }
+    };
+    let local = alice_ai::LocalAi::new(runtime, resources_profile(profile_name));
+    let prepared = match local.prepare(&alice_ai::Requirements {
+        needs_tools: false,
+        min_context: 4096,
+        ..Default::default()
+    }) {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            let _ = sender.send(Answer::Failed(format!("модель не подготовлена: {error}")));
+            return;
+        }
+    };
+    let request = alice_ai::ChatRequest::new(
+        "local",
+        vec![
+            alice_ai::Message::system(
+                "Ты — Алиса, локальный ассистент. Отвечай кратко, по-русски, без выдуманных фактов.",
+            ),
+            alice_ai::Message::user(text),
+        ],
+    )
+    .with_max_tokens(256);
+    let cancel = alice_core::cancel::CancelScope::new();
+    match alice_ai::AiProvider::generate(prepared.server.provider(), &request, &cancel) {
+        Ok(response) => {
+            let _ = sender.send(Answer::Reply(response.text.trim().to_string()));
+        }
+        Err(error) => {
+            let _ = sender.send(Answer::Failed(error.to_string()));
+        }
+    }
+}
+
+fn speak_async(text: String) {
+    std::thread::spawn(move || {
+        let Ok(platform) = alice_platform::Platform::current() else {
+            return;
+        };
+        let service = platform.speech();
+        let request = alice_platform::SpeechRequest::new(text);
+        if let Ok(wav) = service.synthesize(&request) {
+            let _ = service.play(&wav);
+        }
+    });
+}
+
+fn stop_speech() {
+    if let Ok(platform) = alice_platform::Platform::current() {
+        let _ = platform.speech().stop();
+    }
+}
+
+fn main() -> eframe::Result<()> {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1360.0, 860.0])
+            .with_min_inner_size([1100.0, 700.0])
+            .with_title("ALICE"),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "ALICE",
+        options,
+        Box::new(|cc| Ok(Box::new(AliceApp::new(cc)))),
+    )
+}

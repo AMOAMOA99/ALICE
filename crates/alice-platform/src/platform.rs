@@ -27,6 +27,7 @@ use crate::traits::{
 #[cfg(windows)]
 use crate::windows::PiperSpeechService;
 #[cfg(windows)]
+#[cfg(windows)]
 use crate::windows::{
     SapiSpeechService, Win32AudioService, Win32HotkeyService, Win32MicrophoneService,
     Win32WindowService, WinRtSpeechService, WindowsLogService, WindowsServiceControl,
@@ -142,6 +143,8 @@ pub struct Platform {
     windows_control: WindowControlAdapter,
     #[cfg(windows)]
     speech_natural: Option<PiperSpeechService>,
+    /// Silero — голос Kira (xenia/kseniya/baya), если модель есть.
+    silero: Option<std::sync::Arc<dyn SpeechService>>,
 }
 
 /// Проверка на этапе компиляции: платформа обязана предоставить все контракты.
@@ -267,6 +270,11 @@ impl Platform {
         #[cfg(windows)]
         let speech_natural = PiperSpeechService::discover().ok();
         #[cfg(windows)]
+        let silero = crate::windows::silero::available().then(|| {
+            std::sync::Arc::new(crate::windows::SileroSpeechService::new())
+                as std::sync::Arc<dyn SpeechService>
+        });
+        #[cfg(windows)]
         let screen = crate::windows::Win32ScreenService;
         #[cfg(target_os = "linux")]
         let screen = crate::screen::UnavailableScreenService::new("захват экрана");
@@ -317,6 +325,8 @@ impl Platform {
             windows_control,
             #[cfg(windows)]
             speech_natural,
+            #[cfg(windows)]
+            silero,
         })
     }
 
@@ -421,6 +431,9 @@ impl Platform {
     pub fn speech(&self) -> &dyn SpeechService {
         #[cfg(windows)]
         {
+            if let Some(silero) = &self.silero {
+                return silero.as_ref();
+            }
             if let Some(piper) = &self.speech_natural {
                 return piper;
             }
@@ -430,11 +443,11 @@ impl Platform {
 
     /// Резервный движок синтеза речи (Шаг 12.5).
     ///
-    /// При доступном Piper резерв — WinRT, иначе SAPI.
+    /// При доступном Silero резерв — WinRT; иначе при Piper — WinRT; иначе SAPI.
     pub fn speech_fallback(&self) -> &dyn SpeechService {
         #[cfg(windows)]
         {
-            if self.speech_natural.is_some() {
+            if self.silero.is_some() || self.speech_natural.is_some() {
                 return &self.speech;
             }
         }
@@ -443,13 +456,15 @@ impl Platform {
 
     /// Владеемые движки синтеза для очереди `alice-voice`.
     ///
-    /// Порядок: естественный локальный Piper → WinRT → SAPI. Piper
-    /// обнаруживается по наличию бинарника и модели; если его нет, остаются
-    /// штатные голоса Windows. Это не фиктивный выбор: каждый движок реально
-    /// синтезирует WAV, а отсутствующий честно пропускается.
+    /// Порядок: Silero (голос Kira: xenia/kseniya/baya) → Piper → WinRT →
+    /// SAPI. Каждый движок реально синтезирует WAV; отсутствующий честно
+    /// пропускается.
     pub fn speech_owned(&self) -> (Arc<dyn SpeechService>, Arc<dyn SpeechService>) {
         #[cfg(windows)]
         {
+            if let Some(silero) = &self.silero {
+                return (Arc::clone(silero), Arc::new(WinRtSpeechService::default()));
+            }
             match &self.speech_natural {
                 Some(piper) => (
                     Arc::new(piper.clone()),
@@ -476,7 +491,19 @@ impl Platform {
     pub fn natural_voice_available(&self) -> bool {
         #[cfg(windows)]
         {
-            self.speech_natural.is_some()
+            self.silero.is_some() || self.speech_natural.is_some()
+        }
+        #[cfg(target_os = "linux")]
+        {
+            false
+        }
+    }
+
+    /// Голос Kira (Silero) доступен?
+    pub fn silero_available(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.silero.is_some()
         }
         #[cfg(target_os = "linux")]
         {

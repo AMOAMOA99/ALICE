@@ -27,6 +27,53 @@ fn platform() -> Platform {
     Platform::current().expect("платформа")
 }
 
+/// Межпроцессная блокировка рабочего стола.
+///
+/// `cargo test --workspace` запускает тестовые бинарники параллельно, и они
+/// делят один физический курсор. Мьютекс внутри процесса этого не решает,
+/// поэтому блокировка берётся файлом в temp: второй процесс ждёт, пока
+/// первый не отпустит.
+struct DesktopLock {
+    path: std::path::PathBuf,
+}
+
+impl DesktopLock {
+    fn acquire(timeout: Duration) -> Option<Self> {
+        let path = std::env::temp_dir().join("alice-desktop.lock");
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(_) => return Some(Self { path }),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    // Защита от зависшего процесса: старый лок старше 3 минут
+                    // считаем брошенным.
+                    if let Ok(meta) = std::fs::metadata(&path) {
+                        if let Ok(modified) = meta.modified() {
+                            if modified.elapsed().unwrap_or_default() > Duration::from_secs(180) {
+                                let _ = std::fs::remove_file(&path);
+                                continue;
+                            }
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                Err(_) => return None,
+            }
+        }
+        None
+    }
+}
+
+impl Drop for DesktopLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
 fn wait_for_window(platform: &Platform, title: &str, timeout: Duration) -> Option<u64> {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
@@ -53,6 +100,7 @@ fn clipboard_roundtrips_unicode() {
 
 #[test]
 fn text_can_be_typed_into_notepad_without_leaving_keys_pressed() {
+    let _desktop = DesktopLock::acquire(Duration::from_secs(120));
     bounded(
         "ввод в Блокнот",
         Duration::from_secs(60),
@@ -134,6 +182,7 @@ fn text_can_be_typed_into_notepad_without_leaving_keys_pressed() {
 
 #[test]
 fn mouse_click_and_scroll_are_real() {
+    let _desktop = DesktopLock::acquire(Duration::from_secs(120));
     bounded("мышь", Duration::from_secs(20), || {
         let platform = platform();
         let (x, y) = platform.input().cursor_position().expect("позиция");
@@ -159,6 +208,7 @@ fn mouse_click_and_scroll_are_real() {
 
 #[test]
 fn window_control_minimizes_maximizes_and_restores() {
+    let _desktop = DesktopLock::acquire(Duration::from_secs(120));
     bounded(
         "управление окном",
         Duration::from_secs(30),
@@ -231,6 +281,7 @@ fn invalid_input_is_rejected_before_the_system() {
 
 #[test]
 fn screenshot_and_uia_still_work_after_input() {
+    let _desktop = DesktopLock::acquire(Duration::from_secs(120));
     bounded(
         "восприятие после ввода",
         Duration::from_secs(20),

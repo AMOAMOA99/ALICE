@@ -1,0 +1,41 @@
+# ALICE — чистая сборка и установщик.
+#
+# Запуск: powershell -ExecutionPolicy Bypass -File scripts\build.ps1
+# Требования: Rust, Inno Setup 6 (ISCC.exe) — только для установщика.
+
+$ErrorActionPreference = "Stop"
+$root = Split-Path -Parent $PSScriptRoot
+Set-Location $root
+
+Write-Host "1/5 формат"
+cargo fmt --all
+if ($LASTEXITCODE -ne 0) { throw "fmt" }
+
+Write-Host "2/5 clippy"
+cargo clippy --workspace --all-targets -- -D warnings
+if ($LASTEXITCODE -ne 0) { throw "clippy" }
+
+Write-Host "3/5 тесты"
+cargo test --workspace
+if ($LASTEXITCODE -ne 0) { throw "tests" }
+
+Write-Host "4/5 release"
+cargo build --release -p alice-ui -p alice-cli
+if ($LASTEXITCODE -ne 0) { throw "release" }
+
+Write-Host "5/5 установщик"
+$iscc = @(
+    "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
+    "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+    "C:\Program Files\Inno Setup 6\ISCC.exe"
+) | Where-Object { Test-Path $_ } | Select-Object -First 1
+
+if (-not $iscc) {
+    Write-Host "Inno Setup 6 не найден. Установите его или соберите установщик вручную:"
+    Write-Host "  winget install JRSoftware.InnoSetup"
+    exit 2
+}
+
+& $iscc "scripts\alice.iss"
+if ($LASTEXITCODE -ne 0) { throw "iscc" }
+Write-Host "Готово: dist\ALICE-Setup-0.1.0.exe"

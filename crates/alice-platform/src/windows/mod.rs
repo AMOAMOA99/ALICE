@@ -10,7 +10,9 @@
 //! их контракты честно отвечают `Unsupported`, а не имитируют работу.
 
 mod input;
+pub mod now_playing;
 mod screen;
+pub mod silero;
 mod speech;
 mod tesseract;
 mod uia;
@@ -18,6 +20,7 @@ mod win32;
 
 pub use input::{Win32ClipboardService, Win32InputService, Win32WindowControl};
 pub use screen::Win32ScreenService;
+pub use silero::SileroSpeechService;
 pub use speech::{PiperSpeechService, SapiSpeechService, WinRtSpeechService};
 pub use tesseract::TesseractOcrService;
 pub use uia::PythonUiAutomation;

@@ -356,10 +356,15 @@ fn parse_node(value: &Value) -> Result<UiNode> {
             .get("enabled")
             .and_then(Value::as_bool)
             .unwrap_or(false),
-        offscreen: value
-            .get("offscreen")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
+        offscreen: {
+            // Узел без размеров не видно на экране, даже если сам UI Automation
+            // не выставил IsOffscreen. Это защита от ложного «успеха».
+            let reported = value
+                .get("offscreen")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            reported || rect.width <= 0 || rect.height <= 0
+        },
         is_password: value
             .get("is_password")
             .and_then(Value::as_bool)

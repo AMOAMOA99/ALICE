@@ -18,8 +18,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_VIRTUALDESK};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetForegroundWindow, GetSystemMetrics, ShowWindow, SM_CXVIRTUALSCREEN,
-    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
+    GetCursorPos, GetForegroundWindow, GetSystemMetrics, SetCursorPos, ShowWindow,
+    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_MAXIMIZE,
+    SW_MINIMIZE, SW_RESTORE,
 };
 
 use crate::error::{PlatformError, Result};
@@ -136,7 +137,22 @@ pub fn move_mouse(x: i32, y: i32) -> Result<()> {
                 dwExtraInfo: 0,
             },
         },
-    }])
+    }])?;
+
+    // `SendInput` с абсолютными координатами квантует позицию: на
+    // multi-monitor рабочий стол шире 4096 px, и 16-битная шкала даёт
+    // погрешность в несколько пикселей. Для кликов по мелким кнопкам это
+    // критично, поэтому доводим позицию точно через `SetCursorPos`.
+    let mut current = windows::Win32::Foundation::POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut current);
+    }
+    if (current.x, current.y) != (x, y) {
+        unsafe {
+            let _ = SetCursorPos(x, y);
+        }
+    }
+    Ok(())
 }
 
 fn virtual_screen() -> Result<(i32, i32, i32, i32)> {

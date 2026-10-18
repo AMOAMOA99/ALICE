@@ -21,6 +21,7 @@ windows = { version = "0.62", features = [
     "Globalization",
     "Graphics",
     "Graphics_Imaging",
+    "Media_Control",
     "Media_Core",
     "Media_Ocr",
     "Media_SpeechSynthesis",
