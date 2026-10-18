@@ -1,0 +1,56 @@
+//! ALICE: голосовой ввод (Шаг 12.4).
+//!
+//! Состав:
+//! * [`vad`] — определение речевой активности с адаптацией к шуму;
+//! * [`buffer`] — нарезка на кадры и предыстория, чтобы не потерять начало;
+//! * [`engine`] + [`vosk`] — распознавание и частичная транскрипция на
+//!   локальном Vosk (Python-воркер, без облака и оплаты);
+//! * [`wake`] — активация по имени («Алиса, …»);
+//! * [`session`] — связка «микрофон → VAD → распознавание → команда»;
+//! * [`hotkey`] — глобальная горячая клавиша через платформенный контракт.
+//!
+//! Правила те же, что и во всём проекте: нет фиктивного распознавания. Если
+//! нет микрофона, Python, библиотеки или модели — возвращается `Unavailable`
+//! с причиной, а не пустой «успешный» текст.
+//!
+//! # Пример
+//!
+//! ```no_run
+//! use alice_core::cancel::CancelScope;
+//! use alice_platform::Platform;
+//! use alice_voice::{listen, SessionConfig, SessionOutcome, VoskConfig, VoskEngine};
+//!
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let platform = Platform::current()?;
+//! let mut capture = platform.microphone().start(None, alice_platform::PcmFormat::SPEECH)?;
+//! let mut engine = VoskEngine::start(&VoskConfig::discover()?)?;
+//! let cancel = CancelScope::new();
+//! match listen(&SessionConfig::default(), &mut capture, &mut engine, &cancel)? {
+//!     SessionOutcome::Heard(utterance) if utterance.activated => {
+//!         println!("команда: {}", utterance.command);
+//!     }
+//!     SessionOutcome::NoSpeech => println!("речи не было"),
+//!     _ => {}
+//! }
+//! # Ok(())
+//! # }
+//! ```
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
+
+pub mod buffer;
+pub mod engine;
+pub mod error;
+pub mod hotkey;
+pub mod session;
+pub mod vad;
+pub mod vosk;
+pub mod wake;
+
+pub use buffer::{FrameSplitter, PreRoll};
+pub use engine::{AsrEvent, SpeechEngine};
+pub use error::{Result, VoiceError};
+pub use hotkey::{PushToTalkHotkey, DEFAULT_HOTKEY_KEY};
+pub use session::{listen, AudioSource, SessionConfig, SessionOutcome, Utterance};
+pub use vad::{EnergyVad, VadConfig, VadEvent};
+pub use vosk::{VoskConfig, VoskEngine};
+pub use wake::{WakeMatch, WakeWord};

@@ -371,6 +371,255 @@ pub fn unavailable_contract(what: &str, why: &str) -> PlatformError {
     PlatformError::unavailable(what, why)
 }
 
+// ---------------------------------------------------------------------------
+// Шаг 12.4: микрофон и горячие клавиши.
+//
+// Это не контракты Шага 11.1 (их список остаётся из восьми пунктов), а
+// дополнительные возможности, нужные голосовому вводу. Они описаны здесь,
+// рядом с остальными контрактами, но не подменяют их.
+// ---------------------------------------------------------------------------
+
+/// Формат несжатого звука (PCM).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PcmFormat {
+    /// Частота дискретизации, Гц.
+    pub sample_rate: u32,
+    /// Число каналов.
+    pub channels: u16,
+    /// Разрядность одного отсчёта, бит.
+    pub bits_per_sample: u16,
+}
+
+impl PcmFormat {
+    /// Формат речи по умолчанию: 16 кГц, моно, 16 бит.
+    pub const SPEECH: Self = Self {
+        sample_rate: 16_000,
+        channels: 1,
+        bits_per_sample: 16,
+    };
+
+    /// Проверить формат (поддерживается только 16-битный PCM).
+    pub fn validate(&self) -> Result<()> {
+        if !(8_000..=192_000).contains(&self.sample_rate) {
+            return Err(PlatformError::invalid(format!(
+                "частота дискретизации вне диапазона 8000…192000: {}",
+                self.sample_rate
+            )));
+        }
+        if !(1..=2).contains(&self.channels) {
+            return Err(PlatformError::invalid(format!(
+                "число каналов вне диапазона 1…2: {}",
+                self.channels
+            )));
+        }
+        if self.bits_per_sample != 16 {
+            return Err(PlatformError::invalid(format!(
+                "поддерживается только 16-битный PCM, получено {} бит",
+                self.bits_per_sample
+            )));
+        }
+        Ok(())
+    }
+
+    /// Размер одного кадра в байтах.
+    pub fn frame_bytes(&self) -> usize {
+        usize::from(self.channels) * usize::from(self.bits_per_sample / 8)
+    }
+
+    /// Длительность порции звука.
+    pub fn duration(&self, samples: usize) -> Duration {
+        let frames = samples / usize::from(self.channels.max(1));
+        Duration::from_secs_f64(frames as f64 / f64::from(self.sample_rate.max(1)))
+    }
+}
+
+/// Входное аудиоустройство.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InputDevice {
+    /// Идентификатор для [`MicrophoneService::start`].
+    pub id: String,
+    /// Человекочитаемое имя устройства.
+    pub name: String,
+    /// Это устройство используется по умолчанию?
+    pub is_default: bool,
+}
+
+/// Порция захваченного звука.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AudioChunk {
+    /// Отсчёты PCM (чередование каналов).
+    pub samples: Vec<i16>,
+    /// Формат, в котором снят звук.
+    pub format: PcmFormat,
+}
+
+impl AudioChunk {
+    /// Длительность порции.
+    pub fn duration(&self) -> Duration {
+        self.format.duration(self.samples.len())
+    }
+}
+
+/// Захват звука с микрофона.
+pub trait MicrophoneService: Send + Sync {
+    /// Перечислить входные устройства.
+    fn devices(&self) -> Result<Vec<InputDevice>>;
+
+    /// Начать захват. `device = None` — устройство по умолчанию.
+    fn start(&self, device: Option<&str>, format: PcmFormat) -> Result<Box<dyn AudioCapture>>;
+}
+
+/// Открытый поток захвата звука.
+pub trait AudioCapture: Send {
+    /// Прочитать до `max_samples` отсчётов.
+    ///
+    /// `Err(Timeout)` означает «за это время звука не пришло», а не сбой:
+    /// вызывающий продолжает слушать. Остальные ошибки — состояние устройства.
+    fn read(&mut self, max_samples: usize, timeout: Duration) -> Result<AudioChunk>;
+
+    /// Остановить захват (идемпотентно).
+    fn stop(&mut self);
+
+    /// Захват ещё идёт?
+    fn is_running(&self) -> bool;
+}
+
+/// Модификаторы горячей клавиши.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HotkeyModifiers {
+    /// Alt.
+    pub alt: bool,
+    /// Ctrl.
+    pub control: bool,
+    /// Shift.
+    pub shift: bool,
+    /// Win (Windows) / Super (Linux).
+    pub win: bool,
+}
+
+impl HotkeyModifiers {
+    /// Ctrl+Alt — сочетание по умолчанию для голосового ввода.
+    pub const CONTROL_ALT: Self = Self {
+        alt: true,
+        control: true,
+        shift: false,
+        win: false,
+    };
+
+    /// Есть ли хотя бы один модификатор (голая клавиша не регистрируется).
+    pub fn any(&self) -> bool {
+        self.alt || self.control || self.shift || self.win
+    }
+}
+
+/// Описание горячей клавиши.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HotkeySpec {
+    /// Идентификатор регистрации (уникален в процессе).
+    pub id: u32,
+    /// Модификаторы.
+    pub modifiers: HotkeyModifiers,
+    /// Код клавиши: виртуальный код Windows или код клавиши Linux.
+    pub key: u16,
+}
+
+impl HotkeySpec {
+    /// Новая горячая клавиша.
+    pub fn new(id: u32, modifiers: HotkeyModifiers, key: u16) -> Self {
+        Self { id, modifiers, key }
+    }
+
+    /// Проверить описание до обращения к системе.
+    pub fn validate(&self) -> Result<()> {
+        if self.id == 0 {
+            return Err(PlatformError::invalid(
+                "идентификатор горячей клавиши не может быть 0",
+            ));
+        }
+        if !self.modifiers.any() {
+            return Err(PlatformError::invalid(
+                "горячая клавиша требует хотя бы одного модификатора",
+            ));
+        }
+        if self.key == 0 {
+            return Err(PlatformError::invalid("код клавиши не может быть 0"));
+        }
+        Ok(())
+    }
+}
+
+/// Зарегистрированная горячая клавиша.
+///
+/// Пока объект жив, сочетание перехватывается системой. При уничтожении
+/// регистрация снимается — вызывающему не нужно помнить о ручной очистке.
+pub struct HotkeyRegistration {
+    id: u32,
+    events: std::sync::mpsc::Receiver<()>,
+    closer: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl HotkeyRegistration {
+    /// Создать регистрацию из частей (используется адаптером платформы).
+    pub fn new(
+        id: u32,
+        events: std::sync::mpsc::Receiver<()>,
+        closer: Box<dyn FnOnce() + Send>,
+    ) -> Self {
+        Self {
+            id,
+            events,
+            closer: Some(closer),
+        }
+    }
+
+    /// Идентификатор регистрации.
+    pub fn id(&self) -> u32 {
+        self.id
+    }
+
+    /// Проверить нажатие без ожидания.
+    pub fn try_recv(&self) -> Option<()> {
+        self.events.try_recv().ok()
+    }
+
+    /// Дождаться нажатия не дольше `timeout`.
+    pub fn wait(&self, timeout: Duration) -> Result<()> {
+        self.events
+            .recv_timeout(timeout)
+            .map_err(|error| match error {
+                std::sync::mpsc::RecvTimeoutError::Timeout => {
+                    PlatformError::timeout(format!("горячая клавиша #{}", self.id))
+                }
+                std::sync::mpsc::RecvTimeoutError::Disconnected => {
+                    PlatformError::failed(format!("поток горячей клавиши #{} завершился", self.id))
+                }
+            })
+    }
+}
+
+impl Drop for HotkeyRegistration {
+    fn drop(&mut self) {
+        if let Some(closer) = self.closer.take() {
+            closer();
+        }
+    }
+}
+
+impl std::fmt::Debug for HotkeyRegistration {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("HotkeyRegistration")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Регистрация глобальных горячих клавиш.
+pub trait HotkeyService: Send + Sync {
+    /// Зарегистрировать сочетание.
+    fn register(&self, spec: HotkeySpec) -> Result<HotkeyRegistration>;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -414,5 +663,76 @@ mod tests {
         assert_eq!(request.app, "demo");
         assert_eq!(request.args, vec!["--flag".to_string()]);
         assert!(request.wait);
+    }
+
+    #[test]
+    fn pcm_format_is_validated_and_measured() {
+        PcmFormat::SPEECH.validate().expect("формат речи");
+        assert_eq!(PcmFormat::SPEECH.frame_bytes(), 2);
+        assert_eq!(
+            PcmFormat::SPEECH.duration(8_000),
+            Duration::from_millis(500)
+        );
+
+        let stereo = PcmFormat {
+            channels: 2,
+            ..PcmFormat::SPEECH
+        };
+        assert_eq!(stereo.frame_bytes(), 4);
+        assert_eq!(stereo.duration(8_000), Duration::from_millis(250));
+
+        assert!(PcmFormat {
+            sample_rate: 100,
+            ..PcmFormat::SPEECH
+        }
+        .validate()
+        .is_err());
+        assert!(PcmFormat {
+            channels: 3,
+            ..PcmFormat::SPEECH
+        }
+        .validate()
+        .is_err());
+        assert!(PcmFormat {
+            bits_per_sample: 8,
+            ..PcmFormat::SPEECH
+        }
+        .validate()
+        .is_err());
+    }
+
+    #[test]
+    fn hotkey_spec_requires_modifier_and_key() {
+        let spec = HotkeySpec::new(1, HotkeyModifiers::CONTROL_ALT, 0x41);
+        spec.validate().expect("корректное сочетание");
+        assert!(HotkeyModifiers::CONTROL_ALT.any());
+
+        assert!(HotkeySpec::new(0, HotkeyModifiers::CONTROL_ALT, 0x41)
+            .validate()
+            .is_err());
+        assert!(HotkeySpec::new(1, HotkeyModifiers::default(), 0x41)
+            .validate()
+            .is_err());
+        assert!(HotkeySpec::new(1, HotkeyModifiers::CONTROL_ALT, 0)
+            .validate()
+            .is_err());
+    }
+
+    #[test]
+    fn hotkey_registration_releases_on_drop_exactly_once() {
+        let (_sender, receiver) = std::sync::mpsc::channel();
+        let releases = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = std::sync::Arc::clone(&releases);
+        let registration = HotkeyRegistration::new(
+            3,
+            receiver,
+            Box::new(move || {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }),
+        );
+        assert_eq!(registration.id(), 3);
+        assert_eq!(registration.try_recv(), None);
+        drop(registration);
+        assert_eq!(releases.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 }

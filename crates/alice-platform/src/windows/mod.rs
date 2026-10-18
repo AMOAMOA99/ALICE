@@ -15,7 +15,8 @@ pub use win32::RawWindow;
 
 use crate::error::{PlatformError, Result};
 use crate::traits::{
-    validate_percent, AudioService, LogService, ServiceControl, UnitStatus, VolumeState,
+    validate_percent, AudioCapture, AudioService, HotkeyRegistration, HotkeyService, HotkeySpec,
+    InputDevice, LogService, MicrophoneService, PcmFormat, ServiceControl, UnitStatus, VolumeState,
     WindowInfo, WindowService,
 };
 
@@ -94,6 +95,30 @@ impl AudioService for Win32AudioService {
     }
 }
 
+/// Захват звука с микрофона через winmm (Шаг 12.4).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Win32MicrophoneService;
+
+impl MicrophoneService for Win32MicrophoneService {
+    fn devices(&self) -> Result<Vec<InputDevice>> {
+        win32::input_devices()
+    }
+
+    fn start(&self, device: Option<&str>, format: PcmFormat) -> Result<Box<dyn AudioCapture>> {
+        Ok(Box::new(win32::WaveInCapture::open(device, format)?))
+    }
+}
+
+/// Глобальные горячие клавиши Windows (Шаг 12.4).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Win32HotkeyService;
+
+impl HotkeyService for Win32HotkeyService {
+    fn register(&self, spec: HotkeySpec) -> Result<HotkeyRegistration> {
+        win32::register_hotkey(spec)
+    }
+}
+
 /// Управление службами Windows.
 ///
 /// В Шаге 11.2 службы не перечислены, поэтому контракт присутствует ради
@@ -147,6 +172,8 @@ impl LogService for WindowsLogService {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::traits::HotkeyModifiers;
+    use std::time::Duration;
 
     #[test]
     fn windows_audio_and_windows_contracts_are_not_faked() {
@@ -188,5 +215,107 @@ mod tests {
             audio.set_percent(f32::NAN),
             Err(PlatformError::InvalidArgument(_))
         ));
+    }
+
+    fn bounded(name: &str, limit: Duration, body: impl FnOnce() + Send + 'static) {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            body();
+            let _ = sender.send(());
+        });
+        assert!(
+            receiver.recv_timeout(limit).is_ok(),
+            "тест '{name}' не уложился в {limit:?}"
+        );
+        handle.join().expect("поток теста");
+    }
+
+    #[test]
+    fn microphone_reads_real_audio_or_reports_no_device() {
+        bounded("микрофон", Duration::from_secs(15), || {
+            let microphone = Win32MicrophoneService;
+            let devices = microphone.devices().expect("перечисление устройств");
+            eprintln!(
+                "микрофоны: {:?}",
+                devices
+                    .iter()
+                    .map(|device| device.name.as_str())
+                    .collect::<Vec<_>>()
+            );
+            if devices.is_empty() {
+                let error = match microphone.start(None, PcmFormat::SPEECH) {
+                    Ok(_) => panic!("без устройства захват не должен открываться"),
+                    Err(error) => error,
+                };
+                assert!(
+                    error.is_unavailable() || matches!(error, PlatformError::NotFound(_)),
+                    "{error:?}"
+                );
+                return;
+            }
+            let mut capture = microphone
+                .start(None, PcmFormat::SPEECH)
+                .expect("захват с устройства по умолчанию");
+            assert!(capture.is_running());
+            let mut total = 0usize;
+            for _ in 0..20 {
+                match capture.read(1600, Duration::from_millis(200)) {
+                    Ok(chunk) => {
+                        assert_eq!(chunk.format, PcmFormat::SPEECH);
+                        total += chunk.samples.len();
+                    }
+                    Err(error) => assert!(matches!(error, PlatformError::Timeout(_)), "{error:?}"),
+                }
+                if total >= 4800 {
+                    break;
+                }
+            }
+            assert!(total > 0, "с микрофона не пришло ни одного отсчёта");
+            capture.stop();
+            assert!(!capture.is_running());
+        });
+    }
+
+    #[test]
+    fn unknown_microphone_id_is_not_a_silent_success() {
+        bounded(
+            "неизвестный микрофон",
+            Duration::from_secs(10),
+            || {
+                let error = match Win32MicrophoneService.start(Some("9999"), PcmFormat::SPEECH) {
+                    Ok(_) => panic!("устройства 9999 не существует"),
+                    Err(error) => error,
+                };
+                assert!(matches!(error, PlatformError::NotFound(_)), "{error:?}");
+            },
+        );
+    }
+
+    #[test]
+    fn hotkey_registration_is_real_and_released_on_drop() {
+        bounded(
+            "горячая клавиша",
+            Duration::from_secs(15),
+            || {
+                let service = Win32HotkeyService;
+                let spec = HotkeySpec::new(17, HotkeyModifiers::CONTROL_ALT, 0x7A); // F11
+                let registration = service.register(spec).expect("регистрация");
+                assert_eq!(registration.id(), 17);
+
+                let duplicate = service
+                    .register(spec)
+                    .expect_err("повторная регистрация того же сочетания");
+                assert!(
+                    matches!(duplicate, PlatformError::Denied(_)),
+                    "{duplicate:?}"
+                );
+
+                drop(registration);
+                let again = service
+                    .register(spec)
+                    .expect("после снятия регистрации сочетание свободно");
+                drop(again);
+            },
+        );
     }
 }

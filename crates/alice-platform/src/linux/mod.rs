@@ -18,7 +18,8 @@ use crate::error::{PlatformError, Result};
 use crate::exec;
 use crate::remote::ServiceName;
 use crate::traits::{
-    validate_percent, AudioService, LogService, ServiceControl, UnitStatus, VolumeState,
+    validate_percent, AudioCapture, AudioService, HotkeyRegistration, HotkeyService, HotkeySpec,
+    InputDevice, LogService, MicrophoneService, PcmFormat, ServiceControl, UnitStatus, VolumeState,
     WindowInfo, WindowService,
 };
 
@@ -535,6 +536,46 @@ impl LogService for JournaldLogService {
 /// Наличие программы (через обнаружение возможностей).
 fn has(program: &str) -> bool {
     PathCommandProbe.has_command(program)
+}
+
+// ---------------------------------------------------------------------------
+// Микрофон и горячие клавиши на Linux (Шаг 12.4)
+// ---------------------------------------------------------------------------
+
+/// Захват звука на Linux.
+///
+/// Реального адаптера нет: контракт присутствует, чтобы ядро не зависело от
+/// ОС, но вызовы честно сообщают `Unavailable`, а не имитируют запись.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CliMicrophoneService;
+
+impl MicrophoneService for CliMicrophoneService {
+    fn devices(&self) -> Result<Vec<InputDevice>> {
+        Err(PlatformError::unavailable(
+            "перечисление микрофонов",
+            "захват звука на Linux ещё не реализован (Шаг 11.7 не подтверждён прогоном)",
+        ))
+    }
+
+    fn start(&self, _device: Option<&str>, _format: PcmFormat) -> Result<Box<dyn AudioCapture>> {
+        Err(PlatformError::unavailable(
+            "захват звука",
+            "захват звука на Linux ещё не реализован (Шаг 11.7 не подтверждён прогоном)",
+        ))
+    }
+}
+
+/// Глобальные горячие клавиши на Linux.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct X11HotkeyService;
+
+impl HotkeyService for X11HotkeyService {
+    fn register(&self, _spec: HotkeySpec) -> Result<HotkeyRegistration> {
+        Err(PlatformError::unsupported(
+            "глобальные горячие клавиши на Linux: требуется X11-адаптер, \
+             который ещё не реализован",
+        ))
+    }
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/alice-core", "crates/alice-cli", "crates/alice-events", "crates/alice-modules", "crates/alice-services", "crates/alice-tasks", "crates/alice-tools", "crates/alice-resources", "crates/alice-fault", "crates/alice-memory", "crates/alice-intent", "crates/alice-plugins", "crates/alice-platform", "crates/alice-ai"]
+members = ["crates/alice-core", "crates/alice-cli", "crates/alice-events", "crates/alice-modules", "crates/alice-services", "crates/alice-tasks", "crates/alice-tools", "crates/alice-resources", "crates/alice-fault", "crates/alice-memory", "crates/alice-intent", "crates/alice-plugins", "crates/alice-platform", "crates/alice-ai", "crates/alice-voice"]
 
 [workspace.package]
 version = "0.1.0"

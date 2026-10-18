@@ -74,10 +74,11 @@ pub use remote::{
 };
 pub use sysinfo_adapters::{SysinfoProcessService, SysinfoSystemService};
 pub use traits::{
-    validate_percent, AppInfo, AppService, AudioService, Contract, DiskInfo, FileEntry,
-    FileService, LaunchOutcome, LaunchRequest, LogService, NetworkService, ProbeOutcome,
-    ProcessInfo, ProcessService, ServiceControl, SystemInfo, SystemInfoService, UnitStatus,
-    VolumeState, WindowInfo, WindowService, CONTRACTS,
+    validate_percent, AppInfo, AppService, AudioCapture, AudioChunk, AudioService, Contract,
+    DiskInfo, FileEntry, FileService, HotkeyModifiers, HotkeyRegistration, HotkeyService,
+    HotkeySpec, InputDevice, LaunchOutcome, LaunchRequest, LogService, MicrophoneService,
+    NetworkService, PcmFormat, ProbeOutcome, ProcessInfo, ProcessService, ServiceControl,
+    SystemInfo, SystemInfoService, UnitStatus, VolumeState, WindowInfo, WindowService, CONTRACTS,
 };
 
 /// Переменная окружения, которой отмечаются подтверждённые прогоны на других ОС.

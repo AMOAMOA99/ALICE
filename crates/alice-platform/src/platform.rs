@@ -16,13 +16,14 @@ use crate::network::TcpNetworkService;
 use crate::remote::{RemoteHostRegistry, RemoteHostService};
 use crate::sysinfo_adapters::{SysinfoProcessService, SysinfoSystemService};
 use crate::traits::{
-    AppService, AudioService, Contract, FileService, LogService, NetworkService, ProcessService,
-    ServiceControl, SystemInfoService, WindowService, CONTRACTS,
+    AppService, AudioService, Contract, FileService, HotkeyService, LogService, MicrophoneService,
+    NetworkService, ProcessService, ServiceControl, SystemInfoService, WindowService, CONTRACTS,
 };
 
 #[cfg(windows)]
 use crate::windows::{
-    Win32AudioService, Win32WindowService, WindowsLogService, WindowsServiceControl,
+    Win32AudioService, Win32HotkeyService, Win32MicrophoneService, Win32WindowService,
+    WindowsLogService, WindowsServiceControl,
 };
 
 #[cfg(windows)]
@@ -30,17 +31,28 @@ type WindowAdapter = Win32WindowService;
 #[cfg(windows)]
 type AudioAdapter = Win32AudioService;
 #[cfg(windows)]
+type MicrophoneAdapter = Win32MicrophoneService;
+#[cfg(windows)]
+type HotkeyAdapter = Win32HotkeyService;
+#[cfg(windows)]
 type ServiceAdapter = WindowsServiceControl;
 #[cfg(windows)]
 type LogAdapter = WindowsLogService;
 
 #[cfg(target_os = "linux")]
-use crate::linux::{CliAudioService, CliWindowService, JournaldLogService, SystemdServiceControl};
+use crate::linux::{
+    CliAudioService, CliMicrophoneService, CliWindowService, JournaldLogService,
+    SystemdServiceControl, X11HotkeyService,
+};
 
 #[cfg(target_os = "linux")]
 type WindowAdapter = CliWindowService;
 #[cfg(target_os = "linux")]
 type AudioAdapter = CliAudioService;
+#[cfg(target_os = "linux")]
+type MicrophoneAdapter = CliMicrophoneService;
+#[cfg(target_os = "linux")]
+type HotkeyAdapter = X11HotkeyService;
 #[cfg(target_os = "linux")]
 type ServiceAdapter = SystemdServiceControl;
 #[cfg(target_os = "linux")]
@@ -75,6 +87,8 @@ pub struct Platform {
     windows: WindowAdapter,
     files: SandboxFileService,
     audio: AudioAdapter,
+    microphone: MicrophoneAdapter,
+    hotkeys: HotkeyAdapter,
     system: SysinfoSystemService,
     network: TcpNetworkService,
     remote: RemoteHostRegistry,
@@ -104,27 +118,47 @@ fn contracts_present(
     CONTRACTS.map(|contract| contract.id)
 }
 
-/// Создать платформенные адаптеры (окна, аудио, службы, журналы).
+/// Создать платформенные адаптеры (окна, аудио, микрофон, горячие клавиши,
+/// службы, журналы).
 #[cfg(windows)]
 fn adapters(
     _capabilities: &PlatformCapabilities,
-) -> (WindowAdapter, AudioAdapter, ServiceAdapter, LogAdapter) {
+) -> (
+    WindowAdapter,
+    AudioAdapter,
+    MicrophoneAdapter,
+    HotkeyAdapter,
+    ServiceAdapter,
+    LogAdapter,
+) {
     (
         Win32WindowService,
         Win32AudioService,
+        Win32MicrophoneService,
+        Win32HotkeyService,
         WindowsServiceControl,
         WindowsLogService,
     )
 }
 
-/// Создать платформенные адаптеры (окна, аудио, службы, журналы).
+/// Создать платформенные адаптеры (окна, аудио, микрофон, горячие клавиши,
+/// службы, журналы).
 #[cfg(target_os = "linux")]
 fn adapters(
     capabilities: &PlatformCapabilities,
-) -> (WindowAdapter, AudioAdapter, ServiceAdapter, LogAdapter) {
+) -> (
+    WindowAdapter,
+    AudioAdapter,
+    MicrophoneAdapter,
+    HotkeyAdapter,
+    ServiceAdapter,
+    LogAdapter,
+) {
     (
         CliWindowService::new(capabilities),
         CliAudioService::new(capabilities),
+        CliMicrophoneService,
+        X11HotkeyService,
         SystemdServiceControl::new(capabilities),
         JournaldLogService::new(capabilities),
     )
@@ -172,7 +206,7 @@ impl Platform {
         let os = current_os();
         let files = SandboxFileService::new(&workdir, max_read)?;
         let remote = RemoteHostRegistry::open(workdir.join("remote-hosts.json"))?;
-        let (windows, audio, services, logs) = adapters(&capabilities);
+        let (windows, audio, microphone, hotkeys, services, logs) = adapters(&capabilities);
         Ok(Self {
             os,
             capabilities,
@@ -182,6 +216,8 @@ impl Platform {
             windows,
             files,
             audio,
+            microphone,
+            hotkeys,
             system: SysinfoSystemService,
             network: TcpNetworkService,
             remote,
@@ -246,6 +282,16 @@ impl Platform {
     /// Звук.
     pub fn audio(&self) -> &dyn AudioService {
         &self.audio
+    }
+
+    /// Микрофон (Шаг 12.4).
+    pub fn microphone(&self) -> &dyn MicrophoneService {
+        &self.microphone
+    }
+
+    /// Глобальные горячие клавиши (Шаг 12.4).
+    pub fn hotkeys(&self) -> &dyn HotkeyService {
+        &self.hotkeys
     }
 
     /// Системная информация.
