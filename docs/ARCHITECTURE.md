@@ -1,6 +1,6 @@
 # ALICE — Архитектура (Шаг 0.3–0.4)
 
-Версия: 1.0 · Дата: 2026-10-17 · Стек: ADR-0001, IPC: ADR-0002
+Версия: 1.1 · Дата: 2026-10-18 · Стек: ADR-0001, IPC: ADR-0002
 
 ## Общая модель
 
@@ -64,6 +64,9 @@ STOPPED → INITIALIZING → READY ⇄ DEGRADED → SHUTTING_DOWN → STOPPED
 Слой 4 (адаптеры):     CLI · Platform Adapters (Windows/Linux) · AI-провайдеры
                        (локальный llama.cpp / совместимые API, этап 12) ·
                        voice/gateway (внешние процессы)
+Слой 2.5 (автономия):  Computer Autonomy Engine — OPAV-цикл поверх Task Manager,
+                       Tool Registry, Permission Engine, Resource Manager
+                       (шаг 12.6.1)
 ```
 
 Правила:
@@ -83,6 +86,10 @@ memory-store ──► config-manager
 platform-adapters ► result-model (внешних зависимостей от крейтов ядра нет)
 ai-provider ─────► result-model, resources, fault-manager, tool-contracts
 voice-input ─────► platform (микрофон, горячие клавиши), result-model (отмена)
+voice-output ────► platform (синтез речи), result-model (отмена)
+desktop ─────────► platform (экран, ввод, UIA, буфер), result-model
+autonomy ────────► desktop, tasks, tools, security, memory, resources, events, fault
+security ────────► result-model, tasks (риск/подтверждение)
 ai/voice-gateway ► (опционально) event-bus, permission-engine — через IPC-адаптер
 ```
 
@@ -106,11 +113,15 @@ alice/
 │   ├── alice-plugins/        # плагины: манифест, жизненный цикл, изоляция
 │   ├── alice-platform/       # системные адаптеры Windows/Linux (этап 11)
 │   ├── alice-ai/             # ИИ-провайдеры, локальная модель, резерв (этап 12)
-│   ├── alice-voice/          # микрофон, VAD, распознавание, имя, горячая клавиша (12.4)
-│   ├── alice-security/       # политика разрешений, аудит
+│   ├── alice-voice/          # микрофон, VAD, распознавание, синтез, горячая клавиша (12.4–12.5)
+│   ├── alice-security/       # Permission Engine: матрица разрешений и риска (план 12.6.1)
+│   ├── alice-desktop/        # восприятие экрана, UIA/OCR, ввод, проверка (план 12.6.1)
+│   ├── alice-autonomy/       # OPAV, браузер, установка, администрирование, разработка (план 12.6.1)
 │   └── alice-cli/            # точка входа v1 (текстовый интерфейс)
 ├── services/                 # Python-сервисы ИИ и голоса
-│   └── voice/asr_worker.py   # локальный Vosk: PCM → частичный/итоговый текст
+│   ├── voice/asr_worker.py   # локальный Vosk: PCM → частичный/итоговый текст
+│   ├── desktop/uia_worker.py # Windows UI Automation: дерево/поиск/действия (план 12.6.1)
+│   └── browser/browser_worker.py # Playwright/CDP: навигация, DOM, формы (план 12.6.1)
 ├── plugins/                  # (Релиз 3) манифесты и заготовки
 ├── docs/
 │   ├── DECISIONS/            # ADR
@@ -121,6 +132,28 @@ alice/
 ```
 
 Правило из спеки: не создавать пустые модули только ради структуры; крэйт добавляется по мере реальной необходимости (см. DEVELOPMENT_STATUS.md).
+
+## Контур Computer Autonomy Engine (шаг 12.6.1)
+
+```
+CLI / UI
+  │  публичные API + события
+  ▼
+alice-autonomy ──► alice-tasks (Plan/ActionStep, подтверждения, отмена)
+  │                 alice-tools (контракты, preflight, аудит)
+  │                 alice-security (PermissionEngine)
+  │                 alice-memory (опыт сценариев)
+  │                 alice-resources / alice-fault / alice-events
+  ├── alice-desktop ──► alice-platform (экран, ввод, UIA, clipboard)
+  │                     services/desktop/uia_worker.py
+  └── services/browser/browser_worker.py (Playwright/CDP)
+```
+
+CAE не создаёт второй планировщик и не обходит разрешения: каждый шаг —
+`ActionStep`, каждое действие — инструмент, каждое решение о риске — за
+`PermissionEngine`. Восприятие идёт по приоритету API → UIA → адаптер → OCR →
+vision → координаты; захват экрана — по запросу. Подробности и порядок этапов
+— `docs/COMPUTER_AUTONOMY_PLAN.md`, решения — ADR-0011.
 
 ## Модель межпроцессного взаимодействия (Релиз 2)
 
