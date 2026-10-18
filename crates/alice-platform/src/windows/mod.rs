@@ -9,8 +9,10 @@
 //! Управление службами и журналы Windows в список Шага 11.2 не входят, поэтому
 //! их контракты честно отвечают `Unsupported`, а не имитируют работу.
 
+mod speech;
 mod win32;
 
+pub use speech::{PiperSpeechService, SapiSpeechService, WinRtSpeechService};
 pub use win32::RawWindow;
 
 use crate::error::{PlatformError, Result};

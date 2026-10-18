@@ -620,6 +620,228 @@ pub trait HotkeyService: Send + Sync {
     fn register(&self, spec: HotkeySpec) -> Result<HotkeyRegistration>;
 }
 
+/// Установленный голос синтеза речи (Шаг 12.5).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpeechVoice {
+    /// Идентификатор для [`SpeechRequest::voice`].
+    pub id: String,
+    /// Человекочитаемое имя (например, «Microsoft Irina Desktop»).
+    pub name: String,
+    /// Язык/культура (`ru-RU`).
+    pub language: String,
+    /// Пол (`Female`/`Male`/`Unknown`).
+    pub gender: String,
+    /// Голос выбран по умолчанию?
+    pub is_default: bool,
+}
+
+/// Запрос синтеза речи (Шаг 12.5).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpeechRequest {
+    /// Текст для произнесения.
+    pub text: String,
+    /// Предпочтительный голос; `None` — голос по умолчанию.
+    pub voice: Option<String>,
+    /// Скорость: 1.0 — обычная, допустимо 0.5–2.0.
+    pub rate: f32,
+    /// Громкость: 0.0–1.0.
+    pub volume: f32,
+}
+
+impl SpeechRequest {
+    /// Запрос с обычной скоростью и громкостью.
+    pub fn new(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            voice: None,
+            rate: 1.0,
+            volume: 1.0,
+        }
+    }
+
+    /// Проверить параметры до передачи движку.
+    pub fn validate(&self) -> Result<()> {
+        if self.text.trim().is_empty() {
+            return Err(PlatformError::invalid("текст для синтеза пуст"));
+        }
+        if self.text.chars().count() > 8_000 {
+            return Err(PlatformError::invalid(
+                "текст для синтеза длиннее 8000 символов",
+            ));
+        }
+        if !(0.5..=2.0).contains(&self.rate) || !self.rate.is_finite() {
+            return Err(PlatformError::invalid(format!(
+                "скорость речи должна быть в диапазоне 0.5–2.0, получено {}",
+                self.rate
+            )));
+        }
+        if !(0.0..=1.0).contains(&self.volume) || !self.volume.is_finite() {
+            return Err(PlatformError::invalid(format!(
+                "громкость должна быть в диапазоне 0.0–1.0, получена {}",
+                self.volume
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// Синтез речи с локальным движком (Шаг 12.5).
+///
+/// Контракт намеренно разделяет синтез и воспроизведение: это позволяет
+/// проверять реальный WAV-поток в тестах без зависимости от наличия
+/// аудиоустройства, а очередь и остановку держать в `alice-voice`.
+pub trait SpeechService: Send + Sync {
+    /// Имя движка (`winrt`, `sapi`, …).
+    fn name(&self) -> &'static str;
+
+    /// Доступные голоса. Пустой список допустим только вместе с ошибкой
+    /// в [`SpeechService::synthesize`]; «успешно, но без голосов» не бывает.
+    fn voices(&self) -> Result<Vec<SpeechVoice>>;
+
+    /// Синтезировать текст в WAV (PCM). Ошибка — не пустой звук.
+    fn synthesize(&self, request: &SpeechRequest) -> Result<Vec<u8>>;
+
+    /// Воспроизвести WAV; блокирует до окончания или остановки.
+    fn play(&self, wav: &[u8]) -> Result<()>;
+
+    /// Остановить текущее воспроизведение (идемпотентно).
+    fn stop(&self) -> Result<()>;
+}
+
+/// Монитор в координатах виртуального рабочего стола (Шаг 12.6.1.1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MonitorInfo {
+    /// Идентификатор (`\\.\DISPLAY1`), принимается [`CaptureTarget::Monitor`].
+    pub id: String,
+    /// Человекочитаемое имя.
+    pub name: String,
+    /// Основной монитор?
+    pub primary: bool,
+    /// Левый край в виртуальных координатах (может быть отрицательным).
+    pub x: i32,
+    /// Верхний край.
+    pub y: i32,
+    /// Ширина в физических пикселях.
+    pub width: u32,
+    /// Высота в физических пикселях.
+    pub height: u32,
+    /// Масштаб в процентах (96 DPI = 100).
+    pub scale_percent: u32,
+}
+
+/// Что захватывать.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CaptureTarget {
+    /// Основной монитор.
+    Primary,
+    /// Монитор по идентификатору из [`MonitorInfo::id`].
+    Monitor(String),
+    /// Окно по дескриптору из [`WindowInfo::id`].
+    Window(u64),
+    /// Область виртуального рабочего стола в физических пикселях.
+    Region {
+        /// Левый край.
+        x: i32,
+        /// Верхний край.
+        y: i32,
+        /// Ширина.
+        width: u32,
+        /// Высота.
+        height: u32,
+    },
+}
+
+impl CaptureTarget {
+    /// Проверить цель до системного вызова.
+    pub fn validate(&self) -> Result<()> {
+        match self {
+            Self::Primary => Ok(()),
+            Self::Monitor(id) if id.trim().is_empty() => {
+                Err(PlatformError::invalid("идентификатор монитора пуст"))
+            }
+            Self::Monitor(_) => Ok(()),
+            Self::Window(id) if *id == 0 => Err(PlatformError::invalid("дескриптор окна равен 0")),
+            Self::Window(_) => Ok(()),
+            Self::Region { width, height, .. } => {
+                if *width == 0 || *height == 0 {
+                    return Err(PlatformError::invalid("область захвата пуста"));
+                }
+                if *width > 16_384 || *height > 16_384 {
+                    return Err(PlatformError::invalid(
+                        "область захвата больше 16384 пикселей по стороне",
+                    ));
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+/// Захваченное изображение: BGRA, построчно сверху вниз.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScreenCapture {
+    /// Что захвачено.
+    pub target: CaptureTarget,
+    /// Ширина в пикселях.
+    pub width: u32,
+    /// Высота в пикселях.
+    pub height: u32,
+    /// Байт в строке (`width * 4`).
+    pub stride: usize,
+    /// Пиксели BGRA.
+    pub pixels: Vec<u8>,
+    /// Монитор, с которого снято (если известен).
+    pub monitor: Option<String>,
+}
+
+impl ScreenCapture {
+    /// Проверить согласованность размеров.
+    pub fn validate(&self) -> Result<()> {
+        let expected = self.width as usize * self.height as usize * 4;
+        if self.stride != self.width as usize * 4 {
+            return Err(PlatformError::invalid(format!(
+                "шаг строки {} не равен ширине {} × 4",
+                self.stride, self.width
+            )));
+        }
+        if self.pixels.len() != expected {
+            return Err(PlatformError::invalid(format!(
+                "пикселей {} байт, ожидалось {expected}",
+                self.pixels.len()
+            )));
+        }
+        Ok(())
+    }
+
+    /// Пиксель BGRA по координатам (без паники).
+    pub fn pixel(&self, x: u32, y: u32) -> Option<[u8; 4]> {
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        let offset = y as usize * self.stride + x as usize * 4;
+        self.pixels
+            .get(offset..offset + 4)
+            .map(|slice| [slice[0], slice[1], slice[2], slice[3]])
+    }
+
+    /// Есть ли в изображении различия (не однотонное).
+    pub fn has_variation(&self) -> bool {
+        let Some(first) = self.pixels.get(0..4) else {
+            return false;
+        };
+        self.pixels.chunks_exact(4).any(|pixel| pixel != first)
+    }
+}
+
+/// Захват экрана и мониторов (Шаг 12.6.1.1).
+pub trait ScreenService: Send + Sync {
+    /// Перечислить мониторы.
+    fn monitors(&self) -> Result<Vec<MonitorInfo>>;
+
+    /// Снять экран/окно/область. Изображение — BGRA, без сохранения на диск.
+    fn capture(&self, target: &CaptureTarget) -> Result<ScreenCapture>;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -734,5 +956,24 @@ mod tests {
         assert_eq!(registration.try_recv(), None);
         drop(registration);
         assert_eq!(releases.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn speech_request_is_validated_before_the_engine() {
+        let request = SpeechRequest::new("Привет");
+        request.validate().expect("корректный запрос");
+
+        assert!(SpeechRequest::new("   ").validate().is_err());
+        let mut quiet = SpeechRequest::new("текст");
+        quiet.volume = 1.5;
+        assert!(quiet.validate().is_err());
+        let mut slow = SpeechRequest::new("текст");
+        slow.rate = 0.1;
+        assert!(slow.validate().is_err());
+        let mut fast = SpeechRequest::new("текст");
+        fast.rate = f32::NAN;
+        assert!(fast.validate().is_err());
+        let long = SpeechRequest::new("а".repeat(8_001));
+        assert!(long.validate().is_err());
     }
 }

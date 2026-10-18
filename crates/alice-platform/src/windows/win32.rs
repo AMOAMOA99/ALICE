@@ -6,11 +6,14 @@
 #![allow(unsafe_code)]
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use windows::core::{BOOL, PSTR};
+use windows::core::{Interface, BOOL, PCWSTR, PSTR};
+use windows::Media::SpeechSynthesis::{SpeechSynthesizer, VoiceGender};
+use windows::Storage::Streams::{DataReader, IInputStream};
 use windows::Win32::Foundation::{
     CloseHandle, HANDLE, HWND, LPARAM, WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM,
 };
@@ -18,13 +21,15 @@ use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
     eConsole, eRender, waveInAddBuffer, waveInClose, waveInGetDevCapsW, waveInGetNumDevs,
     waveInOpen, waveInPrepareHeader, waveInReset, waveInStart, waveInStop, waveInUnprepareHeader,
-    IMMDeviceEnumerator, MMDeviceEnumerator, CALLBACK_EVENT, HWAVEIN, WAVEFORMATEX, WAVEHDR,
-    WAVEINCAPSW, WAVE_FORMAT_PCM, WAVE_MAPPER, WHDR_DONE,
+    IMMDeviceEnumerator, MMDeviceEnumerator, PlaySoundW, CALLBACK_EVENT, HWAVEIN, SND_ASYNC,
+    SND_MEMORY, SND_NODEFAULT, SND_PURGE, WAVEFORMATEX, WAVEHDR, WAVEINCAPSW, WAVE_FORMAT_PCM,
+    WAVE_MAPPER, WHDR_DONE,
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
 };
 use windows::Win32::System::Threading::{CreateEventW, GetCurrentThreadId, WaitForSingleObject};
+use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
     MOD_SHIFT, MOD_WIN,
@@ -38,7 +43,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::error::{PlatformError, Result};
 use crate::traits::{
     AudioCapture, AudioChunk, HotkeyModifiers, HotkeyRegistration, HotkeySpec, InputDevice,
-    PcmFormat,
+    PcmFormat, SpeechVoice,
 };
 
 /// Сколько окон просматривать не больше (защита от бесконечного перебора).
@@ -647,4 +652,292 @@ fn hotkey_modifiers(modifiers: HotkeyModifiers) -> HOT_KEY_MODIFIERS {
     }
     flags |= MOD_NOREPEAT;
     flags
+}
+
+/// Инициализация WinRT на текущем потоке.
+///
+/// `RoInitialize`/`RoUninitialize` обязаны быть сбалансированы. Ошибка
+/// `RPC_E_CHANGED_MODE` означает, что поток уже инициализирован в другом
+/// apartment; это не повод притворяться, что синтез недоступен, но и
+/// переинициализировать поток нельзя — сообщаем причину.
+struct WinRtGuard;
+
+impl WinRtGuard {
+    fn init() -> Result<Self> {
+        // SAFETY: вызов WinRT инициализации без указателей и владения.
+        unsafe {
+            RoInitialize(RO_INIT_MULTITHREADED).map_err(|error| {
+                PlatformError::failed(format!("инициализация WinRT для синтеза речи: {error}"))
+            })?;
+        }
+        Ok(Self)
+    }
+}
+
+impl Drop for WinRtGuard {
+    fn drop(&mut self) {
+        // SAFETY: парная деинициализация того же потока.
+        unsafe { RoUninitialize() };
+    }
+}
+
+fn winrt_error(what: &str, error: windows::core::Error) -> PlatformError {
+    PlatformError::failed(format!("{what}: {error}"))
+}
+
+/// Доступные голоса Windows Media SpeechSynthesis.
+pub fn speech_voices() -> Result<Vec<SpeechVoice>> {
+    let _guard = WinRtGuard::init()?;
+    let synthesizer =
+        SpeechSynthesizer::new().map_err(|error| winrt_error("создание синтезатора", error))?;
+    let default_id = synthesizer
+        .Voice()
+        .ok()
+        .and_then(|voice| voice.Id().ok())
+        .map(|id| id.to_string());
+
+    let voices = SpeechSynthesizer::AllVoices()
+        .map_err(|error| winrt_error("перечисление голосов", error))?;
+    let count = voices
+        .Size()
+        .map_err(|error| winrt_error("число голосов", error))?;
+    let mut result = Vec::with_capacity(count as usize);
+    for index in 0..count {
+        let voice = voices
+            .GetAt(index)
+            .map_err(|error| winrt_error("голос", error))?;
+        let id = voice
+            .Id()
+            .map_err(|error| winrt_error("идентификатор голоса", error))?
+            .to_string();
+        let name = voice
+            .DisplayName()
+            .map_err(|error| winrt_error("имя голоса", error))?
+            .to_string();
+        let language = voice
+            .Language()
+            .map_err(|error| winrt_error("язык голоса", error))?
+            .to_string();
+        let gender = match voice.Gender() {
+            Ok(VoiceGender::Female) => "Female",
+            Ok(VoiceGender::Male) => "Male",
+            Ok(_) => "Unknown",
+            Err(_) => "Unknown",
+        };
+        result.push(SpeechVoice {
+            is_default: default_id.as_deref() == Some(id.as_str()),
+            id,
+            name,
+            language,
+            gender: gender.to_string(),
+        });
+    }
+    Ok(result)
+}
+
+/// Синтезировать текст в WAV через Windows Media SpeechSynthesis.
+pub fn synthesize_speech(
+    text: &str,
+    voice: Option<&str>,
+    rate: f32,
+    volume: f32,
+) -> Result<Vec<u8>> {
+    if text.trim().is_empty() {
+        return Err(PlatformError::invalid("текст для синтеза пуст"));
+    }
+    if text.chars().count() > 8_000 {
+        return Err(PlatformError::invalid("текст длиннее 8000 символов"));
+    }
+    if !(0.5..=2.0).contains(&rate) || !rate.is_finite() {
+        return Err(PlatformError::invalid("скорость речи вне 0.5–2.0"));
+    }
+    if !(0.0..=1.0).contains(&volume) || !volume.is_finite() {
+        return Err(PlatformError::invalid("громкость вне 0.0–1.0"));
+    }
+
+    let _guard = WinRtGuard::init()?;
+    let synthesizer =
+        SpeechSynthesizer::new().map_err(|error| winrt_error("создание синтезатора", error))?;
+
+    if let Some(wanted) = voice {
+        let voices = SpeechSynthesizer::AllVoices()
+            .map_err(|error| winrt_error("перечисление голосов", error))?;
+        let count = voices
+            .Size()
+            .map_err(|error| winrt_error("число голосов", error))?;
+        let mut selected = None;
+        for index in 0..count {
+            let candidate = voices
+                .GetAt(index)
+                .map_err(|error| winrt_error("голос", error))?;
+            let id = candidate.Id().map(|id| id.to_string()).unwrap_or_default();
+            let name = candidate
+                .DisplayName()
+                .map(|name| name.to_string())
+                .unwrap_or_default();
+            if id == wanted || name == wanted {
+                selected = Some(candidate);
+                break;
+            }
+        }
+        let selected = selected.ok_or_else(|| {
+            PlatformError::not_found(format!("голос синтеза не найден: {wanted}"))
+        })?;
+        synthesizer
+            .SetVoice(&selected)
+            .map_err(|error| winrt_error("выбор голоса", error))?;
+    }
+
+    let options = synthesizer
+        .Options()
+        .map_err(|error| winrt_error("параметры синтеза", error))?;
+    options
+        .SetSpeakingRate(f64::from(rate))
+        .map_err(|error| winrt_error("скорость речи", error))?;
+    options
+        .SetAudioVolume(f64::from(volume))
+        .map_err(|error| winrt_error("громкость речи", error))?;
+
+    let stream = synthesizer
+        .SynthesizeTextToStreamAsync(&windows::core::HSTRING::from(text))
+        .map_err(|error| winrt_error("запуск синтеза", error))?
+        .join()
+        .map_err(|error| winrt_error("ожидание синтеза", error))?;
+
+    let content_type = stream
+        .ContentType()
+        .map_err(|error| winrt_error("тип синтезированного потока", error))?
+        .to_string();
+    if !content_type.to_ascii_lowercase().contains("wav") {
+        return Err(PlatformError::failed(format!(
+            "синтезатор вернул не WAV, а {content_type}"
+        )));
+    }
+
+    let size = stream
+        .Size()
+        .map_err(|error| winrt_error("размер синтезированного потока", error))?;
+    if size == 0 || size > 32 * 1024 * 1024 {
+        return Err(PlatformError::failed(format!(
+            "недопустимый размер синтезированного WAV: {size} байт"
+        )));
+    }
+
+    let input: IInputStream = stream
+        .cast()
+        .map_err(|error| winrt_error("поток WAV как InputStream", error))?;
+    let reader =
+        DataReader::CreateDataReader(&input).map_err(|error| winrt_error("DataReader", error))?;
+    let loaded = reader
+        .LoadAsync(size as u32)
+        .map_err(|error| winrt_error("чтение WAV", error))?
+        .join()
+        .map_err(|error| winrt_error("ожидание чтения WAV", error))?;
+    let mut bytes = vec![0u8; loaded as usize];
+    reader
+        .ReadBytes(&mut bytes)
+        .map_err(|error| winrt_error("копирование WAV", error))?;
+    if bytes.len() < 44 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return Err(PlatformError::failed(
+            "синтезированный поток не является корректным WAV",
+        ));
+    }
+    Ok(bytes)
+}
+
+/// Воспроизвести WAV из памяти.
+///
+/// `PlaySound` с `SND_SYNC` не прерывается из другого потока, поэтому
+/// воспроизведение запускается асинхронно, а ожидание завершения опирается на
+/// длительность WAV из заголовка и опрашивает флаг остановки. Это нужно для
+/// команды «замолчи» и отмены задачи, не дожидаясь конца длинной фразы.
+pub fn play_wav(bytes: &[u8], stop: &AtomicBool) -> Result<()> {
+    let duration = wav_duration(bytes)
+        .ok_or_else(|| PlatformError::invalid("воспроизведение: не удалось прочитать WAV"))?;
+    if bytes.len() < 44 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return Err(PlatformError::invalid("воспроизведение: не WAV"));
+    }
+    if stop.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+    // SAFETY: SND_ASYNC не удерживает указатель после возврата; буфер остаётся
+    // жив до конца ожидания в этой функции, а `stop_playback` вызывается до
+    // освобождения буфера при отмене.
+    let started = unsafe {
+        PlaySoundW(
+            PCWSTR(bytes.as_ptr().cast()),
+            None,
+            SND_MEMORY | SND_NODEFAULT | SND_ASYNC,
+        )
+    };
+    if !started.as_bool() {
+        return Err(PlatformError::failed(
+            "не удалось запустить воспроизведение WAV",
+        ));
+    }
+    let deadline = Instant::now() + duration;
+    while Instant::now() < deadline {
+        if stop.load(Ordering::SeqCst) {
+            let _ = stop_playback();
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Ok(())
+}
+
+/// Длительность WAV по заголовку (fmt/data). `None` — файл не разобран.
+fn wav_duration(bytes: &[u8]) -> Option<Duration> {
+    if bytes.len() < 44 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return None;
+    }
+    let mut position = 12usize;
+    let mut byte_rate: Option<u32> = None;
+    let mut data_len: Option<u32> = None;
+    while position.checked_add(8)? <= bytes.len() {
+        let id = &bytes[position..position + 4];
+        let size = u32::from_le_bytes([
+            bytes[position + 4],
+            bytes[position + 5],
+            bytes[position + 6],
+            bytes[position + 7],
+        ]);
+        let body = position + 8;
+        let end = body.checked_add(size as usize)?;
+        if end > bytes.len() {
+            return None;
+        }
+        if id == b"fmt " && size >= 16 {
+            let sample_rate = u32::from_le_bytes([
+                bytes[body + 4],
+                bytes[body + 5],
+                bytes[body + 6],
+                bytes[body + 7],
+            ]);
+            let channels = u16::from_le_bytes([bytes[body + 2], bytes[body + 3]]);
+            let bits = u16::from_le_bytes([bytes[body + 14], bytes[body + 15]]);
+            let block_align = channels as u32 * (bits as u32 / 8);
+            if block_align > 0 {
+                byte_rate = Some(sample_rate.saturating_mul(block_align));
+            }
+        } else if id == b"data" {
+            data_len = Some(size);
+        }
+        position = end + (size as usize % 2);
+    }
+    let rate = byte_rate?;
+    let length = data_len?;
+    if rate == 0 || length == 0 {
+        return None;
+    }
+    Some(Duration::from_secs_f64(length as f64 / rate as f64))
+}
+
+/// Остановить воспроизведение (идемпотентно).
+pub fn stop_playback() -> Result<()> {
+    // SAFETY: NULL — документированный способ остановить PlaySound.
+    unsafe {
+        let _ = PlaySoundW(PCWSTR::null(), None, SND_PURGE);
+    }
+    Ok(())
 }

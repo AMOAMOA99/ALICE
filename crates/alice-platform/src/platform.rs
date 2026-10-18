@@ -7,6 +7,7 @@
 //! любого из них ломает компиляцию, а не обнаруживается в работе.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use crate::apps::CommandAppService;
 use crate::capabilities::{current_os, OsKind, PlatformCapabilities};
@@ -14,16 +15,21 @@ use crate::error::Result;
 use crate::files::SandboxFileService;
 use crate::network::TcpNetworkService;
 use crate::remote::{RemoteHostRegistry, RemoteHostService};
+#[cfg(target_os = "linux")]
+use crate::speech::UnavailableSpeechService;
 use crate::sysinfo_adapters::{SysinfoProcessService, SysinfoSystemService};
 use crate::traits::{
     AppService, AudioService, Contract, FileService, HotkeyService, LogService, MicrophoneService,
-    NetworkService, ProcessService, ServiceControl, SystemInfoService, WindowService, CONTRACTS,
+    NetworkService, ProcessService, ServiceControl, SpeechService, SystemInfoService,
+    WindowService, CONTRACTS,
 };
 
 #[cfg(windows)]
+use crate::windows::PiperSpeechService;
+#[cfg(windows)]
 use crate::windows::{
-    Win32AudioService, Win32HotkeyService, Win32MicrophoneService, Win32WindowService,
-    WindowsLogService, WindowsServiceControl,
+    SapiSpeechService, Win32AudioService, Win32HotkeyService, Win32MicrophoneService,
+    Win32WindowService, WinRtSpeechService, WindowsLogService, WindowsServiceControl,
 };
 
 #[cfg(windows)]
@@ -38,6 +44,10 @@ type HotkeyAdapter = Win32HotkeyService;
 type ServiceAdapter = WindowsServiceControl;
 #[cfg(windows)]
 type LogAdapter = WindowsLogService;
+#[cfg(windows)]
+type SpeechAdapter = WinRtSpeechService;
+#[cfg(windows)]
+type SpeechFallbackAdapter = SapiSpeechService;
 
 #[cfg(target_os = "linux")]
 use crate::linux::{
@@ -57,6 +67,10 @@ type HotkeyAdapter = X11HotkeyService;
 type ServiceAdapter = SystemdServiceControl;
 #[cfg(target_os = "linux")]
 type LogAdapter = JournaldLogService;
+#[cfg(target_os = "linux")]
+type SpeechAdapter = crate::speech::UnavailableSpeechService;
+#[cfg(target_os = "linux")]
+type SpeechFallbackAdapter = crate::speech::UnavailableSpeechService;
 
 /// Верхний предел чтения файла по умолчанию — 1 МиБ.
 pub const DEFAULT_MAX_READ: u64 = 1024 * 1024;
@@ -94,6 +108,10 @@ pub struct Platform {
     remote: RemoteHostRegistry,
     services: ServiceAdapter,
     logs: LogAdapter,
+    speech: SpeechAdapter,
+    speech_fallback: SpeechFallbackAdapter,
+    #[cfg(windows)]
+    speech_natural: Option<PiperSpeechService>,
 }
 
 /// Проверка на этапе компиляции: платформа обязана предоставить все контракты.
@@ -130,6 +148,8 @@ fn adapters(
     HotkeyAdapter,
     ServiceAdapter,
     LogAdapter,
+    SpeechAdapter,
+    SpeechFallbackAdapter,
 ) {
     (
         Win32WindowService,
@@ -138,6 +158,8 @@ fn adapters(
         Win32HotkeyService,
         WindowsServiceControl,
         WindowsLogService,
+        WinRtSpeechService::default(),
+        SapiSpeechService::default(),
     )
 }
 
@@ -153,6 +175,8 @@ fn adapters(
     HotkeyAdapter,
     ServiceAdapter,
     LogAdapter,
+    SpeechAdapter,
+    SpeechFallbackAdapter,
 ) {
     (
         CliWindowService::new(capabilities),
@@ -161,6 +185,8 @@ fn adapters(
         X11HotkeyService,
         SystemdServiceControl::new(capabilities),
         JournaldLogService::new(capabilities),
+        UnavailableSpeechService::new("синтез речи"),
+        UnavailableSpeechService::new("резервный синтез речи"),
     )
 }
 
@@ -206,7 +232,10 @@ impl Platform {
         let os = current_os();
         let files = SandboxFileService::new(&workdir, max_read)?;
         let remote = RemoteHostRegistry::open(workdir.join("remote-hosts.json"))?;
-        let (windows, audio, microphone, hotkeys, services, logs) = adapters(&capabilities);
+        let (windows, audio, microphone, hotkeys, services, logs, speech, speech_fallback) =
+            adapters(&capabilities);
+        #[cfg(windows)]
+        let speech_natural = PiperSpeechService::discover().ok();
         Ok(Self {
             os,
             capabilities,
@@ -223,6 +252,10 @@ impl Platform {
             remote,
             services,
             logs,
+            speech,
+            speech_fallback,
+            #[cfg(windows)]
+            speech_natural,
         })
     }
 
@@ -317,6 +350,77 @@ impl Platform {
     /// Системные журналы.
     pub fn logs(&self) -> &dyn LogService {
         &self.logs
+    }
+
+    /// Основной движок синтеза речи (Шаг 12.5).
+    ///
+    /// Если доступен естественный нейроголос Piper, он и является основным;
+    /// иначе — штатный WinRT-движок Windows. Это не подмена: оба реально
+    /// синтезируют звук, а выбор фиксируется в [`Platform::natural_voice_available`].
+    pub fn speech(&self) -> &dyn SpeechService {
+        #[cfg(windows)]
+        {
+            if let Some(piper) = &self.speech_natural {
+                return piper;
+            }
+        }
+        &self.speech
+    }
+
+    /// Резервный движок синтеза речи (Шаг 12.5).
+    ///
+    /// При доступном Piper резерв — WinRT, иначе SAPI.
+    pub fn speech_fallback(&self) -> &dyn SpeechService {
+        #[cfg(windows)]
+        {
+            if self.speech_natural.is_some() {
+                return &self.speech;
+            }
+        }
+        &self.speech_fallback
+    }
+
+    /// Владеемые движки синтеза для очереди `alice-voice`.
+    ///
+    /// Порядок: естественный локальный Piper → WinRT → SAPI. Piper
+    /// обнаруживается по наличию бинарника и модели; если его нет, остаются
+    /// штатные голоса Windows. Это не фиктивный выбор: каждый движок реально
+    /// синтезирует WAV, а отсутствующий честно пропускается.
+    pub fn speech_owned(&self) -> (Arc<dyn SpeechService>, Arc<dyn SpeechService>) {
+        #[cfg(windows)]
+        {
+            match &self.speech_natural {
+                Some(piper) => (
+                    Arc::new(piper.clone()),
+                    Arc::new(WinRtSpeechService::default()),
+                ),
+                None => (
+                    Arc::new(WinRtSpeechService::default()),
+                    Arc::new(SapiSpeechService::default()),
+                ),
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            (
+                Arc::new(crate::speech::UnavailableSpeechService::new("синтез речи")),
+                Arc::new(crate::speech::UnavailableSpeechService::new(
+                    "резервный синтез речи",
+                )),
+            )
+        }
+    }
+
+    /// Естественный нейроголос доступен?
+    pub fn natural_voice_available(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.speech_natural.is_some()
+        }
+        #[cfg(target_os = "linux")]
+        {
+            false
+        }
     }
 
     /// Описание контракта по его имени.
