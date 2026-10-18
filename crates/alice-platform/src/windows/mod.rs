@@ -9,12 +9,14 @@
 //! Управление службами и журналы Windows в список Шага 11.2 не входят, поэтому
 //! их контракты честно отвечают `Unsupported`, а не имитируют работу.
 
+mod input;
 mod screen;
 mod speech;
 mod tesseract;
 mod uia;
 mod win32;
 
+pub use input::{Win32ClipboardService, Win32InputService, Win32WindowControl};
 pub use screen::Win32ScreenService;
 pub use speech::{PiperSpeechService, SapiSpeechService, WinRtSpeechService};
 pub use tesseract::TesseractOcrService;

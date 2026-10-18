@@ -83,6 +83,18 @@ type UiaAdapter = crate::uia::UnavailableUiAutomation;
 type OcrAdapter = crate::windows::TesseractOcrService;
 #[cfg(target_os = "linux")]
 type OcrAdapter = crate::ocr::UnavailableOcrService;
+#[cfg(windows)]
+type InputAdapter = crate::windows::Win32InputService;
+#[cfg(target_os = "linux")]
+type InputAdapter = crate::input::UnavailableInputService;
+#[cfg(windows)]
+type ClipboardAdapter = crate::windows::Win32ClipboardService;
+#[cfg(target_os = "linux")]
+type ClipboardAdapter = crate::input::UnavailableClipboardService;
+#[cfg(windows)]
+type WindowControlAdapter = crate::windows::Win32WindowControl;
+#[cfg(target_os = "linux")]
+type WindowControlAdapter = crate::input::UnavailableWindowControl;
 
 /// Верхний предел чтения файла по умолчанию — 1 МиБ.
 pub const DEFAULT_MAX_READ: u64 = 1024 * 1024;
@@ -125,6 +137,9 @@ pub struct Platform {
     screen: ScreenAdapter,
     uia: UiaAdapter,
     ocr: OcrAdapter,
+    input: InputAdapter,
+    clipboard: ClipboardAdapter,
+    windows_control: WindowControlAdapter,
     #[cfg(windows)]
     speech_natural: Option<PiperSpeechService>,
 }
@@ -264,6 +279,18 @@ impl Platform {
             .unwrap_or_else(|_| crate::windows::TesseractOcrService::missing());
         #[cfg(target_os = "linux")]
         let ocr = crate::ocr::UnavailableOcrService::new("OCR");
+        #[cfg(windows)]
+        let input = crate::windows::Win32InputService;
+        #[cfg(target_os = "linux")]
+        let input = crate::input::UnavailableInputService::new("ввод");
+        #[cfg(windows)]
+        let clipboard = crate::windows::Win32ClipboardService;
+        #[cfg(target_os = "linux")]
+        let clipboard = crate::input::UnavailableClipboardService::new("буфер обмена");
+        #[cfg(windows)]
+        let windows_control = crate::windows::Win32WindowControl;
+        #[cfg(target_os = "linux")]
+        let windows_control = crate::input::UnavailableWindowControl::new("управление окнами");
         Ok(Self {
             os,
             capabilities,
@@ -285,6 +312,9 @@ impl Platform {
             screen,
             uia,
             ocr,
+            input,
+            clipboard,
+            windows_control,
             #[cfg(windows)]
             speech_natural,
         })
@@ -469,6 +499,20 @@ impl Platform {
         &self.ocr
     }
 
+    /// Ввод мышью/клавиатурой (Шаг 12.6.1.3).
+    pub fn input(&self) -> &dyn crate::traits::InputService {
+        &self.input
+    }
+
+    /// Буфер обмена (Шаг 12.6.1.3).
+    pub fn clipboard(&self) -> &dyn crate::traits::ClipboardService {
+        &self.clipboard
+    }
+
+    /// Управление окнами (Шаг 12.6.1.3).
+    pub fn window_control(&self) -> &WindowControlAdapter {
+        &self.windows_control
+    }
     /// Описание контракта по его имени.
     pub fn contract(&self, id: &str) -> Option<Contract> {
         CONTRACTS.iter().copied().find(|contract| contract.id == id)

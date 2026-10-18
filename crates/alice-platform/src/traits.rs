@@ -685,8 +685,7 @@ impl SpeechRequest {
     }
 }
 
-/// Синтез речи с локальным движком (Шаг 12.5).
-///
+/// Синтез речи с локальным движком (Шаг 12.5).///
 /// Контракт намеренно разделяет синтез и воспроизведение: это позволяет
 /// проверять реальный WAV-поток в тестах без зависимости от наличия
 /// аудиоустройства, а очередь и остановку держать в `alice-voice`.
@@ -1027,6 +1026,146 @@ pub trait OcrService: Send + Sync {
         height: u32,
         language: Option<&str>,
     ) -> Result<OcrText>;
+}
+
+/// Кнопка мыши.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MouseButton {
+    /// Левая.
+    Left,
+    /// Правая.
+    Right,
+    /// Средняя.
+    Middle,
+}
+
+/// Действие ввода (Шаг 12.6.1.3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InputAction {
+    /// Переместить курсор в физические координаты экрана.
+    MoveTo {
+        /// X.
+        x: i32,
+        /// Y.
+        y: i32,
+    },
+    /// Клик в текущей позиции.
+    Click {
+        /// Кнопка.
+        button: MouseButton,
+        /// Сколько раз.
+        count: u8,
+    },
+    /// Нажать кнопку и не отпускать (обязательно завершать `ButtonUp`).
+    ButtonDown {
+        /// Кнопка.
+        button: MouseButton,
+    },
+    /// Отпустить кнопку.
+    ButtonUp {
+        /// Кнопка.
+        button: MouseButton,
+    },
+    /// Прокрутить колесо (положительное — вверх).
+    Scroll {
+        /// Величина в «щелчках».
+        amount: i32,
+    },
+    /// Нажать клавишу по виртуальному коду (без отпускания).
+    KeyDown {
+        /// Виртуальный код Windows.
+        key: u16,
+    },
+    /// Отпустить клавишу.
+    KeyUp {
+        /// Виртуальный код.
+        key: u16,
+    },
+    /// Нажать и отпустить клавишу.
+    KeyPress {
+        /// Виртуальный код.
+        key: u16,
+    },
+    /// Ввести текст как Unicode (не зависит от раскладки).
+    TypeText {
+        /// Текст.
+        text: String,
+    },
+    /// Перетащить: от текущей позиции к целевой.
+    Drag {
+        /// Куда.
+        to_x: i32,
+        /// Куда.
+        to_y: i32,
+        /// Кнопка.
+        button: MouseButton,
+    },
+}
+
+impl InputAction {
+    /// Проверить действие до системного вызова.
+    pub fn validate(&self) -> Result<()> {
+        match self {
+            Self::MoveTo { x, y }
+            | Self::Drag {
+                to_x: x, to_y: y, ..
+            } => {
+                if x.abs() > 100_000 || y.abs() > 100_000 {
+                    return Err(PlatformError::invalid(
+                        "координаты ввода выходят за разумные пределы",
+                    ));
+                }
+            }
+            Self::Click { count, .. } => {
+                if *count == 0 || *count > 3 {
+                    return Err(PlatformError::invalid("число кликов должно быть 1–3"));
+                }
+            }
+            Self::Scroll { amount } => {
+                if amount.abs() > 1_000 {
+                    return Err(PlatformError::invalid("прокрутка больше 1000 щелчков"));
+                }
+            }
+            Self::KeyDown { key } | Self::KeyUp { key } | Self::KeyPress { key } => {
+                if *key == 0 || *key > 0xFF {
+                    return Err(PlatformError::invalid(
+                        "виртуальный код клавиши должен быть 1–255",
+                    ));
+                }
+            }
+            Self::TypeText { text } => {
+                if text.is_empty() {
+                    return Err(PlatformError::invalid("текст ввода пуст"));
+                }
+                if text.chars().count() > 4_000 {
+                    return Err(PlatformError::invalid("текст ввода длиннее 4000 символов"));
+                }
+            }
+            Self::ButtonDown { .. } | Self::ButtonUp { .. } => {}
+        }
+        Ok(())
+    }
+}
+
+/// Управление мышью и клавиатурой (Шаг 12.6.1.3).
+pub trait InputService: Send + Sync {
+    /// Выполнить одно действие. `false` — действие не поддержано платформой.
+    fn perform(&self, action: &InputAction) -> Result<()>;
+
+    /// Отпустить всё, что могло остаться зажатым (идемпотентно).
+    fn release_all(&self) -> Result<()>;
+
+    /// Текущая позиция курсора.
+    fn cursor_position(&self) -> Result<(i32, i32)>;
+}
+
+/// Буфер обмена (Шаг 12.6.1.3).
+pub trait ClipboardService: Send + Sync {
+    /// Прочитать текст.
+    fn get_text(&self) -> Result<String>;
+
+    /// Записать текст.
+    fn set_text(&self, text: &str) -> Result<()>;
 }
 
 #[cfg(test)]

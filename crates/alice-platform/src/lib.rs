@@ -50,6 +50,7 @@ pub mod capabilities;
 pub mod error;
 pub mod exec;
 pub mod files;
+pub mod input;
 pub mod network;
 pub mod ocr;
 pub mod platform;
@@ -70,6 +71,7 @@ pub use apps::{AppEntry, CommandAppService};
 pub use capabilities::{current_os, OsKind, PlatformCapabilities};
 pub use error::{PlatformError, Result};
 pub use files::SandboxFileService;
+pub use input::{UnavailableClipboardService, UnavailableInputService};
 pub use network::TcpNetworkService;
 pub use platform::{ContractStatus, Platform, DEFAULT_MAX_READ};
 pub use remote::{
@@ -83,13 +85,13 @@ pub use uia::UnavailableUiAutomation;
 
 pub use traits::{
     validate_percent, ActiveWindow, AppInfo, AppService, AudioCapture, AudioChunk, AudioService,
-    CaptureTarget, Contract, DiskInfo, FileEntry, FileService, HotkeyModifiers, HotkeyRegistration,
-    HotkeyService, HotkeySpec, InputDevice, LaunchOutcome, LaunchRequest, LogService,
-    MicrophoneService, MonitorInfo, NetworkService, OcrService, OcrText, OcrWord, PcmFormat,
-    ProbeOutcome, ProcessInfo, ProcessService, ScreenCapture, ScreenService, ServiceControl,
-    SpeechRequest, SpeechService, SpeechVoice, SystemInfo, SystemInfoService, UiAutomationService,
-    UiNode, UiQuery, UiRect, UiTree, UnitStatus, VolumeState, WindowInfo, WindowService,
-    WindowState, CONTRACTS,
+    CaptureTarget, ClipboardService, Contract, DiskInfo, FileEntry, FileService, HotkeyModifiers,
+    HotkeyRegistration, HotkeyService, HotkeySpec, InputAction, InputDevice, InputService,
+    LaunchOutcome, LaunchRequest, LogService, MicrophoneService, MonitorInfo, MouseButton,
+    NetworkService, OcrService, OcrText, OcrWord, PcmFormat, ProbeOutcome, ProcessInfo,
+    ProcessService, ScreenCapture, ScreenService, ServiceControl, SpeechRequest, SpeechService,
+    SpeechVoice, SystemInfo, SystemInfoService, UiAutomationService, UiNode, UiQuery, UiRect,
+    UiTree, UnitStatus, VolumeState, WindowInfo, WindowService, WindowState, CONTRACTS,
 };
 
 /// Переменная окружения, которой отмечаются подтверждённые прогоны на других ОС.
