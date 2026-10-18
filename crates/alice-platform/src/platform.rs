@@ -1,0 +1,363 @@
+//! Сборка платформы: набор контрактов, одинаковый на Windows и Linux.
+//!
+//! Ядро работает только через [`Platform`], а не через адаптеры напрямую.
+//! Благодаря этому критерий Этапа 11 («основные контракты одинаковы») — не
+//! декларация, а свойство сборки: функция [`contracts_present`] требует, чтобы
+//! каждая платформа передала все восемь контрактов Шага 11.1, поэтому пропуск
+//! любого из них ломает компиляцию, а не обнаруживается в работе.
+
+use std::path::PathBuf;
+
+use crate::apps::CommandAppService;
+use crate::capabilities::{current_os, OsKind, PlatformCapabilities};
+use crate::error::Result;
+use crate::files::SandboxFileService;
+use crate::network::TcpNetworkService;
+use crate::remote::{RemoteHostRegistry, RemoteHostService};
+use crate::sysinfo_adapters::{SysinfoProcessService, SysinfoSystemService};
+use crate::traits::{
+    AppService, AudioService, Contract, FileService, LogService, NetworkService, ProcessService,
+    ServiceControl, SystemInfoService, WindowService, CONTRACTS,
+};
+
+#[cfg(windows)]
+use crate::windows::{
+    Win32AudioService, Win32WindowService, WindowsLogService, WindowsServiceControl,
+};
+
+#[cfg(windows)]
+type WindowAdapter = Win32WindowService;
+#[cfg(windows)]
+type AudioAdapter = Win32AudioService;
+#[cfg(windows)]
+type ServiceAdapter = WindowsServiceControl;
+#[cfg(windows)]
+type LogAdapter = WindowsLogService;
+
+#[cfg(target_os = "linux")]
+use crate::linux::{CliAudioService, CliWindowService, JournaldLogService, SystemdServiceControl};
+
+#[cfg(target_os = "linux")]
+type WindowAdapter = CliWindowService;
+#[cfg(target_os = "linux")]
+type AudioAdapter = CliAudioService;
+#[cfg(target_os = "linux")]
+type ServiceAdapter = SystemdServiceControl;
+#[cfg(target_os = "linux")]
+type LogAdapter = JournaldLogService;
+
+/// Верхний предел чтения файла по умолчанию — 1 МиБ.
+pub const DEFAULT_MAX_READ: u64 = 1024 * 1024;
+
+/// Состояние одного контракта на текущей платформе.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContractStatus {
+    /// Имя трейта.
+    pub id: &'static str,
+    /// Формулировка спецификации.
+    pub spec_name: &'static str,
+    /// Адаптер предоставляет контракт (доказывается сборкой).
+    pub adapter_present: bool,
+    /// Чем контракт реализован на этой платформе.
+    pub implementation: &'static str,
+}
+
+/// Операционная система и обнаруженные возможности.
+pub struct Platform {
+    /// Операционная система.
+    pub os: OsKind,
+    /// Обнаруженные возможности.
+    pub capabilities: PlatformCapabilities,
+    /// Что означает каждый контракт на этой платформе.
+    pub implementations: [&'static str; 8],
+    apps: CommandAppService,
+    processes: SysinfoProcessService,
+    windows: WindowAdapter,
+    files: SandboxFileService,
+    audio: AudioAdapter,
+    system: SysinfoSystemService,
+    network: TcpNetworkService,
+    remote: RemoteHostRegistry,
+    services: ServiceAdapter,
+    logs: LogAdapter,
+}
+
+/// Проверка на этапе компиляции: платформа обязана предоставить все контракты.
+///
+/// Функция используется в [`Platform::available_contracts`], поэтому её нельзя
+/// удалить как «мёртвый код»: пропущенный контракт немедленно ломает сборку.
+///
+/// Восемь параметров — это ровно восемь контрактов Шага 11.1; группировать их
+/// в структуру нельзя (поля перестают читаться и линт `dead_code` справедливо
+/// ругается), поэтому число аргументов здесь осознанное.
+#[allow(clippy::too_many_arguments)]
+fn contracts_present(
+    _apps: &dyn AppService,
+    _processes: &dyn ProcessService,
+    _windows: &dyn WindowService,
+    _files: &dyn FileService,
+    _audio: &dyn AudioService,
+    _system: &dyn SystemInfoService,
+    _network: &dyn NetworkService,
+    _remote: &dyn RemoteHostService,
+) -> [&'static str; 8] {
+    CONTRACTS.map(|contract| contract.id)
+}
+
+/// Создать платформенные адаптеры (окна, аудио, службы, журналы).
+#[cfg(windows)]
+fn adapters(
+    _capabilities: &PlatformCapabilities,
+) -> (WindowAdapter, AudioAdapter, ServiceAdapter, LogAdapter) {
+    (
+        Win32WindowService,
+        Win32AudioService,
+        WindowsServiceControl,
+        WindowsLogService,
+    )
+}
+
+/// Создать платформенные адаптеры (окна, аудио, службы, журналы).
+#[cfg(target_os = "linux")]
+fn adapters(
+    capabilities: &PlatformCapabilities,
+) -> (WindowAdapter, AudioAdapter, ServiceAdapter, LogAdapter) {
+    (
+        CliWindowService::new(capabilities),
+        CliAudioService::new(capabilities),
+        SystemdServiceControl::new(capabilities),
+        JournaldLogService::new(capabilities),
+    )
+}
+
+/// Чем реализован каждый контракт на этой платформе.
+#[cfg(windows)]
+const IMPLEMENTATIONS: [&str; 8] = [
+    "прямой запуск процесса без оболочки (реестр приложений)",
+    "sysinfo: Win32-снимок процессов",
+    "Win32: EnumWindows/SetForegroundWindow",
+    "песочница поверх файловой системы Windows",
+    "Windows Core Audio (IAudioEndpointVolume)",
+    "sysinfo: сведения об ОС, памяти и накопителях",
+    "TCP-соединение с верхней границей времени",
+    "ssh/winrs с фиксированными шаблонами операций",
+];
+
+/// Чем реализован каждый контракт на этой платформе.
+#[cfg(target_os = "linux")]
+const IMPLEMENTATIONS: [&str; 8] = [
+    "прямой запуск процесса без оболочки (реестр приложений)",
+    "sysinfo: снимок процессов из /proc",
+    "wmctrl/xdotool при обнаруженном X11",
+    "песочница поверх файловой системы Linux",
+    "wpctl/pactl/amixer по обнаруженной аудиосистеме",
+    "sysinfo: сведения об ОС, памяти и накопителях",
+    "TCP-соединение с верхней границей времени",
+    "ssh с фиксированными шаблонами операций",
+];
+
+impl Platform {
+    /// Платформа с каталогом по умолчанию (во временном каталоге системы).
+    pub fn current() -> Result<Self> {
+        Self::current_with(
+            std::env::temp_dir().join("alice-platform"),
+            DEFAULT_MAX_READ,
+        )
+    }
+
+    /// Платформа с заданным рабочим каталогом песочницы.
+    pub fn current_with(workdir: impl Into<PathBuf>, max_read: u64) -> Result<Self> {
+        let workdir = workdir.into();
+        let capabilities = PlatformCapabilities::detect();
+        let os = current_os();
+        let files = SandboxFileService::new(&workdir, max_read)?;
+        let remote = RemoteHostRegistry::open(workdir.join("remote-hosts.json"))?;
+        let (windows, audio, services, logs) = adapters(&capabilities);
+        Ok(Self {
+            os,
+            capabilities,
+            implementations: IMPLEMENTATIONS,
+            apps: CommandAppService::new(),
+            processes: SysinfoProcessService,
+            windows,
+            files,
+            audio,
+            system: SysinfoSystemService,
+            network: TcpNetworkService,
+            remote,
+            services,
+            logs,
+        })
+    }
+
+    /// Контракты Шага 11.1, предоставленные этой платформой.
+    pub fn available_contracts(&self) -> [&'static str; 8] {
+        contracts_present(
+            &self.apps,
+            &self.processes,
+            &self.windows,
+            &self.files,
+            &self.audio,
+            &self.system,
+            &self.network,
+            &self.remote,
+        )
+    }
+
+    /// Отчёт о контрактах: что и чем реализовано.
+    pub fn contract_status(&self) -> Vec<ContractStatus> {
+        CONTRACTS
+            .iter()
+            .zip(self.implementations)
+            .map(|(contract, implementation)| ContractStatus {
+                id: contract.id,
+                spec_name: contract.spec_name,
+                adapter_present: true,
+                implementation,
+            })
+            .collect()
+    }
+
+    /// Приложения.
+    pub fn apps(&self) -> &dyn AppService {
+        &self.apps
+    }
+
+    /// Реестр приложений (для регистрации программ).
+    pub fn apps_mut(&mut self) -> &mut CommandAppService {
+        &mut self.apps
+    }
+
+    /// Процессы.
+    pub fn processes(&self) -> &dyn ProcessService {
+        &self.processes
+    }
+
+    /// Окна.
+    pub fn windows(&self) -> &dyn WindowService {
+        &self.windows
+    }
+
+    /// Файлы.
+    pub fn files(&self) -> &dyn FileService {
+        &self.files
+    }
+
+    /// Звук.
+    pub fn audio(&self) -> &dyn AudioService {
+        &self.audio
+    }
+
+    /// Системная информация.
+    pub fn system(&self) -> &dyn SystemInfoService {
+        &self.system
+    }
+
+    /// Сеть.
+    pub fn network(&self) -> &dyn NetworkService {
+        &self.network
+    }
+
+    /// Удалённые хосты.
+    pub fn remote(&self) -> &RemoteHostRegistry {
+        &self.remote
+    }
+
+    /// Системные службы.
+    pub fn services(&self) -> &dyn ServiceControl {
+        &self.services
+    }
+
+    /// Системные журналы.
+    pub fn logs(&self) -> &dyn LogService {
+        &self.logs
+    }
+
+    /// Описание контракта по его имени.
+    pub fn contract(&self, id: &str) -> Option<Contract> {
+        CONTRACTS.iter().copied().find(|contract| contract.id == id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn platform() -> (tempfile::TempDir, Platform) {
+        let temporary = tempfile::tempdir().expect("каталог");
+        let platform =
+            Platform::current_with(temporary.path(), DEFAULT_MAX_READ).expect("платформа");
+        (temporary, platform)
+    }
+
+    #[test]
+    fn every_contract_of_step_11_1_is_available() {
+        let (_temporary, platform) = platform();
+        assert_eq!(
+            platform.available_contracts(),
+            CONTRACTS.map(|item| item.id)
+        );
+        let status = platform.contract_status();
+        assert_eq!(status.len(), 8);
+        assert!(status.iter().all(|item| item.adapter_present));
+        assert!(status.iter().all(|item| !item.implementation.is_empty()));
+    }
+
+    #[test]
+    fn platform_reports_its_own_operating_system() {
+        let (_temporary, platform) = platform();
+        assert_eq!(platform.os, current_os());
+        assert_eq!(platform.capabilities.os, current_os());
+        let info = platform.system().info().expect("системная информация");
+        assert_eq!(info.os, platform.os);
+    }
+
+    #[test]
+    fn application_registry_is_wired_into_the_platform() {
+        let (_temporary, mut platform) = platform();
+        assert!(platform.apps().list().is_empty());
+        let (program, args) = crate::apps::immediate_exit_program();
+        let mut entry = crate::apps::AppEntry::new("selftest.exit", "Самопроверка", program);
+        for argument in args {
+            entry = entry.with_arg(argument);
+        }
+        platform.apps_mut().register(entry).expect("регистрация");
+        assert_eq!(platform.apps().list().len(), 1);
+    }
+
+    #[test]
+    fn files_are_confined_to_the_platform_workdir() {
+        let (temporary, platform) = platform();
+        let expected = temporary.path().canonicalize().expect("канонический путь");
+        assert_eq!(platform.files().root(), expected.as_path());
+        let error = platform
+            .files()
+            .read_text(std::path::Path::new("../escape.txt"), 16)
+            .expect_err("выход за песочницу");
+        assert!(
+            matches!(error, crate::error::PlatformError::Denied(_)),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn service_contract_is_honest_on_each_platform() {
+        let (_temporary, platform) = platform();
+        assert!(!platform.services().backend().is_empty());
+        let error = platform
+            .services()
+            .status("definitely-not-a-real-unit")
+            .expect_err("службы нет");
+        // Windows: контракт сознательно не поддерживается (Шаг 11.2 служб не требует).
+        // Linux: либо systemd отсутствует, либо службы действительно нет.
+        #[cfg(windows)]
+        assert!(error.is_unsupported(), "{error}");
+        #[cfg(target_os = "linux")]
+        assert!(
+            error.is_unsupported()
+                || error.is_unavailable()
+                || matches!(error, crate::error::PlatformError::Failed(_)),
+            "{error}"
+        );
+    }
+}
