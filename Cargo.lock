@@ -146,7 +146,7 @@ dependencies = [
 
 [[package]]
 name = "alice-ai"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "alice-core",
  "alice-fault",
@@ -164,7 +164,7 @@ dependencies = [
 
 [[package]]
 name = "alice-autonomy"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "alice-core",
  "alice-memory",
@@ -180,7 +180,7 @@ dependencies = [
 
 [[package]]
 name = "alice-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "alice-core",
  "alice-events",
@@ -194,7 +194,7 @@ dependencies = [
 
 [[package]]
 name = "alice-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "tempfile",
@@ -209,7 +209,7 @@ dependencies = [
 
 [[package]]
 name = "alice-events"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -220,7 +220,7 @@ dependencies = [
 
 [[package]]
 name = "alice-fault"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "alice-core",
  "thiserror 1.0.69",
@@ -231,7 +231,7 @@ dependencies = [
 
 [[package]]
 name = "alice-intent"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "alice-tasks",
  "thiserror 1.0.69",
@@ -241,7 +241,7 @@ dependencies = [
 
 [[package]]
 name = "alice-memory"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "alice-core",
  "rusqlite",
@@ -255,7 +255,7 @@ dependencies = [
 
 [[package]]
 name = "alice-modules"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "tempfile",
@@ -266,7 +266,7 @@ dependencies = [
 
 [[package]]
 name = "alice-platform"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -279,7 +279,7 @@ dependencies = [
 
 [[package]]
 name = "alice-plugins"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -291,7 +291,7 @@ dependencies = [
 
 [[package]]
 name = "alice-resources"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "alice-core",
  "sysinfo 0.33.1",
@@ -303,7 +303,7 @@ dependencies = [
 
 [[package]]
 name = "alice-security"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "alice-tasks",
  "serde",
@@ -313,11 +313,11 @@ dependencies = [
 
 [[package]]
 name = "alice-services"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "alice-tasks"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "alice-core",
  "thiserror 1.0.69",
@@ -329,7 +329,7 @@ dependencies = [
 
 [[package]]
 name = "alice-tools"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "alice-core",
  "alice-security",
@@ -345,7 +345,7 @@ dependencies = [
 
 [[package]]
 name = "alice-ui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "accesskit 0.21.1",
  "alice-ai",
@@ -357,12 +357,14 @@ dependencies = [
  "alice-voice",
  "eframe",
  "egui_kittest",
+ "png",
  "serde_json",
+ "winresource",
 ]
 
 [[package]]
 name = "alice-voice"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "alice-core",
  "alice-platform",
@@ -3247,10 +3249,12 @@ version = "1.1.8+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20489e00e4d8741d6be680764cc12e270655e375a20d1011e844a9c3379e678d"
 dependencies = [
+ "indexmap",
  "serde_core",
  "serde_spanned 1.1.2",
  "toml_datetime 1.1.2+spec-1.1.0",
  "toml_parser",
+ "toml_writer",
  "winnow 1.0.4",
 ]
 
@@ -3312,6 +3316,12 @@ name = "toml_write"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d99f8c9a7727884afe522e9bd5edbfc91a3312b36a77b5fb8926e4c31a41801"
+
+[[package]]
+name = "toml_writer"
+version = "1.1.3+spec-1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "06bdbd8cfc056b8d2e2e85f29b56a3bdbecb527cef81eb39e3e7b98af4652770"
 
 [[package]]
 name = "tracing"
@@ -4090,6 +4100,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "23b97319f7b8343df12cc98938e5c3eb436064524c8d2b4e30a1d3a36eecdf81"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "winresource"
+version = "0.1.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a2bc6d36480b829272a5bdabf08e6dca8004761c1da7e35efef800540c66221b"
+dependencies = [
+ "toml 1.1.8+spec-1.1.0",
+ "version_check",
 ]
 
 [[package]]
