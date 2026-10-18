@@ -140,11 +140,26 @@ impl ResourceManager {
             return LaunchPlan::Approved { unload_first };
         }
 
-        // VRAM: тяжёлые модели требуют GPU; в v1 GPU не определён.
-        if budget.vram_bytes > 0 && snapshot.gpu.is_none() {
-            return LaunchPlan::Denied {
-                reason: "компонент требует VRAM, а GPU не определён (Этап 12)".to_string(),
-            };
+        // VRAM: если компонент требует GPU, он должен быть и вмещать модель.
+        // Иначе «одобрено» означало бы падение при загрузке.
+        if budget.vram_bytes > 0 {
+            match snapshot.gpu.as_ref().and_then(|gpu| gpu.vram_bytes) {
+                None => {
+                    return LaunchPlan::Denied {
+                        reason: "компонент требует VRAM, а GPU не определён".to_string(),
+                    };
+                }
+                Some(vram) if budget.vram_bytes > vram => {
+                    return LaunchPlan::Denied {
+                        reason: format!(
+                            "недостаточно VRAM: требуется {} МБ, доступно {} МБ",
+                            budget.vram_bytes / (1024 * 1024),
+                            vram / (1024 * 1024)
+                        ),
+                    };
+                }
+                Some(_) => {}
+            }
         }
 
         // Диск не должен быть критически заполнен.
@@ -171,6 +186,7 @@ impl Default for ResourceManager {
 mod tests {
     #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
     use super::*;
+    use crate::system::GpuInfo;
 
     fn snapshot(available_ram: u64) -> SystemSnapshot {
         let mut snap = SystemSnapshot::capture();
@@ -251,11 +267,39 @@ mod tests {
     #[test]
     fn vram_requirement_denied_without_gpu() {
         let rm = ResourceManager::new();
-        let snap = snapshot(u64::MAX / 2);
+        let mut snap = snapshot(u64::MAX / 2);
+        snap.gpu = None;
         let mut b = budget("model.gpu", 128);
         b.vram_bytes = 4 * 1024 * 1024 * 1024;
         let plan = rm.decide_launch(&b, &snap, &[]);
         assert!(matches!(plan, LaunchPlan::Denied { .. }), "{plan:?}");
+    }
+
+    #[test]
+    fn vram_is_checked_against_detected_capacity() {
+        let rm = ResourceManager::new();
+        let mut snap = snapshot(u64::MAX / 2);
+        snap.gpu = Some(GpuInfo {
+            name: "GPU".into(),
+            vram_bytes: Some(2 * 1024 * 1024 * 1024),
+        });
+
+        let mut fits = budget("model.small", 128);
+        fits.vram_bytes = 1024 * 1024 * 1024;
+        assert!(matches!(
+            rm.decide_launch(&fits, &snap, &[]),
+            LaunchPlan::Approved { .. }
+        ));
+
+        let mut too_big = budget("model.big", 128);
+        too_big.vram_bytes = 8 * 1024 * 1024 * 1024;
+        match rm.decide_launch(&too_big, &snap, &[]) {
+            LaunchPlan::Denied { reason } => {
+                assert!(reason.contains("недостаточно VRAM"), "{reason}");
+                assert!(reason.contains("8192"), "{reason}");
+            }
+            other => panic!("ожидался отказ по VRAM: {other:?}"),
+        }
     }
 
     #[test]

@@ -6,8 +6,9 @@
 //! об устройстве, поэтому снимок не содержит серийников, MAC-адресов
 //! и других идентифицирующих данных.
 //!
-//! GPU: подключение аппаратного ускорения остаётся до Этапа 12 (ADR-0001);
-//! пока поле честно `None` — v1 ядро текстовое и тяжёлых моделей не грузит.
+//! GPU: обнаружение аппаратного ускорения выполняется на Этапе 12 (Шаг 12.2 —
+//! выбор модели по VRAM). Источник — `nvidia-smi`: если его нет или он не
+//! ответил, поле остаётся `None`, и это честный факт, а не догадка.
 
 /// Сведения о GPU, если определены.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,7 +81,7 @@ impl SystemSnapshot {
             available_ram_bytes: available_ram,
             disk_total_bytes: disk_total,
             disk_available_bytes: disk_avail,
-            gpu: None, // честно: определение GPU — при подключении тяжёлых моделей
+            gpu: detect_gpu(),
             captured_at_millis: now,
         }
     }
@@ -94,6 +95,39 @@ impl SystemSnapshot {
     pub fn disk_healthy(&self) -> bool {
         self.disk_total_bytes == 0 || (self.disk_available_bytes * 100) / self.disk_total_bytes >= 5
     }
+}
+
+/// Определить GPU через `nvidia-smi`.
+///
+/// Ошибки не превращаются в догадки: нет утилиты, нет ответа или странный
+/// формат — `None`. Вызывается только при снятии снимка (перед запуском
+/// тяжёлого компонента), а не в цикле.
+pub fn detect_gpu() -> Option<GpuInfo> {
+    let output = std::process::Command::new("nvidia-smi")
+        .args([
+            "--query-gpu=name,memory.total",
+            "--format=csv,noheader,nounits",
+        ])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    parse_nvidia_smi(&String::from_utf8_lossy(&output.stdout))
+}
+
+fn parse_nvidia_smi(text: &str) -> Option<GpuInfo> {
+    let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
+    let (name, memory) = line.rsplit_once(',')?;
+    let name = name.trim();
+    let memory_mib: u64 = memory.trim().parse().ok()?;
+    if name.is_empty() || memory_mib == 0 {
+        return None;
+    }
+    Some(GpuInfo {
+        name: name.to_string(),
+        vram_bytes: Some(memory_mib * 1024 * 1024),
+    })
 }
 
 #[cfg(test)]
@@ -116,9 +150,29 @@ mod tests {
             (snap.disk_total_bytes > 0 && snap.disk_available_bytes > 0)
                 || (snap.disk_total_bytes == 0 && snap.disk_available_bytes == 0)
         );
-        // GPU: на Этапе 6 честно отсутствует (Этап 12).
-        assert!(snap.gpu.is_none());
+        // GPU: либо честно определён, либо отсутствует; «примерно» не бывает.
+        if let Some(gpu) = &snap.gpu {
+            assert!(!gpu.name.is_empty());
+            assert!(gpu.vram_bytes.unwrap_or(0) > 0);
+        }
         assert!(snap.captured_at_millis > 0);
+    }
+
+    #[test]
+    fn nvidia_smi_output_is_parsed_strictly() {
+        let parsed = parse_nvidia_smi("NVIDIA GeForce RTX 3060, 12288\n").expect("GPU");
+        assert_eq!(parsed.name, "NVIDIA GeForce RTX 3060");
+        assert_eq!(parsed.vram_bytes, Some(12288 * 1024 * 1024));
+
+        // Несколько GPU — берём первый (порядок nvidia-smi стабилен).
+        let first = parse_nvidia_smi("GPU A, 8192\nGPU B, 24576\n").expect("GPU");
+        assert_eq!(first.name, "GPU A");
+
+        assert!(parse_nvidia_smi("").is_none());
+        assert!(parse_nvidia_smi("мусор").is_none());
+        assert!(parse_nvidia_smi("GPU, 0").is_none());
+        assert!(parse_nvidia_smi(", 8192").is_none());
+        assert!(parse_nvidia_smi("GPU, abc").is_none());
     }
 
     #[test]

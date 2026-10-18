@@ -1,0 +1,29 @@
+[package]
+name = "alice-ai"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "ALICE: ИИ-провайдеры, локальная модель и резервные варианты (этап 12)"
+
+[dependencies]
+alice-core = { path = "../alice-core" }
+alice-fault = { path = "../alice-fault" }
+alice-resources = { path = "../alice-resources" }
+alice-tasks = { path = "../alice-tasks" }
+alice-tools = { path = "../alice-tools" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+# Блокирующий HTTP-клиент без скрытого runtime: провайдер вызывается и из
+# синхронного ядра, и из async-цикла инструментов (см. ADR-0009).
+ureq = { version = "2", features = ["json", "tls"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true
