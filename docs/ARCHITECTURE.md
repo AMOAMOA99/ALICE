@@ -61,7 +61,7 @@ STOPPED → INITIALIZING → READY ⇄ DEGRADED → SHUTTING_DOWN → STOPPED
 Слой 1 (сервисы):      Event Bus · Service Registry · Module Registry · Memory Store
 Слой 2 (домен):        Task Manager · Tool Registry · Permission Engine · Audit
 Слой 3 (политика):     Resource Manager · Fault Manager
-Слой 4 (адаптеры):     CLI · AI/voice/gateway (внешние процессы)
+Слой 4 (адаптеры):     CLI · Platform Adapters (Windows/Linux) · AI/voice/gateway (внешние процессы)
 ```
 
 Правила:
@@ -78,6 +78,7 @@ tool-registry ─► service-registry, permission-engine, audit, result-model
 resource-manager ► config-manager, event-bus
 fault-manager ──► event-bus, module-registry
 memory-store ──► config-manager
+platform-adapters ► result-model (внешних зависимостей от крейтов ядра нет)
 ai/voice-gateway ► (опционально) event-bus, permission-engine — через IPC-адаптер
 ```
 
@@ -99,6 +100,7 @@ alice/
 │   ├── alice-memory/         # SQLite-хранилище, миграции, бэкапы
 │   ├── alice-intent/         # Predictive Intent Engine (предсказание намерений)
 │   ├── alice-plugins/        # плагины: манифест, жизненный цикл, изоляция
+│   ├── alice-platform/       # системные адаптеры Windows/Linux (этап 11)
 │   ├── alice-security/       # политика разрешений, аудит
 │   └── alice-cli/            # точка входа v1 (текстовый интерфейс)
 ├── services/                 # (Релиз 2) Python-сервисы ИИ и голоса
