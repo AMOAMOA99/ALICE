@@ -116,7 +116,8 @@ fn step_12_1_availability_and_generation_on_real_model() {
                 availability.ready_latency().unwrap_or(Duration::ZERO)
             );
 
-            let request = user("Столица Франции? Ответь одним словом.").with_max_tokens(24);
+            let request =
+                user("Ответь по-русски одним словом: столица Франции?").with_max_tokens(24);
             let started = Instant::now();
             let response = provider
                 .generate(&request, &CancelScope::new())
@@ -130,9 +131,12 @@ fn step_12_1_availability_and_generation_on_real_model() {
                 response.usage.prompt_tokens,
                 response.usage.completion_tokens
             );
+            // Модель 1.5B иногда отвечает латиницей, несмотря на просьбу;
+            // проверяется знание факта, а не язык ответа.
+            let answer = response.text.to_lowercase();
             assert!(
-                response.text.to_lowercase().contains("париж"),
-                "модель должна ответить 'Париж', получено {:?}",
+                answer.contains("париж") || answer.contains("paris"),
+                "модель должна ответить 'Париж' (или 'Paris'), получено {:?}",
                 response.text
             );
             assert!(response.usage.prompt_tokens > 0);
