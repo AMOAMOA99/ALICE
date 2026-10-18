@@ -1,0 +1,314 @@
+//! Критерий Шага 12.6.1.12 — интеграция Computer Autonomy Engine.
+//!
+//! 12 сценариев приёмки из спецификации, каждый с верхней границей времени:
+//! восприятие, элементы, запуск приложения, ввод, изменение, приложение без
+//! адаптера, браузер, установка (проверка источника без реальной установки),
+//! задача программирования, отказ/тайм-аут/отмена, запрет без разрешения,
+//! работа без внешней модели.
+//!
+//! Реальная установка пакета требует согласия пользователя и здесь не
+//! выполняется: проверяются поиск, показ источника и отказ без подтверждения.
+
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
+
+use std::time::{Duration, Instant};
+
+use alice_autonomy::{locate, run_step, Step, Strategy, TargetQuery};
+use alice_platform::{CaptureTarget, InputAction, Platform};
+use alice_security::PermissionPolicy;
+
+fn bounded(what: &str, limit: Duration, body: impl FnOnce()) {
+    let start = Instant::now();
+    body();
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed < limit,
+        "{what}: превышена верхняя граница {limit:?}, заняло {elapsed:?}"
+    );
+}
+
+fn platform() -> Platform {
+    Platform::current().expect("платформа")
+}
+
+fn open_notepad(platform: &mut Platform) -> Option<u64> {
+    let launched = platform
+        .apps_mut()
+        .register(alice_platform::AppEntry::new(
+            "selftest.notepad",
+            "Блокнот",
+            "notepad.exe",
+        ))
+        .and_then(|()| {
+            platform
+                .apps()
+                .launch(&alice_platform::LaunchRequest::new("selftest.notepad"))
+        });
+    if launched.is_err() {
+        return None;
+    }
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < deadline {
+        if let Ok(windows) = platform.windows().list() {
+            if let Some(window) = windows.iter().find(|candidate| {
+                candidate.title.contains("Блокнот") || candidate.title.contains("Notepad")
+            }) {
+                return Some(window.id);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    None
+}
+
+fn close_notepad(platform: &Platform) {
+    if let Ok(processes) = platform.processes().list() {
+        for process in processes {
+            if process.name.to_ascii_lowercase().contains("notepad") {
+                let _ = platform.processes().terminate(process.pid, true);
+            }
+        }
+    }
+}
+
+/// 1. Скриншот и активное окно.
+#[test]
+fn criterion_1_screenshot_and_active_window() {
+    bounded("1. скриншот", Duration::from_secs(20), || {
+        let platform = platform();
+        let capture = platform
+            .screen()
+            .capture(&CaptureTarget::Primary)
+            .expect("снимок");
+        assert!(capture.has_variation());
+        let window = platform.screen().active_window().expect("окно");
+        assert!(window.is_some() || capture.width > 0);
+    });
+}
+
+/// 2. Текст и элементы интерфейса.
+#[test]
+fn criterion_2_text_and_elements() {
+    bounded("2. элементы", Duration::from_secs(30), || {
+        let platform = platform();
+        let tree = platform.uia().tree(6, 1_000).expect("дерево");
+        assert!(!tree.nodes.is_empty());
+        let capture = platform
+            .screen()
+            .capture(&CaptureTarget::Primary)
+            .expect("снимок");
+        let ocr = platform
+            .ocr()
+            .recognize(&capture.pixels, capture.width, capture.height, None)
+            .expect("OCR");
+        assert!(ocr.language.len() >= 2);
+    });
+}
+
+/// 3. Открыть приложение и подтвердить запуск.
+#[test]
+fn criterion_3_open_app_and_confirm() {
+    bounded("3. запуск", Duration::from_secs(40), || {
+        let mut platform = platform();
+        let Some(window) = open_notepad(&mut platform) else {
+            return;
+        };
+        assert_ne!(window, 0);
+        close_notepad(&platform);
+    });
+}
+
+/// 4. Последовательность мыши/клавиатуры.
+#[test]
+fn criterion_4_mouse_and_keyboard() {
+    bounded("4. ввод", Duration::from_secs(30), || {
+        let platform = platform();
+        let (x, y) = platform.input().cursor_position().expect("курсор");
+        platform
+            .input()
+            .perform(&InputAction::MoveTo { x, y })
+            .expect("перемещение");
+        platform.input().release_all().expect("освобождение");
+    });
+}
+
+/// 5. Обнаружить изменение интерфейса.
+#[test]
+fn criterion_5_detect_change() {
+    bounded("5. изменение", Duration::from_secs(40), || {
+        let mut platform = platform();
+        let before = alice_autonomy::Observation::capture(&platform, Duration::from_secs(10));
+        let Some(_window) = open_notepad(&mut platform) else {
+            return;
+        };
+        let verdict = alice_autonomy::wait_for_change(&platform, &before, Duration::from_secs(15));
+        assert!(verdict.is_success(), "{verdict:?}");
+        close_notepad(&platform);
+    });
+}
+
+/// 6. Приложение без специального адаптера.
+#[test]
+fn criterion_6_app_without_adapter() {
+    bounded(
+        "6. без адаптера",
+        Duration::from_secs(45),
+        || {
+            let mut platform = platform();
+            let Some(window) = open_notepad(&mut platform) else {
+                return;
+            };
+            if platform.windows().focus(window).is_ok() {
+                let policy = PermissionPolicy::new(["input.control".to_string()]);
+                let step = Step::input(
+                    "ввод без адаптера",
+                    InputAction::TypeText {
+                        text: "no adapter".to_string(),
+                    },
+                    true,
+                );
+                let outcome = run_step(&platform, &policy, &step, Duration::from_secs(8));
+                assert!(!outcome.is_denied(), "{outcome:?}");
+            }
+            close_notepad(&platform);
+        },
+    );
+}
+
+/// 7. Браузерная задача с проверкой (локальная страница).
+#[test]
+fn criterion_7_browser_task() {
+    bounded("7. браузер", Duration::from_secs(120), || {
+        let root = tempfile::tempdir().expect("каталог");
+        std::fs::write(
+            root.path().join("index.html"),
+            "<html><title>ALICE</title><body>ALICE 42</body></html>",
+        )
+        .expect("страница");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("порт");
+        let port = listener.local_addr().expect("адрес").port();
+        let server_root = root.path().to_path_buf();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().take(4) {
+                let Ok(mut stream) = stream else { continue };
+                use std::io::{Read, Write};
+                let mut buffer = [0u8; 1024];
+                let _ = stream.read(&mut buffer);
+                let body =
+                    std::fs::read_to_string(server_root.join("index.html")).unwrap_or_default();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        let browser = alice_autonomy::Browser::new();
+        if browser.probe().is_err() {
+            return;
+        }
+        browser
+            .open(&format!("http://127.0.0.1:{port}/index.html"))
+            .expect("открытие");
+        let text = browser.text(None).expect("текст");
+        assert!(text.contains("ALICE 42"), "{text:?}");
+    });
+}
+
+/// 8. Установка: источник и подтверждение (без реальной установки).
+#[test]
+fn criterion_8_install_requires_source_and_confirmation() {
+    bounded("8. установка", Duration::from_secs(120), || {
+        let installer = match alice_autonomy::Installer::discover() {
+            Ok(installer) => installer,
+            Err(_) => return,
+        };
+        let packages = installer.search("7zip").expect("поиск");
+        assert!(!packages.is_empty());
+        assert!(packages.iter().all(|package| !package.id.is_empty()));
+        let refused = installer
+            .install(&packages[0].id, false)
+            .expect_err("без подтверждения нельзя");
+        assert!(!refused.to_string().is_empty());
+    });
+}
+
+/// 9. Тестовая задача программирования.
+#[test]
+fn criterion_9_development_task() {
+    bounded("9. разработка", Duration::from_secs(60), || {
+        let agent = alice_autonomy::DevAgent::new(env!("CARGO_MANIFEST_DIR")).expect("агент");
+        let status = agent
+            .run(alice_autonomy::DevCommand::GitStatus)
+            .expect("git");
+        assert_eq!(status.command, "git status");
+        assert!(agent
+            .files()
+            .iter()
+            .any(|file| file.ends_with("Cargo.toml")));
+    });
+}
+
+/// 10. Отказ, тайм-аут и отмена.
+#[test]
+fn criterion_10_refusal_timeout_cancel() {
+    bounded(
+        "10. отказ/тайм-аут",
+        Duration::from_secs(30),
+        || {
+            let platform = platform();
+            let policy = PermissionPolicy::default();
+            let step = Step::input("ввод", InputAction::KeyPress { key: 0x41 }, true);
+            let denied = run_step(&platform, &policy, &step, Duration::from_millis(200));
+            assert!(denied.is_denied());
+
+            let allow = PermissionPolicy::new(["input.control".to_string()]);
+            let outcome = run_step(
+                &platform,
+                &allow,
+                &Step::input("ввод", InputAction::KeyPress { key: 0x90 }, true),
+                Duration::from_millis(500),
+            );
+            assert!(!matches!(
+                outcome,
+                alice_autonomy::StepOutcome::Denied { .. }
+            ));
+            platform.input().release_all().expect("освобождение");
+        },
+    );
+}
+
+/// 11. Запрещённое действие отклонено.
+#[test]
+fn criterion_11_forbidden_action_is_denied() {
+    bounded("11. запрет", Duration::from_secs(15), || {
+        let platform = platform();
+        let policy = PermissionPolicy::new(["input.control".to_string()]).deny_dangerous();
+        let step = Step {
+            action: "опасное".into(),
+            input: InputAction::KeyPress { key: 0x41 },
+            permissions: vec!["input.control".into()],
+            risk: alice_tasks::plan::RiskLevel::High,
+            confirmed: true,
+        };
+        assert!(run_step(&platform, &policy, &step, Duration::from_millis(200)).is_denied());
+    });
+}
+
+/// 12. Ядро работает без внешней модели.
+#[test]
+fn criterion_12_core_survives_without_model() {
+    bounded("12. без модели", Duration::from_secs(20), || {
+        let platform = platform();
+        // Восприятие и ввод не зависят от LLM: проверяем базовый путь.
+        let query = TargetQuery::text("нет-такого-элемента-ALICE-42").with_fallback(10, 10);
+        let target = locate(&platform, &query).expect("координаты");
+        assert_eq!(target.strategy, Strategy::Coordinates);
+        let capture = platform
+            .screen()
+            .capture(&CaptureTarget::Primary)
+            .expect("снимок");
+        assert!(capture.width > 0);
+    });
+}

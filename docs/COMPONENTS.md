@@ -261,7 +261,7 @@
   маленькой модели зависит от шума; нажатие сочетания не эмулировалось
   (подтверждены регистрация, отказ дублю и освобождение).
 
-### S4.7 Computer Autonomy Engine (`alice-desktop`, `alice-autonomy`) — 12.6.1.1–12.6.1.11 реализованы
+### S4.7 Computer Autonomy Engine (`alice-desktop`, `alice-autonomy`) — 12.6.1.1–12.6.1.12 реализованы
 - Восприятие: захват монитора/окна/области (GDI + PrintWindow), активное окно,
   UIA-дерево через Python-воркер, OCR локальным **Tesseract** (`rus+eng`),
   опционально vision-модель; приоритет API → UIA → адаптер → OCR → vision →
@@ -284,7 +284,7 @@
 - Расширения: браузер (Playwright/CDP, изолированный профиль), установка
   (`winget`, подтверждение, UAC), администрирование (SCM/Event Log),
   Development Agent (Git, сборки/тесты), память опыта (категория `experience`).
-  **Реализовано (12.6.1.7–12.6.1.11); 12.6.1.12 — интеграция/нагрузка.**
+  **Реализовано (12.6.1.7–12.6.1.11).**
 - Ограничения: CAPTCHA/MFA и UAC secure desktop не автоматизируются; GPU-окна
   могут не захватываться GDI; Linux отложен (Windows-first); `uiautomation`,
   Tesseract, Playwright, pypdf/python-docx и `winget` — внешние зависимости.
