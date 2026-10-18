@@ -185,8 +185,10 @@ impl AliceApp {
             project_status: None,
         };
         app.refresh_status();
-        // Греем модель параллельно с окном: первый ответ не ждёт загрузку.
+        // Греем модель и синтез речи параллельно с окном: первый ответ и
+        // первая озвучка не ждут загрузку.
         app.model.prewarm(app.profile);
+        warm_speech();
         app
     }
 
@@ -1093,9 +1095,11 @@ impl AliceApp {
                     );
                 } else {
                     ui.label(
-                        egui::RichText::new("Enter — отправить · Shift+Enter — новая строка · Ctrl+K — команды")
-                            .size(11.0)
-                            .color(MUTED),
+                        egui::RichText::new(
+                            "Enter — отправить · Shift+Enter — новая строка · Ctrl+K — команды",
+                        )
+                        .size(11.0)
+                        .color(MUTED),
                     );
                 }
             });
@@ -1920,7 +1924,7 @@ impl eframe::App for AliceApp {
         // Ctrl+Enter тоже работает: привычка из прежней версии.
         let enter_pressed = ctx.input(|input| {
             input.key_pressed(egui::Key::Enter)
-                && (input.modifiers.shift == false || input.modifiers.ctrl)
+                && (!input.modifiers.shift || input.modifiers.ctrl)
         });
         if enter_pressed && !self.busy {
             self.send();
@@ -2623,17 +2627,74 @@ fn generate(server: &PreparedServer, text: &str) -> Result<String, String> {
         .map_err(|error| error.to_string())
 }
 
+/// Прогреть синтез речи в фоне.
+///
+/// Первый вызов Silero поднимает Python-воркер и грузит torch с моделью
+/// (несколько секунд). Без прогрева голос отставал от текста: ответ уже
+/// на экране, а звук появлялся позже.
+fn warm_speech() {
+    std::thread::Builder::new()
+        .name("alice-tts-warm".into())
+        .spawn(|| {
+            let Ok(platform) = alice_platform::Platform::current() else {
+                return;
+            };
+            if !platform.silero_available() {
+                return;
+            }
+            // Короткая фраза: нужен сам факт загрузки модели, а не звук.
+            let request = alice_platform::SpeechRequest::new("а".to_string());
+            let _ = platform.speech().synthesize(&request);
+        })
+        .ok();
+}
+
 fn speak_async(text: String) {
     std::thread::spawn(move || {
         let Ok(platform) = alice_platform::Platform::current() else {
             return;
         };
         let service = platform.speech();
-        let request = alice_platform::SpeechRequest::new(text);
-        if let Ok(wav) = service.synthesize(&request) {
+        // Синтезируем и проигрываем по фразам: первый звук приходит сразу,
+        // а не после синтеза всего ответа.
+        for phrase in split_for_speech(&text) {
+            let request = alice_platform::SpeechRequest::new(phrase);
+            let Ok(wav) = service.synthesize(&request) else {
+                continue;
+            };
             let _ = service.play(&wav);
         }
     });
+}
+
+/// Разбить текст на фразы для озвучки.
+///
+/// Делим по концам предложений и длинным паузам, но не дробимее 200
+/// символов: слишком короткие куски звучат рвано.
+fn split_for_speech(text: &str) -> Vec<String> {
+    const MAX: usize = 220;
+    let mut phrases = Vec::new();
+    let mut current = String::new();
+    for part in text.split_inclusive(['.', '!', '?', '\n', ';', '…']) {
+        let trimmed = part.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !current.is_empty() && current.chars().count() + trimmed.chars().count() > MAX {
+            phrases.push(std::mem::take(&mut current));
+        }
+        if !current.is_empty() {
+            current.push(' ');
+        }
+        current.push_str(trimmed);
+    }
+    if !current.trim().is_empty() {
+        phrases.push(current.trim().to_string());
+    }
+    if phrases.is_empty() {
+        phrases.push(text.trim().to_string());
+    }
+    phrases
 }
 
 fn stop_speech() {
@@ -2655,4 +2716,36 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(|cc| Ok(Box::new(AliceApp::new(cc)))),
     )
+}
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_text_stays_one_phrase() {
+        let phrases = split_for_speech("Привет!");
+        assert_eq!(phrases, vec!["Привет!".to_string()]);
+    }
+
+    #[test]
+    fn long_text_is_split_by_sentences() {
+        let text = "Первое предложение. Второе предложение! Третье? И ещё одно.";
+        let phrases = split_for_speech(text);
+        assert!(phrases.len() > 1, "длинный текст не разбит: {phrases:?}");
+        for phrase in &phrases {
+            assert!(!phrase.is_empty());
+        }
+        assert!(phrases.join(" ").contains("Третье"));
+    }
+
+    #[test]
+    fn very_long_sentence_is_split_by_length() {
+        let text = "слово ".repeat(100);
+        let phrases = split_for_speech(&text);
+        assert!(phrases.len() > 1);
+        for phrase in &phrases {
+            assert!(phrase.chars().count() <= 400);
+        }
+    }
 }
