@@ -144,6 +144,11 @@ pub fn check_path_within(
 }
 
 /// Полная предпроверка инструмента перед исполнением.
+///
+/// Решение о разрешениях и подтверждении принимает
+/// [`alice_security::PermissionPolicy`]; здесь остаются проверки контракта,
+/// схемы аргументов и платформы. Это сохраняет прежнее поведение, но убирает
+/// вторую, независимую реализацию матрицы «разрешение × риск».
 pub fn preflight(
     contract: &ToolContract,
     args: &Map<String, Value>,
@@ -174,30 +179,28 @@ pub fn preflight(
         violations.push("инструмент не поддерживает текущую платформу".to_string());
     }
 
-    // Пользовательские разрешения (Шаг 5.3 пункт 4).
-    let missing: Vec<String> = contract
-        .permissions
-        .iter()
-        .filter(|p| !allowed_permissions.contains(*p))
-        .cloned()
-        .collect();
-    if !missing.is_empty() {
-        violations.push(format!("не выданы разрешения: {}", missing.join(", ")));
-    }
-
-    // Уровень риска и подтверждение (Шаг 5.3 пункты 6–7).
+    // Разрешения и подтверждение — единый движок (Шаг 12.6.1.5).
     let confirmed = args
         .get("confirm")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let mut confirmation_needed = false;
-    if matches!(
+    let policy = alice_security::PermissionPolicy::new(allowed_permissions.iter().cloned());
+    let request = alice_security::PermissionRequest::new(
+        contract.name.clone(),
+        contract.permissions.clone(),
         contract.risk,
-        alice_tasks::plan::RiskLevel::Medium | alice_tasks::plan::RiskLevel::High
-    ) && !dry_run
-        && !confirmed
-    {
-        confirmation_needed = true;
+        confirmed,
+        dry_run,
+    );
+    let mut confirmation_needed = false;
+    match policy.decide(&request) {
+        alice_security::Decision::Allow => {}
+        alice_security::Decision::Confirm { reason } => {
+            confirmation_needed = true;
+            // Не нарушение: пользователь ещё может подтвердить.
+            let _ = reason;
+        }
+        alice_security::Decision::Deny { reason } => violations.push(reason),
     }
 
     Preflight {

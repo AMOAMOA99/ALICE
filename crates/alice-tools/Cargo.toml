@@ -10,6 +10,7 @@ authors.workspace = true
 [dependencies]
 alice-core = { path = "../alice-core" }
 alice-tasks = { path = "../alice-tasks" }
+alice-security = { path = "../alice-security" }
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

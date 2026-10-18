@@ -332,8 +332,8 @@ async fn step_12_1_tool_call_goes_through_core_and_back_to_model() {
     let request = ChatRequest::new(
         "local",
         vec![
-            Message::system("Ты — Алиса. Используй инструменты, когда это нужно."),
-            Message::user("Прочитай файл note.txt и назови число из него."),
+            Message::system("Ты — Алиса. Используй инструмент file_read. Аргумент path должен быть ровно note.txt, без кавычек и без полного пути."),
+            Message::user("Прочитай файл note.txt через file_read и назови число из него."),
         ],
     )
     .with_max_tokens(128);
@@ -357,6 +357,10 @@ async fn step_12_1_tool_call_goes_through_core_and_back_to_model() {
         "модель должна вызвать инструмент и ответить"
     );
     assert_eq!(outcome.tool_results.len(), 1);
+    eprintln!(
+        "12.1: результат инструмента: {:?} / {:?}",
+        outcome.tool_results[0].status, outcome.tool_results[0].content
+    );
     assert!(outcome.tool_results[0].is_success());
     assert!(
         outcome.tool_results[0].content.contains("42"),
