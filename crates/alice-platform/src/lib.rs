@@ -51,12 +51,14 @@ pub mod error;
 pub mod exec;
 pub mod files;
 pub mod network;
+pub mod ocr;
 pub mod platform;
 pub mod remote;
 pub mod screen;
 pub mod speech;
 pub mod sysinfo_adapters;
 pub mod traits;
+pub mod uia;
 
 #[cfg(target_os = "linux")]
 pub mod linux;
@@ -77,13 +79,16 @@ pub use remote::{
 pub use screen::UnavailableScreenService;
 pub use speech::UnavailableSpeechService;
 pub use sysinfo_adapters::{SysinfoProcessService, SysinfoSystemService};
+pub use uia::UnavailableUiAutomation;
+
 pub use traits::{
     validate_percent, ActiveWindow, AppInfo, AppService, AudioCapture, AudioChunk, AudioService,
     CaptureTarget, Contract, DiskInfo, FileEntry, FileService, HotkeyModifiers, HotkeyRegistration,
     HotkeyService, HotkeySpec, InputDevice, LaunchOutcome, LaunchRequest, LogService,
-    MicrophoneService, MonitorInfo, NetworkService, PcmFormat, ProbeOutcome, ProcessInfo,
-    ProcessService, ScreenCapture, ScreenService, ServiceControl, SpeechRequest, SpeechService,
-    SpeechVoice, SystemInfo, SystemInfoService, UnitStatus, VolumeState, WindowInfo, WindowService,
+    MicrophoneService, MonitorInfo, NetworkService, OcrService, OcrText, OcrWord, PcmFormat,
+    ProbeOutcome, ProcessInfo, ProcessService, ScreenCapture, ScreenService, ServiceControl,
+    SpeechRequest, SpeechService, SpeechVoice, SystemInfo, SystemInfoService, UiAutomationService,
+    UiNode, UiQuery, UiRect, UiTree, UnitStatus, VolumeState, WindowInfo, WindowService,
     WindowState, CONTRACTS,
 };
 

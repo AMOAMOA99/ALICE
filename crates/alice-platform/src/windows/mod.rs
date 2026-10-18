@@ -11,10 +11,14 @@
 
 mod screen;
 mod speech;
+mod tesseract;
+mod uia;
 mod win32;
 
 pub use screen::Win32ScreenService;
 pub use speech::{PiperSpeechService, SapiSpeechService, WinRtSpeechService};
+pub use tesseract::TesseractOcrService;
+pub use uia::PythonUiAutomation;
 pub use win32::RawWindow;
 
 use crate::error::{PlatformError, Result};

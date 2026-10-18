@@ -75,6 +75,14 @@ type SpeechFallbackAdapter = crate::speech::UnavailableSpeechService;
 type ScreenAdapter = crate::windows::Win32ScreenService;
 #[cfg(target_os = "linux")]
 type ScreenAdapter = crate::screen::UnavailableScreenService;
+#[cfg(windows)]
+type UiaAdapter = crate::windows::PythonUiAutomation;
+#[cfg(target_os = "linux")]
+type UiaAdapter = crate::uia::UnavailableUiAutomation;
+#[cfg(windows)]
+type OcrAdapter = crate::windows::TesseractOcrService;
+#[cfg(target_os = "linux")]
+type OcrAdapter = crate::ocr::UnavailableOcrService;
 
 /// Верхний предел чтения файла по умолчанию — 1 МиБ.
 pub const DEFAULT_MAX_READ: u64 = 1024 * 1024;
@@ -115,6 +123,8 @@ pub struct Platform {
     speech: SpeechAdapter,
     speech_fallback: SpeechFallbackAdapter,
     screen: ScreenAdapter,
+    uia: UiaAdapter,
+    ocr: OcrAdapter,
     #[cfg(windows)]
     speech_natural: Option<PiperSpeechService>,
 }
@@ -245,6 +255,15 @@ impl Platform {
         let screen = crate::windows::Win32ScreenService;
         #[cfg(target_os = "linux")]
         let screen = crate::screen::UnavailableScreenService::new("захват экрана");
+        #[cfg(windows)]
+        let uia = crate::windows::PythonUiAutomation::new();
+        #[cfg(target_os = "linux")]
+        let uia = crate::uia::UnavailableUiAutomation::new("UI Automation");
+        #[cfg(windows)]
+        let ocr = crate::windows::TesseractOcrService::discover()
+            .unwrap_or_else(|_| crate::windows::TesseractOcrService::missing());
+        #[cfg(target_os = "linux")]
+        let ocr = crate::ocr::UnavailableOcrService::new("OCR");
         Ok(Self {
             os,
             capabilities,
@@ -264,6 +283,8 @@ impl Platform {
             speech,
             speech_fallback,
             screen,
+            uia,
+            ocr,
             #[cfg(windows)]
             speech_natural,
         })
@@ -436,6 +457,16 @@ impl Platform {
     /// Захват экрана и мониторов (Шаг 12.6.1.1).
     pub fn screen(&self) -> &dyn crate::traits::ScreenService {
         &self.screen
+    }
+
+    /// Структура интерфейса через Windows UI Automation (Шаг 12.6.1.2).
+    pub fn uia(&self) -> &dyn crate::traits::UiAutomationService {
+        &self.uia
+    }
+
+    /// Локальный OCR (Шаг 12.6.1.2).
+    pub fn ocr(&self) -> &dyn crate::traits::OcrService {
+        &self.ocr
     }
 
     /// Описание контракта по его имени.

@@ -35,7 +35,7 @@ use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
 };
 use windows::Win32::System::Threading::{CreateEventW, GetCurrentThreadId, WaitForSingleObject};
-use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
+use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
 use windows::Win32::UI::HiDpi::{
     GetDpiForMonitor, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
     MDT_EFFECTIVE_DPI,
@@ -978,30 +978,58 @@ fn hotkey_modifiers(modifiers: HotkeyModifiers) -> HOT_KEY_MODIFIERS {
 
 /// Инициализация WinRT на текущем потоке.
 ///
-/// `RoInitialize`/`RoUninitialize` обязаны быть сбалансированы. Ошибка
-/// `RPC_E_CHANGED_MODE` означает, что поток уже инициализирован в другом
-/// apartment; это не повод притворяться, что синтез недоступен, но и
-/// переинициализировать поток нельзя — сообщаем причину.
+/// WinRT инициализируется один раз на поток и не деинициализируется между
+/// вызовами: статические фабрики WinRT кэшируют COM-объекты, и парная
+/// `RoUninitialize` делает кэш недействительным (падение при следующем
+/// использовании). Это осознанное решение, а не утечка на каждый вызов.
 struct WinRtGuard;
 
 impl WinRtGuard {
     fn init() -> Result<Self> {
-        // SAFETY: вызов WinRT инициализации без указателей и владения.
-        unsafe {
-            RoInitialize(RO_INIT_MULTITHREADED).map_err(|error| {
-                PlatformError::failed(format!("инициализация WinRT для синтеза речи: {error}"))
-            })?;
-        }
+        winrt_start()?;
         Ok(Self)
     }
 }
 
 impl Drop for WinRtGuard {
     fn drop(&mut self) {
-        // SAFETY: парная деинициализация того же потока.
-        unsafe { RoUninitialize() };
+        // Инициализация остаётся на процесс; см. `winrt_start`.
     }
 }
+
+thread_local! {
+    /// Инициализация WinRT на конкретном потоке. `RoInitialize` — это
+    /// состояние потока, а не процесса; `OnceLock` здесь был бы ошибкой.
+    static WINRT_THREAD: std::cell::RefCell<Option<std::result::Result<(), String>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Инициализировать WinRT на текущем потоке (один раз на поток).
+pub fn winrt_start() -> Result<()> {
+    WINRT_THREAD.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if slot.is_none() {
+            // SAFETY: вызов WinRT без указателей.
+            let result =
+                unsafe { RoInitialize(RO_INIT_MULTITHREADED).map_err(|error| error.to_string()) };
+            *slot = Some(result);
+        }
+        match slot.as_ref() {
+            Some(Ok(())) => Ok(()),
+            Some(Err(message)) => Err(PlatformError::failed(format!(
+                "инициализация WinRT: {message}"
+            ))),
+            None => Err(PlatformError::failed(
+                "инициализация WinRT не была записана",
+            )),
+        }
+    })
+}
+
+/// Деинициализация WinRT не выполняется (см. [`winrt_start`]).
+/// Оставлена для симметрии API и тестов; намеренно ничего не делает.
+#[cfg(test)]
+pub fn winrt_stop() {}
 
 fn winrt_error(what: &str, error: windows::core::Error) -> PlatformError {
     PlatformError::failed(format!("{what}: {error}"))
@@ -1262,4 +1290,15 @@ pub fn stop_playback() -> Result<()> {
         let _ = PlaySoundW(PCWSTR::null(), None, SND_PURGE);
     }
     Ok(())
+}
+#[cfg(test)]
+mod winrt_tests {
+    use super::*;
+
+    #[test]
+    fn winrt_start_is_idempotent_on_thread() {
+        winrt_start().expect("WinRT");
+        winrt_start().expect("повторная инициализация");
+        winrt_stop();
+    }
 }

@@ -18,7 +18,11 @@ sysinfo = "0.39"
 windows = { version = "0.62", features = [
     "Foundation",
     "Foundation_Collections",
+    "Globalization",
+    "Graphics",
+    "Graphics_Imaging",
     "Media_Core",
+    "Media_Ocr",
     "Media_SpeechSynthesis",
     "Storage_Streams",
     "Win32_Foundation",

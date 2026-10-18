@@ -881,6 +881,154 @@ pub trait ScreenService: Send + Sync {
     fn capture(&self, target: &CaptureTarget) -> Result<ScreenCapture>;
 }
 
+/// Ограничивающий прямоугольник элемента интерфейса.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UiRect {
+    /// Левый край.
+    pub x: i32,
+    /// Верхний край.
+    pub y: i32,
+    /// Ширина.
+    pub width: i32,
+    /// Высота.
+    pub height: i32,
+}
+
+/// Узел дерева UI Automation (Шаг 12.6.1.2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UiNode {
+    /// Путь от корня в виде индексов детей (для повторного поиска).
+    pub path: Vec<u32>,
+    /// Глубина от корня.
+    pub depth: u32,
+    /// Роль (`Button`, `Edit`, `Window`, …).
+    pub role: String,
+    /// Имя/подпись.
+    pub name: String,
+    /// AutomationId.
+    pub automation_id: String,
+    /// Класс окна/элемента.
+    pub class_name: String,
+    /// Границы в координатах рабочего стола.
+    pub bounds: UiRect,
+    /// Элемент включён.
+    pub enabled: bool,
+    /// Элемент вне видимой области.
+    pub offscreen: bool,
+    /// Это поле пароля: значение не читается.
+    pub is_password: bool,
+    /// Доступные паттерны (`invoke`, `value`, `text`, …).
+    pub patterns: Vec<String>,
+    /// Число детей (может быть больше показанных).
+    pub child_count: u32,
+}
+
+/// Дерево интерфейса активного (или заданного) окна.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UiTree {
+    /// Заголовок окна.
+    pub window_title: String,
+    /// Идентификатор процесса.
+    pub process_id: u32,
+    /// Корневой узел (окно), затем потомки.
+    pub nodes: Vec<UiNode>,
+    /// Дерево обрезано по глубине/числу узлов.
+    pub truncated: bool,
+}
+
+/// Запрос поиска элемента.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UiQuery {
+    /// Подстрока имени (без учёта регистра).
+    pub name: Option<String>,
+    /// Точная роль.
+    pub role: Option<String>,
+    /// AutomationId.
+    pub automation_id: Option<String>,
+    /// Максимум результатов.
+    pub max_results: usize,
+}
+
+impl UiQuery {
+    /// Пустой запрос недопустим: поиск «всего» бесполезен и опасен.
+    pub fn validate(&self) -> Result<()> {
+        if self.name.as_deref().unwrap_or("").trim().is_empty()
+            && self.role.as_deref().unwrap_or("").trim().is_empty()
+            && self
+                .automation_id
+                .as_deref()
+                .unwrap_or("")
+                .trim()
+                .is_empty()
+        {
+            return Err(PlatformError::invalid(
+                "поиск UI без имени, роли и AutomationId запрещён",
+            ));
+        }
+        if self.max_results == 0 || self.max_results > 200 {
+            return Err(PlatformError::invalid(
+                "max_results должен быть в диапазоне 1–200",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Доступ к структуре интерфейса через Windows UI Automation.
+pub trait UiAutomationService: Send + Sync {
+    /// Проверить доступность движка (Python + `uiautomation`).
+    fn probe(&self) -> Result<String>;
+
+    /// Дерево активного окна.
+    fn tree(&self, max_depth: u32, max_nodes: usize) -> Result<UiTree>;
+
+    /// Найти элементы в активном окне.
+    fn find(&self, query: &UiQuery) -> Result<Vec<UiNode>>;
+}
+
+/// Слово, распознанное OCR, с координатами.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OcrWord {
+    /// Текст слова.
+    pub text: String,
+    /// Левый край.
+    pub x: f32,
+    /// Верхний край.
+    pub y: f32,
+    /// Ширина.
+    pub width: f32,
+    /// Высота.
+    pub height: f32,
+}
+
+/// Результат OCR.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OcrText {
+    /// Полный текст (строки через `\n`).
+    pub text: String,
+    /// Слова с координатами.
+    pub words: Vec<OcrWord>,
+    /// Язык движка.
+    pub language: String,
+    /// Угол поворота текста, если движок сообщил.
+    pub angle: Option<f64>,
+}
+
+/// Локальное распознавание текста на изображении (Шаг 12.6.1.2).
+pub trait OcrService: Send + Sync {
+    /// Языки, доступные локальному OCR.
+    fn languages(&self) -> Result<Vec<String>>;
+
+    /// Распознать BGRA-изображение (сверху вниз, `stride = width * 4`).
+    fn recognize(
+        &self,
+        pixels: &[u8],
+        width: u32,
+        height: u32,
+        language: Option<&str>,
+    ) -> Result<OcrText>;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
