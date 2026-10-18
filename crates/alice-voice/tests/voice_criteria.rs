@@ -50,7 +50,7 @@ fn bounded(name: &str, body: impl FnOnce() + Send + 'static) {
 fn fixture() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
-        .join("data")
+        .join("fixtures")
         .join("ru_command_16k.wav")
 }
 
