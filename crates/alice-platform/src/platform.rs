@@ -71,6 +71,10 @@ type LogAdapter = JournaldLogService;
 type SpeechAdapter = crate::speech::UnavailableSpeechService;
 #[cfg(target_os = "linux")]
 type SpeechFallbackAdapter = crate::speech::UnavailableSpeechService;
+#[cfg(windows)]
+type ScreenAdapter = crate::windows::Win32ScreenService;
+#[cfg(target_os = "linux")]
+type ScreenAdapter = crate::screen::UnavailableScreenService;
 
 /// Верхний предел чтения файла по умолчанию — 1 МиБ.
 pub const DEFAULT_MAX_READ: u64 = 1024 * 1024;
@@ -110,6 +114,7 @@ pub struct Platform {
     logs: LogAdapter,
     speech: SpeechAdapter,
     speech_fallback: SpeechFallbackAdapter,
+    screen: ScreenAdapter,
     #[cfg(windows)]
     speech_natural: Option<PiperSpeechService>,
 }
@@ -236,6 +241,10 @@ impl Platform {
             adapters(&capabilities);
         #[cfg(windows)]
         let speech_natural = PiperSpeechService::discover().ok();
+        #[cfg(windows)]
+        let screen = crate::windows::Win32ScreenService;
+        #[cfg(target_os = "linux")]
+        let screen = crate::screen::UnavailableScreenService::new("захват экрана");
         Ok(Self {
             os,
             capabilities,
@@ -254,6 +263,7 @@ impl Platform {
             logs,
             speech,
             speech_fallback,
+            screen,
             #[cfg(windows)]
             speech_natural,
         })
@@ -421,6 +431,11 @@ impl Platform {
         {
             false
         }
+    }
+
+    /// Захват экрана и мониторов (Шаг 12.6.1.1).
+    pub fn screen(&self) -> &dyn crate::traits::ScreenService {
+        &self.screen
     }
 
     /// Описание контракта по его имени.

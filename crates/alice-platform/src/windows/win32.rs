@@ -17,6 +17,11 @@ use windows::Storage::Streams::{DataReader, IInputStream};
 use windows::Win32::Foundation::{
     CloseHandle, HANDLE, HWND, LPARAM, WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM,
 };
+use windows::Win32::Graphics::Gdi::{
+    BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, EnumDisplayMonitors,
+    GetDC, GetMonitorInfoW, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+    CAPTUREBLT, DIB_RGB_COLORS, HDC, HMONITOR, MONITORINFOEXW, SRCCOPY,
+};
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
     eConsole, eRender, waveInAddBuffer, waveInClose, waveInGetDevCapsW, waveInGetNumDevs,
@@ -25,25 +30,31 @@ use windows::Win32::Media::Audio::{
     SND_MEMORY, SND_NODEFAULT, SND_PURGE, WAVEFORMATEX, WAVEHDR, WAVEINCAPSW, WAVE_FORMAT_PCM,
     WAVE_MAPPER, WHDR_DONE,
 };
+use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
 };
 use windows::Win32::System::Threading::{CreateEventW, GetCurrentThreadId, WaitForSingleObject};
 use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
+use windows::Win32::UI::HiDpi::{
+    GetDpiForMonitor, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    MDT_EFFECTIVE_DPI,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
     MOD_SHIFT, MOD_WIN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetForegroundWindow, GetMessageW, GetWindowTextLengthW, GetWindowTextW,
-    GetWindowThreadProcessId, IsWindow, IsWindowVisible, PeekMessageW, PostThreadMessageW,
-    SetForegroundWindow, ShowWindow, MSG, PM_NOREMOVE, SW_RESTORE, WM_HOTKEY, WM_QUIT,
+    EnumWindows, GetForegroundWindow, GetMessageW, GetWindowRect, GetWindowTextLengthW,
+    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
+    PeekMessageW, PostThreadMessageW, SetForegroundWindow, ShowWindow, MONITORINFOF_PRIMARY, MSG,
+    PM_NOREMOVE, PW_RENDERFULLCONTENT, SW_RESTORE, WM_HOTKEY, WM_QUIT,
 };
 
 use crate::error::{PlatformError, Result};
 use crate::traits::{
     AudioCapture, AudioChunk, HotkeyModifiers, HotkeyRegistration, HotkeySpec, InputDevice,
-    PcmFormat, SpeechVoice,
+    MonitorInfo, PcmFormat, SpeechVoice, WindowState,
 };
 
 /// Сколько окон просматривать не больше (защита от бесконечного перебора).
@@ -146,6 +157,54 @@ pub fn window_title_by_id(id: u64) -> Result<String> {
     Ok(unsafe { window_title(window) })
 }
 
+/// Границы окна в координатах рабочего стола.
+pub fn window_rect(id: u64) -> Result<(i32, i32, u32, u32)> {
+    if !window_exists(id) {
+        return Err(PlatformError::not_found(format!("окно {id}")));
+    }
+    let window = HWND(id as usize as *mut core::ffi::c_void);
+    let mut rect = windows::Win32::Foundation::RECT::default();
+    unsafe {
+        GetWindowRect(window, &mut rect).map_err(|error| win32_error("GetWindowRect", error))?;
+    }
+    let width = rect.right.saturating_sub(rect.left).max(0) as u32;
+    let height = rect.bottom.saturating_sub(rect.top).max(0) as u32;
+    Ok((rect.left, rect.top, width, height))
+}
+
+/// Идентификатор процесса-владельца окна.
+pub fn window_process_id(id: u64) -> Result<u32> {
+    if !window_exists(id) {
+        return Err(PlatformError::not_found(format!("окно {id}")));
+    }
+    let window = HWND(id as usize as *mut core::ffi::c_void);
+    let mut process_id = 0u32;
+    unsafe {
+        GetWindowThreadProcessId(window, Some(&mut process_id));
+    }
+    if process_id == 0 {
+        return Err(PlatformError::failed(format!(
+            "не удалось определить процесс окна {id}"
+        )));
+    }
+    Ok(process_id)
+}
+
+/// Состояние окна.
+pub fn window_state(id: u64) -> WindowState {
+    let window = HWND(id as usize as *mut core::ffi::c_void);
+    if !unsafe { IsWindowVisible(window) }.as_bool() {
+        return WindowState::Hidden;
+    }
+    if unsafe { IsIconic(window) }.as_bool() {
+        return WindowState::Minimized;
+    }
+    if unsafe { IsZoomed(window) }.as_bool() {
+        return WindowState::Maximized;
+    }
+    WindowState::Normal
+}
+
 /// Вывести окно на передний план.
 pub fn focus_window(id: u64) -> Result<()> {
     if !window_exists(id) {
@@ -161,6 +220,269 @@ pub fn focus_window(id: u64) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Включить DPI-aware режим для процесса (идемпотентно).
+///
+/// Без этого координаты захвата и будущего ввода расходятся с физическими
+/// пикселями на мониторах с масштабированием.
+pub fn enable_per_monitor_dpi() -> Result<()> {
+    // SAFETY: вызов не требует указателей; процесс может уже иметь контекст.
+    match unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) } {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            // `ERROR_ACCESS_DENIED` означает, что контекст уже задан (например,
+            // манифестом); это не повод отказывать в захвате.
+            if error.code() == windows::Win32::Foundation::E_ACCESSDENIED {
+                Ok(())
+            } else {
+                Err(win32_error("DPI-awareness", error))
+            }
+        }
+    }
+}
+
+/// Перечислить мониторы с физическими координатами и масштабом.
+pub fn monitors() -> Result<Vec<MonitorInfo>> {
+    enable_per_monitor_dpi()?;
+    let mut sink: Vec<MonitorInfo> = Vec::new();
+    let pointer = &mut sink as *mut Vec<MonitorInfo>;
+    // SAFETY: указатель живёт дольше вызова; callback только добавляет данные.
+    let result =
+        unsafe { EnumDisplayMonitors(None, None, Some(collect_monitor), LPARAM(pointer as isize)) };
+    if !result.as_bool() {
+        return Err(PlatformError::failed("EnumDisplayMonitors"));
+    }
+    if sink.is_empty() {
+        return Err(PlatformError::unavailable(
+            "мониторы",
+            "EnumDisplayMonitors не вернул ни одного монитора",
+        ));
+    }
+    Ok(sink)
+}
+
+/// Обратный вызов `EnumDisplayMonitors`.
+///
+/// SAFETY: `lparam` — указатель на `Vec<MonitorInfo>` из [`monitors`].
+unsafe extern "system" fn collect_monitor(
+    monitor: HMONITOR,
+    _hdc: HDC,
+    _rect: *mut windows::Win32::Foundation::RECT,
+    lparam: LPARAM,
+) -> BOOL {
+    let sink = &mut *(lparam.0 as *mut Vec<MonitorInfo>);
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+    let ok = unsafe {
+        GetMonitorInfoW(
+            monitor,
+            &mut info as *mut MONITORINFOEXW as *mut windows::Win32::Graphics::Gdi::MONITORINFO,
+        )
+    };
+    if !ok.as_bool() {
+        return BOOL(1);
+    }
+    let device = String::from_utf16_lossy(
+        &info.szDevice[..info
+            .szDevice
+            .iter()
+            .position(|unit| *unit == 0)
+            .unwrap_or(info.szDevice.len())],
+    );
+    let rect = info.monitorInfo.rcMonitor;
+    let mut dpi_x = 96u32;
+    let mut dpi_y = 96u32;
+    let _ = unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) };
+    let scale = if dpi_x == 0 {
+        100
+    } else {
+        (dpi_x * 100 + 48) / 96
+    };
+    sink.push(MonitorInfo {
+        name: if info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0 {
+            format!("{device} (основной)")
+        } else {
+            device.clone()
+        },
+        id: device,
+        primary: info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
+        x: rect.left,
+        y: rect.top,
+        width: rect.right.saturating_sub(rect.left).max(0) as u32,
+        height: rect.bottom.saturating_sub(rect.top).max(0) as u32,
+        scale_percent: scale,
+    });
+    BOOL(1)
+}
+
+/// Захватить область виртуального рабочего стола в BGRA.
+pub fn capture_region(x: i32, y: i32, width: u32, height: u32) -> Result<Vec<u8>> {
+    if width == 0 || height == 0 {
+        return Err(PlatformError::invalid("область захвата пуста"));
+    }
+    if width > 16_384 || height > 16_384 {
+        return Err(PlatformError::invalid(
+            "область захвата больше 16384 пикселей",
+        ));
+    }
+    enable_per_monitor_dpi()?;
+    let screen = unsafe { GetDC(None) };
+    if screen.0.is_null() {
+        return Err(PlatformError::failed(
+            "GetDC(NULL) не вернул контекст экрана",
+        ));
+    }
+    let result = (|| {
+        // SAFETY: контексты создаются и освобождаются в этой функции.
+        let memory = unsafe { CreateCompatibleDC(Some(screen)) };
+        if memory.0.is_null() {
+            return Err(PlatformError::failed("CreateCompatibleDC"));
+        }
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width as i32,
+                biHeight: -(height as i32),
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+        let bitmap =
+            unsafe { CreateDIBSection(Some(memory), &info, DIB_RGB_COLORS, &mut bits, None, 0) };
+        let outcome = match bitmap {
+            Ok(bitmap) if !bitmap.0.is_null() && !bits.is_null() => {
+                let previous = unsafe { SelectObject(memory, bitmap.into()) };
+                let copied = unsafe {
+                    BitBlt(
+                        memory,
+                        0,
+                        0,
+                        width as i32,
+                        height as i32,
+                        Some(screen),
+                        x,
+                        y,
+                        SRCCOPY | CAPTUREBLT,
+                    )
+                };
+                let pixels = if copied.is_ok() {
+                    let length = width as usize * height as usize * 4;
+                    let slice = unsafe { std::slice::from_raw_parts(bits.cast::<u8>(), length) };
+                    Some(slice.to_vec())
+                } else {
+                    None
+                };
+                unsafe {
+                    SelectObject(memory, previous);
+                    let _ = DeleteObject(bitmap.into());
+                }
+                match pixels {
+                    Some(pixels) => Ok(pixels),
+                    None => Err(PlatformError::failed("BitBlt не скопировал изображение")),
+                }
+            }
+            _ => Err(PlatformError::failed("CreateDIBSection")),
+        };
+        unsafe {
+            let _ = DeleteDC(memory);
+        }
+        outcome
+    })();
+    unsafe {
+        ReleaseDC(None, screen);
+    }
+    result
+}
+
+/// Захватить окно (PrintWindow, затем область экрана как резерв).
+pub fn capture_window(id: u64) -> Result<(u32, u32, Vec<u8>)> {
+    if !window_exists(id) {
+        return Err(PlatformError::not_found(format!("окно {id}")));
+    }
+    enable_per_monitor_dpi()?;
+    let window = HWND(id as usize as *mut core::ffi::c_void);
+    let mut rect = windows::Win32::Foundation::RECT::default();
+    unsafe {
+        GetWindowRect(window, &mut rect).map_err(|error| win32_error("GetWindowRect", error))?;
+    }
+    let width = rect.right.saturating_sub(rect.left).max(0) as u32;
+    let height = rect.bottom.saturating_sub(rect.top).max(0) as u32;
+    if width == 0 || height == 0 {
+        return Err(PlatformError::unavailable(
+            "захват окна",
+            format!("окно {id} имеет нулевой размер"),
+        ));
+    }
+
+    let screen = unsafe { GetDC(None) };
+    if screen.0.is_null() {
+        return Err(PlatformError::failed("GetDC(NULL)"));
+    }
+    let result = (|| {
+        let memory = unsafe { CreateCompatibleDC(Some(screen)) };
+        if memory.0.is_null() {
+            return Err(PlatformError::failed("CreateCompatibleDC"));
+        }
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width as i32,
+                biHeight: -(height as i32),
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+        let bitmap =
+            unsafe { CreateDIBSection(Some(memory), &info, DIB_RGB_COLORS, &mut bits, None, 0) };
+        let outcome = match bitmap {
+            Ok(bitmap) if !bitmap.0.is_null() && !bits.is_null() => {
+                let previous = unsafe { SelectObject(memory, bitmap.into()) };
+                let printed = unsafe {
+                    PrintWindow(window, memory, PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT)).as_bool()
+                };
+                let pixels = if printed {
+                    let length = width as usize * height as usize * 4;
+                    let slice = unsafe { std::slice::from_raw_parts(bits.cast::<u8>(), length) };
+                    Some(slice.to_vec())
+                } else {
+                    None
+                };
+                unsafe {
+                    SelectObject(memory, previous);
+                    let _ = DeleteObject(bitmap.into());
+                }
+                match pixels {
+                    Some(pixels) if pixels.iter().any(|byte| *byte != 0) => {
+                        Ok((width, height, pixels))
+                    }
+                    _ => {
+                        // Некоторые GPU-окна не отдают содержимое через
+                        // PrintWindow: честно снимаем область экрана.
+                        let pixels = capture_region(rect.left, rect.top, width, height)?;
+                        Ok((width, height, pixels))
+                    }
+                }
+            }
+            _ => Err(PlatformError::failed("CreateDIBSection")),
+        };
+        unsafe {
+            let _ = DeleteDC(memory);
+        }
+        outcome
+    })();
+    unsafe {
+        ReleaseDC(None, screen);
+    }
+    result
 }
 
 /// Инициализация COM с автоматической отменой при выходе из области видимости.

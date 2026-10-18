@@ -833,10 +833,49 @@ impl ScreenCapture {
     }
 }
 
+/// Состояние окна.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowState {
+    /// Обычное видимое окно.
+    Normal,
+    /// Свёрнуто.
+    Minimized,
+    /// Развёрнуто.
+    Maximized,
+    /// Скрыто.
+    Hidden,
+}
+
+/// Снимок активного окна (Шаг 12.6.1.1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActiveWindow {
+    /// Дескриптор окна.
+    pub id: u64,
+    /// Заголовок.
+    pub title: String,
+    /// Идентификатор процесса.
+    pub process_id: u32,
+    /// Левый край окна.
+    pub x: i32,
+    /// Верхний край.
+    pub y: i32,
+    /// Ширина.
+    pub width: u32,
+    /// Высота.
+    pub height: u32,
+    /// Состояние.
+    pub state: WindowState,
+    /// Монитор, на котором находится окно.
+    pub monitor: Option<String>,
+}
+
 /// Захват экрана и мониторов (Шаг 12.6.1.1).
 pub trait ScreenService: Send + Sync {
     /// Перечислить мониторы.
     fn monitors(&self) -> Result<Vec<MonitorInfo>>;
+
+    /// Активное окно и его состояние (если оно есть).
+    fn active_window(&self) -> Result<Option<ActiveWindow>>;
 
     /// Снять экран/окно/область. Изображение — BGRA, без сохранения на диск.
     fn capture(&self, target: &CaptureTarget) -> Result<ScreenCapture>;

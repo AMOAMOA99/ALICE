@@ -53,6 +53,7 @@ pub mod files;
 pub mod network;
 pub mod platform;
 pub mod remote;
+pub mod screen;
 pub mod speech;
 pub mod sysinfo_adapters;
 pub mod traits;
@@ -73,15 +74,17 @@ pub use remote::{
     ConnectionMethod, ConnectionState, HostRecord, RemoteHostRegistry, RemoteHostService,
     RemoteOperation, RemoteOperationKind, RemoteOutput, SecretRef, ServiceName, Transport,
 };
+pub use screen::UnavailableScreenService;
 pub use speech::UnavailableSpeechService;
 pub use sysinfo_adapters::{SysinfoProcessService, SysinfoSystemService};
 pub use traits::{
-    validate_percent, AppInfo, AppService, AudioCapture, AudioChunk, AudioService, Contract,
-    DiskInfo, FileEntry, FileService, HotkeyModifiers, HotkeyRegistration, HotkeyService,
-    HotkeySpec, InputDevice, LaunchOutcome, LaunchRequest, LogService, MicrophoneService,
-    NetworkService, PcmFormat, ProbeOutcome, ProcessInfo, ProcessService, ServiceControl,
-    SpeechRequest, SpeechService, SpeechVoice, SystemInfo, SystemInfoService, UnitStatus,
-    VolumeState, WindowInfo, WindowService, CONTRACTS,
+    validate_percent, ActiveWindow, AppInfo, AppService, AudioCapture, AudioChunk, AudioService,
+    CaptureTarget, Contract, DiskInfo, FileEntry, FileService, HotkeyModifiers, HotkeyRegistration,
+    HotkeyService, HotkeySpec, InputDevice, LaunchOutcome, LaunchRequest, LogService,
+    MicrophoneService, MonitorInfo, NetworkService, PcmFormat, ProbeOutcome, ProcessInfo,
+    ProcessService, ScreenCapture, ScreenService, ServiceControl, SpeechRequest, SpeechService,
+    SpeechVoice, SystemInfo, SystemInfoService, UnitStatus, VolumeState, WindowInfo, WindowService,
+    WindowState, CONTRACTS,
 };
 
 /// Переменная окружения, которой отмечаются подтверждённые прогоны на других ОС.
