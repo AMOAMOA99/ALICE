@@ -20,15 +20,18 @@ pub const CATEGORY_RULES: &str = "rules";
 pub const CATEGORY_APPS: &str = "apps";
 /// Особенности взаимодействия (стиль, формальность и т.п.).
 pub const CATEGORY_INTERACTION: &str = "interaction";
+/// Проверенные сценарии компьютерного взаимодействия (Шаг 12.6.1.11).
+pub const CATEGORY_EXPERIENCE: &str = "experience";
 
 /// Все категории долговременной памяти.
-pub const CATEGORIES: [&str; 6] = [
+pub const CATEGORIES: [&str; 7] = [
     CATEGORY_PREFERENCES,
     CATEGORY_PROJECTS,
     CATEGORY_ABBREVIATIONS,
     CATEGORY_RULES,
     CATEGORY_APPS,
     CATEGORY_INTERACTION,
+    CATEGORY_EXPERIENCE,
 ];
 
 /// Проверить, что категория известна.

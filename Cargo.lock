@@ -36,6 +36,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "alice-autonomy"
+version = "0.1.0"
+dependencies = [
+ "alice-core",
+ "alice-memory",
+ "alice-platform",
+ "alice-security",
+ "alice-tasks",
+ "alice-tools",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "alice-cli"
 version = "0.1.0"
 dependencies = [
@@ -159,6 +175,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "alice-security"
+version = "0.1.0"
+dependencies = [
+ "alice-tasks",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "alice-services"
 version = "0.1.0"
 
@@ -179,6 +205,7 @@ name = "alice-tools"
 version = "0.1.0"
 dependencies = [
  "alice-core",
+ "alice-security",
  "alice-tasks",
  "serde",
  "serde_json",

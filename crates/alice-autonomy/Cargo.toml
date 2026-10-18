@@ -9,6 +9,7 @@ authors.workspace = true
 
 [dependencies]
 alice-core = { path = "../alice-core" }
+alice-memory = { path = "../alice-memory" }
 alice-platform = { path = "../alice-platform" }
 alice-security = { path = "../alice-security" }
 alice-tasks = { path = "../alice-tasks" }

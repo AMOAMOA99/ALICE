@@ -38,7 +38,11 @@ pub use corrections::{
 };
 pub use db::{DbError, Domain, MemoryDb, MAX_BACKUPS, SCHEMA_VERSION};
 pub use evaluation::{ControlCase, Evaluation, RollbackOutcome, VersionComparison};
-pub use long_term::{EntryChange, MemoryEntry};
+pub use long_term::{
+    EntryChange, MemoryEntry, CATEGORIES, CATEGORY_ABBREVIATIONS, CATEGORY_APPS,
+    CATEGORY_EXPERIENCE, CATEGORY_INTERACTION, CATEGORY_PREFERENCES, CATEGORY_PROJECTS,
+    CATEGORY_RULES,
+};
 pub use management::{
     DomainOverview, ImportMode, ImportReport, MemorySnapshot, Note, SettingPair, SNAPSHOT_FORMAT,
 };
