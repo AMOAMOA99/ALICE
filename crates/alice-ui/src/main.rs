@@ -1093,7 +1093,7 @@ impl AliceApp {
                     );
                 } else {
                     ui.label(
-                        egui::RichText::new("Ctrl+Enter — отправить · Ctrl+K — команды")
+                        egui::RichText::new("Enter — отправить · Shift+Enter — новая строка · Ctrl+K — команды")
                             .size(11.0)
                             .color(MUTED),
                     );
@@ -1916,7 +1916,13 @@ impl eframe::App for AliceApp {
         if self.palette && ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
             self.palette = false;
         }
-        if ctx.input(|input| input.modifiers.ctrl && input.key_pressed(egui::Key::Enter)) {
+        // Enter отправляет, Shift+Enter — перенос строки (как в мессенджерах).
+        // Ctrl+Enter тоже работает: привычка из прежней версии.
+        let enter_pressed = ctx.input(|input| {
+            input.key_pressed(egui::Key::Enter)
+                && (input.modifiers.shift == false || input.modifiers.ctrl)
+        });
+        if enter_pressed && !self.busy {
             self.send();
         }
 

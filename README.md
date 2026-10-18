@@ -2,6 +2,9 @@
 
 Автономная, локальная, открытая персональная ИИ-система для Windows.
 
+Всё считается на вашей машине: модель, распознавание речи, синтез голоса
+и OCR. Никаких облачных вызовов и передачи данных наружу.
+
 - Техзадание: [`Promt.txt`](./Promt.txt)
 - Документация: [`docs/`](./docs)
   - [Требования](docs/REQUIREMENTS.md) · [Архитектура](docs/ARCHITECTURE.md) · [Компоненты](docs/COMPONENTS.md)
@@ -9,15 +12,15 @@
   - [Тестирование](docs/TEST_STRATEGY.md) · [Правила репозитория](docs/CONTRIBUTING.md)
   - [Решения (ADR)](docs/DECISIONS) · [Статус разработки](docs/DEVELOPMENT_STATUS.md)
 
-## Что уже работает
+## Что умеет
 
-- **Локальная модель**: llama.cpp + GGUF (Qwen3-4B-Instruct-2507 Q4_K_M
-  по умолчанию, Qwen3-1.7B и Qwen2.5 как резерв). Никаких облачных
-  вызовов — всё считается на машине.
-
+- **Локальная модель**: llama.cpp + GGUF. По умолчанию
+  Qwen3-4B-Instruct-2507 (Q4_K_M, 32k контекста), резерв — Qwen3-1.7B
+  и Qwen2.5-1.5B. Модель выбирается под доступную память.
 - **Нативное окно**: Rust + egui, без браузера. Три колонки, объёмное
-  ядро с эквалайзером на реальном микрофоне, панели состояния и медиа.
-- **Голос**: синтез Silero (xenia/kseniya/baya), распознавание Vosk,
+  ядро-реактор с эквалайзером на реальном микрофоне, панели состояния
+  и медиа.
+- **Голос**: синтез Silero (xenia / kseniya / baya), распознавание Vosk,
   перебивание — ALICE замолкает, когда вы начинаете говорить.
 - **Компьютерная автономия**: снимок экрана, UIA + OCR (Tesseract),
   ввод (SendInput), Permission Engine и OPAV.
@@ -27,28 +30,102 @@
 Linux отложен: проект развивается Windows-first и не заявляет поддержку
 Linux, пока нет реального прогона.
 
-## Сборка и запуск
+## Установка
+
+### Готовый установщик
+
+Скачайте `ALICE-Setup-*.exe` из раздела
+[Releases](https://github.com/fapinoalbert-pixel/ALICE/releases) и запустите.
+
+При установке отметьте **«Скачать компоненты ИИ»** — установщик заберёт
+модель и движки (около 4 ГБ) и положит их в
+`%LOCALAPPDATA%\ALICE\runtime`. Программа ставится отдельно, в
+`%LOCALAPPDATA%\Programs\ALICE`, поэтому обновления не задевают модели.
+
+Если пропустили этот пункт, компоненты можно докачать позже:
+меню «Пуск» → **ALICE** → **Загрузить компоненты ИИ**.
+
+### Из исходников
 
 Требуется Rust ≥ 1.85 (см. `rust-version`).
 
 ```
 cargo build --workspace          # сборка
 cargo test --workspace           # тесты
-cargo run -p alice-cli -- --self-check --config путь/к/alice.toml
 cargo run -p alice-ui            # нативное окно
+cargo run -p alice-cli -- --self-check --config config/alice.toml
 ```
 
-`alice-cli --self-check` выполняет цепочку: конфиг → загрузка → проверка
-конфигурации → READY/DEGRADED → итоговое сообщение.
-
-Модель в установщик не входит. Скачать её:
+Компоненты ИИ (модель, Vosk, Silero, Tesseract) в репозиторий не входят:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\fetch_model.ps1
+powershell -ExecutionPolicy Bypass -File scripts\fetch_runtime.ps1
+powershell -ExecutionPolicy Bypass -File scripts\fetch_runtime.ps1 -Check  # только проверить
+```
+
+Скрипт докачивает при обрыве связи и умеет выбрать модель:
+`-Model qwen3-4b | qwen3-1.7b | qwen2.5-1.5b`.
+
+### Сборка установщика
+
+```
+powershell -ExecutionPolicy Bypass -File scripts\build.ps1
+```
+
+Нужен [Inno Setup 6](https://jrsoftware.org/isinfo.php). Результат —
+`dist\ALICE-Setup-0.1.0.exe`.
+
+## Требования
+
+| Что | Объём |
+|---|---|
+| Приложение | ~11 МБ |
+| Модель Qwen3-4B | 2.4 ГБ |
+| Vosk + русская модель | 210 МБ |
+| Silero | 139 МБ |
+| llama.cpp (CPU + Vulkan) | 135 МБ |
+| Tesseract + tessdata | 18 МБ |
+| **Итого с компонентами** | **~4 ГБ** |
+
+RAM: 8 ГБ минимум, 16 ГБ рекомендуется (Qwen3-4B в Q4_K_M занимает
+около 3 ГБ плюс контекст). GPU не обязателен: Vulkan-сборка используется
+при наличии, иначе CPU.
+
+Для синтеза Silero нужен Python с `torch`, `scipy`, `numpy`:
+
+```
+pip install torch scipy numpy
 ```
 
 ## Структура
 
-См. [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). Ядро —
-`crates/alice-core`, интерфейс v1 — `crates/alice-ui`, CLI —
-`crates/alice-cli`.
+```
+crates/
+  alice-core        ядро: конфиг, состояния, отмена, ошибки
+  alice-ui          нативное окно (eframe/egui)
+  alice-cli         диагностика и self-check
+  alice-ai          локальные модели (llama.cpp), выбор под ресурсы
+  alice-platform    Windows: ввод, экран, UIA, OCR, речь, окна
+  alice-voice       VAD, Vosk, синтез, перебивание
+  alice-autonomy    Computer Autonomy Engine, Dev Agent, recovery
+  alice-memory      память и опыт
+  alice-security    Permission Engine, OPAV
+  alice-resources   профили и бюджеты ресурсов
+  alice-tasks       задачи и планировщик
+  alice-tools       инструменты
+  alice-plugins     плагины
+  alice-events      шина событий
+  alice-fault       отказоустойчивость
+  alice-intent      предсказание намерений
+  alice-modules     реестр модулей
+  alice-services    DI-контейнер
+services/           Python-воркеры (Vosk, Silero, UIA, браузер, документы)
+scripts/            сборка, установщик, загрузка компонентов, замеры
+docs/               требования, архитектура, ADR
+```
+
+## Лицензия
+
+См. [`LICENSE`](./LICENSE). Сторонние компоненты сохраняют свои лицензии:
+Qwen3 — Apache-2.0, llama.cpp — MIT, Vosk — Apache-2.0, Silero — CC BY-NC 4.0,
+Tesseract — Apache-2.0.
