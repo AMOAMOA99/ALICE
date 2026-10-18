@@ -82,6 +82,7 @@ fault-manager ──► event-bus, module-registry
 memory-store ──► config-manager
 platform-adapters ► result-model (внешних зависимостей от крейтов ядра нет)
 ai-provider ─────► result-model, resources, fault-manager, tool-contracts
+voice-input ─────► platform (микрофон, горячие клавиши), result-model (отмена)
 ai/voice-gateway ► (опционально) event-bus, permission-engine — через IPC-адаптер
 ```
 
@@ -105,9 +106,11 @@ alice/
 │   ├── alice-plugins/        # плагины: манифест, жизненный цикл, изоляция
 │   ├── alice-platform/       # системные адаптеры Windows/Linux (этап 11)
 │   ├── alice-ai/             # ИИ-провайдеры, локальная модель, резерв (этап 12)
+│   ├── alice-voice/          # микрофон, VAD, распознавание, имя, горячая клавиша (12.4)
 │   ├── alice-security/       # политика разрешений, аудит
 │   └── alice-cli/            # точка входа v1 (текстовый интерфейс)
-├── services/                 # (Релиз 2) Python-сервисы ИИ и голоса
+├── services/                 # Python-сервисы ИИ и голоса
+│   └── voice/asr_worker.py   # локальный Vosk: PCM → частичный/итоговый текст
 ├── plugins/                  # (Релиз 3) манифесты и заготовки
 ├── docs/
 │   ├── DECISIONS/            # ADR
