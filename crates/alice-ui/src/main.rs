@@ -9,6 +9,9 @@
 //! в ядре: чат идёт через `alice-ai`, озвучка — через `alice-platform`
 //! (Silero), состояние — через публичные API.
 
+// Оконное приложение не должно открывать консоль рядом с собой.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod metrics;
 
 use alice_ui::{audio, motion, theme};
@@ -182,6 +185,8 @@ impl AliceApp {
             project_status: None,
         };
         app.refresh_status();
+        // Греем модель параллельно с окном: первый ответ не ждёт загрузку.
+        app.model.prewarm(app.profile);
         app
     }
 
@@ -215,21 +220,40 @@ impl AliceApp {
             self.log("платформа недоступна".into());
             return;
         };
-        let model = alice_ai::LocalRuntime::discover().ok().and_then(|runtime| {
-            alice_ai::LocalAi::new(runtime, resources_profile(self.profile))
-                .prepare(&alice_ai::Requirements {
-                    needs_tools: true,
-                    min_context: 4096,
-                    ..Default::default()
-                })
-                .ok()
-        });
-        self.status.model = model.is_some();
-        self.status.model_name = model
-            .as_ref()
-            .map(|prepared| prepared.selection.chosen.id.to_string())
-            .unwrap_or_else(|| "недоступна".to_string());
-        drop(model);
+        // Проверяем только наличие файлов: `prepare()` поднимает
+        // llama-server (≈3 с) и блокировал окно при старте. Модель грузится
+        // отдельно, в `ModelHost`, при первом вопросе.
+        match alice_ai::LocalRuntime::discover() {
+            Ok(runtime) => {
+                let installed = alice_ai::builtin_catalog()
+                    .into_iter()
+                    .filter(|spec| runtime.is_installed(spec))
+                    .collect::<Vec<_>>();
+                self.status.model = !installed.is_empty();
+                self.status.model_name = installed
+                    .iter()
+                    .max_by(|left, right| {
+                        left.parameters_b
+                            .partial_cmp(&right.parameters_b)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    })
+                    .map(|spec| spec.id.to_string())
+                    .unwrap_or_else(|| "не установлена".to_string());
+                if !self.status.model {
+                    let expected = alice_ai::builtin_catalog()
+                        .iter()
+                        .map(|spec| spec.file)
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    self.log(format!("модель не найдена; ожидались: {expected}"));
+                }
+            }
+            Err(error) => {
+                self.status.model = false;
+                self.status.model_name = "runtime недоступен".to_string();
+                self.log(format!("runtime llama.cpp недоступен: {error}"));
+            }
+        }
 
         self.status.platform = true;
         self.status.voice = platform.speech().voices().is_ok();
@@ -2483,6 +2507,11 @@ impl ModelHost {
                             .send(Answer::Failed("модель не подготовлена".into()));
                         continue;
                     };
+                    // Пустой текст — это прогрев: отвечать не нужно.
+                    if ask.text.trim().is_empty() {
+                        let _ = ask.reply.send(Answer::Reply(String::new()));
+                        continue;
+                    }
                     match generate(server, &ask.text) {
                         Ok(text) => {
                             let _ = ask.reply.send(Answer::Reply(text));
@@ -2497,6 +2526,19 @@ impl ModelHost {
             })
             .ok();
         Self { requests }
+    }
+
+    /// Прогреть модель в фоне, не дожидаясь вопроса.
+    ///
+    /// Загрузка llama-server занимает около 3 секунд. Если начать её при
+    /// старте, первый вопрос не ждёт диск.
+    fn prewarm(&self, profile: &'static str) {
+        let (sender, _receiver) = mpsc::channel();
+        let _ = self.requests.send(Ask {
+            text: String::new(),
+            profile,
+            reply: sender,
+        });
     }
 
     /// Отправить запрос модели.
@@ -2525,8 +2567,27 @@ struct PreparedServer {
 /// Поднять модель под профиль.
 fn prepare_model(profile: &'static str) -> Result<PreparedServer, String> {
     let runtime = alice_ai::LocalRuntime::discover().map_err(|error| {
-        format!("runtime недоступен ({error}); установите llama.cpp и GGUF-модель")
+        format!(
+            "движок llama.cpp не найден ({error}).\n\n\
+             Что сделать: меню «Пуск» → ALICE → «Загрузить компоненты ИИ».\n\
+             Скрипт скачает llama.cpp и модель в {}.",
+            alice_ai::default_root().display()
+        )
     })?;
+    // Отдельно проверяем, что модели действительно скачаны: без них
+    // llama-server запустится, но работать не сможет.
+    let installed = alice_ai::builtin_catalog()
+        .into_iter()
+        .filter(|spec| runtime.is_installed(spec))
+        .count();
+    if installed == 0 {
+        return Err(format!(
+            "модель ИИ не установлена.\n\n\
+             Что сделать: меню «Пуск» → ALICE → «Загрузить компоненты ИИ».\n\
+             Модель скачается в {}.",
+            runtime.models().display()
+        ));
+    }
     let ai = alice_ai::LocalAi::new(runtime, resources_profile(profile));
     let prepared = ai
         .prepare(&alice_ai::Requirements {

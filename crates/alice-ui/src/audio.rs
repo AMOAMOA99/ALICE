@@ -66,6 +66,8 @@ impl MicMonitor {
         let (sender, events) = mpsc::channel();
         let error = Arc::new(Mutex::new(None));
 
+        // Наличие устройства проверяем, но не открываем его: открытие
+        // происходит при включении прослушивания (см. `run`).
         let available = Platform::current()
             .ok()
             .and_then(|platform| platform.microphone().devices().ok())
@@ -194,32 +196,54 @@ fn run(
     let Ok(platform) = Platform::current() else {
         return;
     };
-    // Автовыбор: сначала устройство по умолчанию, затем остальные.
-    let (mut capture, device_name) = match open_microphone(&platform) {
-        Some(pair) => pair,
-        None => {
-            report(
-                &error,
-                &sender,
-                "ни одно устройство записи не открылось".to_string(),
-            );
-            return;
-        }
-    };
-    let _ = sender.send(MicEvent::Device(device_name));
 
-    // Распознаватель поднимается один раз: Vosk грузит модель несколько
-    // секунд, повторять это на каждое нажатие нельзя.
-    let mut recognizer = Recognizer::new();
-    if let Some(failure) = recognizer.as_ref().and_then(|r| r.error()) {
-        report(&error, &sender, failure.to_string());
-    }
-
+    let mut capture: Option<Box<dyn AudioCapture>> = None;
+    let mut recognizer: Option<Recognizer> = None;
     let mut smooth = 0.0_f32;
     let mut noise = 0.0_f32;
+    let mut failures = 0_u32;
 
     while !stop.load(Ordering::Relaxed) {
-        match capture.read(FRAME, Duration::from_millis(120)) {
+        // Устройство открываем только когда оно нужно. Это важно: при
+        // старте микрофон часто занят другим приложением, и раньше монитор
+        // навсегда оставался нерабочим.
+        if capture.is_none() {
+            if !listening.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
+            }
+            match open_microphone(&platform) {
+                Some((stream, name)) => {
+                    capture = Some(stream);
+                    failures = 0;
+                    let _ = sender.send(MicEvent::Device(name));
+                    if recognizer.is_none() {
+                        recognizer = Recognizer::new();
+                        if let Some(failure) = recognizer.as_ref().and_then(|r| r.error()) {
+                            report(&error, &sender, failure.to_string());
+                        }
+                    }
+                }
+                None => {
+                    failures += 1;
+                    // Первые попытки молчим: устройство могло освободиться.
+                    if failures == 3 {
+                        report(
+                            &error,
+                            &sender,
+                            "микрофон не открылся: устройство занято или отключено".to_string(),
+                        );
+                    }
+                    std::thread::sleep(Duration::from_millis(400));
+                    continue;
+                }
+            }
+        }
+
+        let Some(stream) = capture.as_mut() else {
+            continue;
+        };
+        match stream.read(FRAME, Duration::from_millis(120)) {
             Ok(chunk) => {
                 // 1. Громкость: эквалайзер и перебивание.
                 let rms = rms(&chunk.samples);
@@ -237,9 +261,7 @@ fn run(
                     continue;
                 }
 
-                // 2. Усиление: встроенные микрофоны ноутбуков дают очень
-                // тихий сигнал (RMS 10–30), а Vosk ждёт нормальный уровень.
-                // Усиливаем с ограничением, чтобы не вносить клиппинг.
+                // 2. Усиление: встроенные микрофоны дают RMS 10–30.
                 let gain = 12.0_f32;
                 let amplified: Vec<i16> = chunk
                     .samples
@@ -247,7 +269,7 @@ fn run(
                     .map(|sample| (f32::from(*sample) * gain).clamp(-32_768.0, 32_767.0) as i16)
                     .collect();
 
-                // 3. Распознавание: тот же код, что проверен тестом.
+                // 3. Распознавание.
                 let Some(recognizer) = recognizer.as_mut() else {
                     continue;
                 };
@@ -277,10 +299,16 @@ fn run(
                     }
                 }
             }
-            Err(_) => std::thread::sleep(Duration::from_millis(20)),
+            Err(_) => {
+                // Устройство пропало (USB, сон): закрываем и откроем заново.
+                capture = None;
+                std::thread::sleep(Duration::from_millis(300));
+            }
         }
     }
-    capture.stop();
+    if let Some(stream) = capture.as_mut() {
+        stream.stop();
+    }
 }
 
 /// Открыть микрофон: по умолчанию, затем по очереди остальные.

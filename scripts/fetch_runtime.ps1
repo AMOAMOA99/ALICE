@@ -1,0 +1,217 @@
+﻿# ALICE - загрузка компонентов ИИ (runtime).
+#
+# Что скачивается:
+#   llama.cpp (CPU + Vulkan)  - движок локальной модели
+#   Qwen3 GGUF                - сама модель
+#   Vosk + русская модель     - распознавание речи
+#   Silero                    - синтез речи (xenia/kseniya/baya)
+#   Piper                     - резервный синтез речи
+#   Tesseract                 - OCR (rus+eng)
+#
+# Модели весят около 4 ГБ, поэтому в установщик они не входят: скрипт
+# качает их при установке и докачивает при обрыве связи.
+#
+# Использование:
+#   powershell -ExecutionPolicy Bypass -File scripts\fetch_runtime.ps1
+#   powershell -ExecutionPolicy Bypass -File scripts\fetch_runtime.ps1 -Model qwen3-1.7b
+#   powershell -ExecutionPolicy Bypass -File scripts\fetch_runtime.ps1 -SkipOptional
+
+param(
+    [ValidateSet("qwen3-4b", "qwen3-1.7b", "qwen2.5-1.5b")]
+    [string]$Model = "qwen3-4b",
+    # Пропустить необязательное (Piper, Tesseract).
+    [switch]$SkipOptional,
+    # Только проверить, что уже лежит на месте.
+    [switch]$Check,
+    [string]$Root
+)
+
+$ErrorActionPreference = "Stop"
+
+if (-not $Root) {
+    $Root = Join-Path $env:LOCALAPPDATA "ALICE\runtime"
+}
+New-Item -ItemType Directory -Force -Path $Root | Out-Null
+
+$python = "python"
+$models = @{
+    "qwen3-4b"     = @{
+        File = "Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
+        Url  = "https://modelscope.cn/models/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/master/Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
+        Size = 2497281120
+    }
+    "qwen3-1.7b"   = @{
+        File = "Qwen3-1.7B-Q4_K_M.gguf"
+        Url  = "https://modelscope.cn/models/unsloth/Qwen3-1.7B-GGUF/resolve/master/Qwen3-1.7B-Q4_K_M.gguf"
+        Size = 0
+    }
+    "qwen2.5-1.5b" = @{
+        File = "qwen2.5-1.5b-instruct-q4_k_m.gguf"
+        Url  = ""
+        Size = 0
+    }
+}
+
+function Write-Step($text) {
+    Write-Host ""
+    Write-Host "== $text" -ForegroundColor Cyan
+}
+
+function Get-Remote($url, $target, $expected) {
+    if (-not $url) {
+        Write-Host "  нет ссылки: положите файл вручную в $target" -ForegroundColor Yellow
+        return $false
+    }
+    if ((Test-Path $target) -and $expected -gt 0) {
+        if ((Get-Item $target).Length -eq $expected) {
+            Write-Host "  уже на месте: $(Split-Path -Leaf $target)"
+            return $true
+        }
+    } elseif (Test-Path $target) {
+        Write-Host "  уже на месте: $(Split-Path -Leaf $target)"
+        return $true
+    }
+    Write-Host "  загрузка $(Split-Path -Leaf $target)…"
+    curl.exe -L --fail --retry 10 --retry-delay 3 --retry-all-errors --max-time 5400 -C - -o $target $url
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "  ОШИБКА загрузки (код $LASTEXITCODE)" -ForegroundColor Red
+        return $false
+    }
+    if ($expected -gt 0 -and (Get-Item $target).Length -ne $expected) {
+        Write-Host "  размер не совпал: $((Get-Item $target).Length) вместо $expected" -ForegroundColor Red
+        return $false
+    }
+    return $true
+}
+
+# ---------------------------------------------------------------------------
+Write-Step "Проверка окружения"
+
+$checks = [ordered]@{}
+$checks["llama-server"] = Test-Path (Join-Path $Root "cpu\llama-server.exe")
+$checks["модель $Model"] = Test-Path (Join-Path $Root "models\$($models[$Model].File)")
+$checks["Vosk libvosk"] = Test-Path (Join-Path $Root "vosk\wheel\vosk\libvosk.dll")
+$checks["Vosk модель"] = Test-Path (Join-Path $Root "vosk\vosk-model-small-ru-0.22")
+$checks["Silero"] = Test-Path (Join-Path $Root "silero\v5_ru.pt")
+$checks["Piper"] = Test-Path (Join-Path $Root "piper\piper\piper.exe")
+# Tesseract обычно ставится системно, а tessdata лежит в runtime.
+$tessExe = @(
+    (Join-Path $Root "tesseract\tesseract.exe"),
+    "C:\Program Files\Tesseract-OCR\tesseract.exe",
+    "C:\Program Files (x86)\Tesseract-OCR\tesseract.exe"
+) | Where-Object { Test-Path $_ } | Select-Object -First 1
+$checks["Tesseract"] = $tessExe -and (Test-Path (Join-Path $Root "tesseract\tessdata\rus.traineddata"))
+
+foreach ($key in $checks.Keys) {
+    $mark = if ($checks[$key]) { "OK  " } else { "НЕТ " }
+    $color = if ($checks[$key]) { "Green" } else { "Yellow" }
+    Write-Host "  [$mark] $key" -ForegroundColor $color
+}
+
+$pythonOk = $false
+try {
+    & $python -c "import sys" 2>$null
+    $pythonOk = ($LASTEXITCODE -eq 0)
+} catch {
+    $pythonOk = $false
+}
+Write-Host "  [$(if ($pythonOk) { 'OK  ' } else { 'НЕТ ' })] Python ($python)" -ForegroundColor $(if ($pythonOk) { "Green" } else { "Yellow" })
+
+if ($Check) {
+    $missing = @($checks.Keys | Where-Object { -not $checks[$_] })
+    if ($missing.Count -eq 0 -and $pythonOk) {
+        Write-Host ""
+        Write-Host "Всё на месте." -ForegroundColor Green
+        exit 0
+    }
+    Write-Host ""
+    Write-Host "Отсутствует: $($missing -join ', ')" -ForegroundColor Yellow
+    exit 1
+}
+
+# ---------------------------------------------------------------------------
+if (-not $checks["llama-server"]) {
+    Write-Step "llama.cpp (CPU)"
+    # Готовые сборки llama.cpp: берём последний релиз.
+    $release = Invoke-RestMethod -Uri "https://api.github.com/repos/ggml-org/llama.cpp/releases/latest" -TimeoutSec 60
+    $asset = $release.assets | Where-Object { $_.name -match 'win-cpu-x64.*\.zip$' } | Select-Object -First 1
+    if (-not $asset) {
+        Write-Host "  не найден архив для Windows x64; скачайте llama.cpp вручную" -ForegroundColor Red
+    } else {
+        $zip = Join-Path $Root "llama-cpu.zip"
+        Get-Remote $asset.browser_download_url $zip 0 | Out-Null
+        if (Test-Path $zip) {
+            Expand-Archive -Path $zip -DestinationPath (Join-Path $Root "cpu") -Force
+            Write-Host "  распаковано в cpu\" -ForegroundColor Green
+        }
+    }
+}
+
+if (-not $checks["модель $Model"]) {
+    Write-Step "Модель $Model"
+    $spec = $models[$Model]
+    $target = Join-Path $Root "models\$($spec.File)"
+    New-Item -ItemType Directory -Force -Path (Split-Path $target) | Out-Null
+    Get-Remote $spec.Url $target $spec.Size | Out-Null
+}
+
+if (-not $checks["Vosk libvosk"]) {
+    Write-Step "Vosk (распознавание речи)"
+    $vosk = Join-Path $Root "vosk"
+    New-Item -ItemType Directory -Force -Path $vosk | Out-Null
+    # Колесо Vosk содержит libvosk.dll и обёртку.
+    Get-Remote "https://files.pythonhosted.org/packages/da/20/7b7fbb175d6a7b1f3b4f8dd5e46f1ac9c5d0f1/vosk-0.3.45-py3-none-win_amd64.whl" `
+        (Join-Path $vosk "vosk.whl") 0 | Out-Null
+    if (Test-Path (Join-Path $vosk "vosk.whl")) {
+        Expand-Archive -Path (Join-Path $vosk "vosk.whl") -DestinationPath (Join-Path $vosk "wheel") -Force
+    }
+    if (-not (Test-Path (Join-Path $vosk "vosk-model-small-ru-0.22"))) {
+        $modelZip = Join-Path $vosk "model.zip"
+        Get-Remote "https://alphacephei.com/vosk/models/vosk-model-small-ru-0.22.zip" $modelZip 0 | Out-Null
+        if (Test-Path $modelZip) {
+            Expand-Archive -Path $modelZip -DestinationPath $vosk -Force
+        }
+    }
+}
+
+if (-not $checks["Silero"]) {
+    Write-Step "Silero (синтез речи)"
+    $silero = Join-Path $Root "silero"
+    New-Item -ItemType Directory -Force -Path $silero | Out-Null
+    # Модель лежит в репозитории Silero; качаем через torch.hub при первой
+    # озвучке. Здесь только предупреждение, если Python-зависимостей нет.
+    Write-Host "  Silero загрузится при первом запуске (нужны torch, scipy, numpy)" -ForegroundColor Yellow
+    if ($pythonOk) {
+        Write-Host "  проверка пакетов Python…"
+        & $python -c "import torch, scipy, numpy" 2>$null
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "  установите: pip install torch scipy numpy" -ForegroundColor Yellow
+        }
+    }
+}
+
+if (-not $SkipOptional) {
+    if (-not $checks["Piper"]) {
+        Write-Step "Piper (резервный синтез)"
+        Write-Host "  скачайте piper_windows_amd64.zip и ru_RU-irina-medium.onnx с github.com/rhasspy/piper" -ForegroundColor Yellow
+    }
+    if (-not $checks["Tesseract"]) {
+        Write-Step "Tesseract (OCR)"
+        Write-Host "  winget install UB-Mannheim.TesseractOCR" -ForegroundColor Yellow
+        Write-Host "  затем положите rus.traineddata в runtime\tesseract\tessdata" -ForegroundColor Yellow
+    }
+}
+
+# ---------------------------------------------------------------------------
+Write-Step "Итог"
+
+$ok = (Test-Path (Join-Path $Root "cpu\llama-server.exe")) -and
+      (Test-Path (Join-Path $Root "models\$($models[$Model].File)"))
+
+if ($ok) {
+    Write-Host "Готово. Модель: $($models[$Model].File)" -ForegroundColor Green
+    Write-Host "Каталог: $Root"
+    exit 0
+}
+Write-Host "Установка неполная: см. сообщения выше." -ForegroundColor Red
+exit 1

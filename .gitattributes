@@ -1,0 +1,25 @@
+# Единые окончания строк в репозитории.
+* text=auto
+
+# Исходники и документация — LF.
+*.rs    text eol=lf
+*.toml  text eol=lf
+*.md    text eol=lf
+*.py    text eol=lf
+*.yml   text eol=lf
+*.yaml  text eol=lf
+*.json  text eol=lf
+
+# Скрипты PowerShell — CRLF (так их ждёт Windows PowerShell 5.1).
+*.ps1   text eol=crlf
+*.iss   text eol=crlf
+
+# Бинарные файлы не трогаем.
+*.png   binary
+*.jpg   binary
+*.ico   binary
+*.exe   binary
+*.dll   binary
+*.gguf  binary
+*.onnx  binary
+*.zip   binary

@@ -35,6 +35,8 @@ pub struct Recognizer {
     speaking: bool,
     /// Идёт ли приём звука (микрофон включён).
     active: bool,
+    /// Пришёл ли финал от Vosk для текущей фразы.
+    final_seen: bool,
     error: Option<String>,
 }
 
@@ -57,6 +59,7 @@ impl Recognizer {
             spoken: 0,
             speaking: false,
             active: true,
+            final_seen: false,
             error,
         })
     }
@@ -99,6 +102,7 @@ impl Recognizer {
                 if !self.speaking {
                     self.speaking = true;
                     self.spoken = 0;
+                    self.final_seen = false;
                     out.push(Speech::Start);
                 }
             }
@@ -144,12 +148,22 @@ impl Recognizer {
         self.speaking = false;
         self.spoken = 0;
         let mut out = Vec::new();
+
+        // Быстрый путь: Vosk уже отдал финал сам (endpoint) и продолжает
+        // работать. Перезапуск не нужен — иначе каждая фраза стоила бы
+        // около 3 секунд на подъём модели заново.
+        if self.final_seen {
+            self.final_seen = false;
+            out.push(Speech::End);
+            return out;
+        }
+
+        // Финала не было: просим Vosk закрыть фразу и поднимаем заново.
         if let Some(engine) = self.engine.as_mut() {
             if let Ok(events) = engine.finish() {
                 out.extend(self.absorb(events));
             }
         }
-        // Vosk после `finish` кадры не принимает: поднимаем новый движок.
         self.engine = match VoskConfig::discover() {
             Ok(config) => match VoskEngine::start(&config) {
                 Ok(engine) => Some(engine),
@@ -196,6 +210,7 @@ impl Recognizer {
                     }
                 }
                 AsrEvent::Final(text) => {
+                    self.final_seen = true;
                     let text = text.trim().to_string();
                     if !text.is_empty() {
                         out.push(Speech::Phrase(text));
@@ -246,6 +261,7 @@ mod tests {
             spoken: 0,
             speaking: false,
             active: false,
+            final_seen: false,
             error: None,
         };
         let loud = vec![8_000_i16; 320];
