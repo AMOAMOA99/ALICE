@@ -1,47 +1,67 @@
-//! Живой уровень микрофона для ядра и перебивания речи ALICE.
+//! Микрофон: живой уровень и распознавание речи.
 //!
-//! Модуль намеренно маленький: он не распознаёт речь, а только измеряет
-//! громкость. Это позволяет:
-//! * двигать эквалайзер реальным голосом, а не таймером;
-//! * останавливать озвучку, когда пользователь начинает говорить.
+//! Один поток держит устройство записи и делает две вещи:
+//! * считает громкость — она двигает эквалайзер и ловит перебивание;
+//! * когда включён режим прослушивания, отдаёт кадры в Vosk и через VAD
+//!   определяет границы фразы.
 //!
-//! Ограничение честное: эхоподавления нет. Если ALICE говорит в колонки,
-//! микрофон слышит и её саму, поэтому порог перебивания адаптивный —
-//! фоновый уровень (включая текущую озвучку) постепенно становится «полом»,
-//! и перебиванием считается только заметно более громкий голос.
+//! Распознанный текст уходит в канал, который читает интерфейс. Если Vosk
+//! недоступен (нет модели, библиотеки или Python), монитор честно сообщает
+//! об этом, а не изображает работу.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use alice_platform::{PcmFormat, Platform};
 
+use crate::recognizer::{Recognizer, Speech};
+
 /// Сколько сэмплов читать за раз (20 мс при 16 кГц).
 const FRAME: usize = 320;
 
-/// Порог, ниже которого сигнал считается тишиной.
-const SILENCE: f32 = 0.0025;
+/// Порог, ниже которого сигнал считается тишиной (в отсчётах i16).
+const SILENCE: f32 = 2.0;
+
+/// Что микрофон сообщает интерфейсу.
+#[derive(Clone, Debug)]
+pub enum MicEvent {
+    /// Распознанная фраза целиком.
+    Phrase(String),
+    /// Промежуточный результат (для подсказки в поле ввода).
+    Partial(String),
+    /// Пользователь начал говорить.
+    SpeechStart,
+    /// Пользователь замолчал.
+    SpeechEnd,
+    /// Распознавание недоступно, с точной причиной.
+    Unavailable(String),
+}
 
 /// Живой монитор микрофона.
 pub struct MicMonitor {
     level: Arc<AtomicU32>,
     floor: Arc<AtomicU32>,
     stop: Arc<AtomicBool>,
+    listening: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
-    /// Доступен ли микрофон на самом деле.
+    events: Receiver<MicEvent>,
+    error: Arc<Mutex<Option<String>>>,
     available: bool,
 }
 
 impl MicMonitor {
-    /// Открыть микрофон и начать измерение громкости.
-    ///
-    /// Если устройства нет, монитор создаётся неактивным: интерфейс
-    /// показывает честное «микрофон недоступен», а не фальшивый уровень.
+    /// Открыть микрофон и запустить обработку.
     pub fn start() -> Self {
         let level = Arc::new(AtomicU32::new(0.0f32.to_bits()));
         let floor = Arc::new(AtomicU32::new(0.0f32.to_bits()));
         let stop = Arc::new(AtomicBool::new(false));
+        let listening = Arc::new(AtomicBool::new(false));
+        let (sender, events) = mpsc::channel();
+        let error = Arc::new(Mutex::new(None));
+
         let available = Platform::current()
             .ok()
             .and_then(|platform| platform.microphone().devices().ok())
@@ -52,7 +72,10 @@ impl MicMonitor {
                 level,
                 floor,
                 stop,
+                listening,
                 handle: None,
+                events,
+                error,
                 available: false,
             };
         }
@@ -60,33 +83,19 @@ impl MicMonitor {
         let level_thread = Arc::clone(&level);
         let floor_thread = Arc::clone(&floor);
         let stop_thread = Arc::clone(&stop);
+        let listening_thread = Arc::clone(&listening);
+        let error_thread = Arc::clone(&error);
         let handle = std::thread::Builder::new()
             .name("alice-mic".into())
             .spawn(move || {
-                let Ok(platform) = Platform::current() else {
-                    return;
-                };
-                let Ok(mut capture) = platform.microphone().start(None, PcmFormat::SPEECH) else {
-                    return;
-                };
-                let mut smooth = 0.0_f32;
-                let mut noise = 0.0_f32;
-                while !stop_thread.load(Ordering::Relaxed) {
-                    match capture.read(FRAME, Duration::from_millis(120)) {
-                        Ok(chunk) => {
-                            let rms = rms(&chunk.samples);
-                            // Быстрая атака, плавный спад: визуально живее.
-                            let coefficient = if rms > smooth { 0.55 } else { 0.12 };
-                            smooth += (rms - smooth) * coefficient;
-                            // Медленный «пол»: подстраивается под фон и озвучку.
-                            noise += (smooth - noise) * 0.008;
-                            level_thread.store(smooth.to_bits(), Ordering::Relaxed);
-                            floor_thread.store(noise.to_bits(), Ordering::Relaxed);
-                        }
-                        Err(_) => std::thread::sleep(Duration::from_millis(30)),
-                    }
-                }
-                capture.stop();
+                run(
+                    level_thread,
+                    floor_thread,
+                    stop_thread,
+                    listening_thread,
+                    error_thread,
+                    sender,
+                );
             })
             .ok();
 
@@ -94,9 +103,22 @@ impl MicMonitor {
             level,
             floor,
             stop,
+            listening,
             handle,
+            events,
+            error,
             available: true,
         }
+    }
+
+    /// Включить или выключить распознавание.
+    pub fn set_listening(&self, on: bool) {
+        self.listening.store(on, Ordering::Relaxed);
+    }
+
+    /// Идёт ли сейчас распознавание.
+    pub fn is_listening(&self) -> bool {
+        self.listening.load(Ordering::Relaxed)
     }
 
     /// Текущая громкость, 0..1 (логарифмическая шкала).
@@ -113,6 +135,23 @@ impl MicMonitor {
     pub fn available(&self) -> bool {
         self.available
     }
+
+    /// Причина, по которой распознавание не работает.
+    pub fn error(&self) -> Option<String> {
+        self.error
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+    }
+
+    /// Забрать накопившиеся события.
+    pub fn drain(&self) -> Vec<MicEvent> {
+        let mut events = Vec::new();
+        while let Ok(event) = self.events.try_recv() {
+            events.push(event);
+        }
+        events
+    }
 }
 
 impl Drop for MicMonitor {
@@ -124,7 +163,105 @@ impl Drop for MicMonitor {
     }
 }
 
-/// Среднеквадратичная громкость кадра.
+/// Тело потока микрофона.
+fn run(
+    level: Arc<AtomicU32>,
+    floor: Arc<AtomicU32>,
+    stop: Arc<AtomicBool>,
+    listening: Arc<AtomicBool>,
+    error: Arc<Mutex<Option<String>>>,
+    sender: Sender<MicEvent>,
+) {
+    let Ok(platform) = Platform::current() else {
+        return;
+    };
+    let Ok(mut capture) = platform.microphone().start(None, PcmFormat::SPEECH) else {
+        report(&error, &sender, "микрофон не открылся".to_string());
+        return;
+    };
+
+    // Распознаватель поднимается один раз: Vosk грузит модель несколько
+    // секунд, повторять это на каждое нажатие нельзя.
+    let mut recognizer = Recognizer::new();
+    if let Some(failure) = recognizer.as_ref().and_then(|r| r.error()) {
+        report(&error, &sender, failure.to_string());
+    }
+
+    let mut smooth = 0.0_f32;
+    let mut noise = 0.0_f32;
+    const FRAME_MS: u32 = 20;
+
+    while !stop.load(Ordering::Relaxed) {
+        match capture.read(FRAME, Duration::from_millis(120)) {
+            Ok(chunk) => {
+                // 1. Громкость: эквалайзер и перебивание.
+                let rms = rms(&chunk.samples);
+                let coefficient = if rms > smooth { 0.55 } else { 0.12 };
+                smooth += (rms - smooth) * coefficient;
+                noise += (smooth - noise) * 0.008;
+                level.store(smooth.to_bits(), Ordering::Relaxed);
+                floor.store(noise.to_bits(), Ordering::Relaxed);
+
+                if !listening.load(Ordering::Relaxed) {
+                    continue;
+                }
+
+                // 2. Усиление: встроенные микрофоны ноутбуков дают очень
+                // тихий сигнал (RMS 10–30), а Vosk ждёт нормальный уровень.
+                // Усиливаем с ограничением, чтобы не вносить клиппинг.
+                let gain = 12.0_f32;
+                let amplified: Vec<i16> = chunk
+                    .samples
+                    .iter()
+                    .map(|sample| (f32::from(*sample) * gain).clamp(-32_768.0, 32_767.0) as i16)
+                    .collect();
+
+                // 3. Распознавание: тот же код, что проверен тестом.
+                let Some(recognizer) = recognizer.as_mut() else {
+                    continue;
+                };
+                for event in recognizer.push(&amplified, FRAME_MS) {
+                    match event {
+                        Speech::Start => {
+                            let _ = sender.send(MicEvent::SpeechStart);
+                        }
+                        Speech::Partial(text) => {
+                            let _ = sender.send(MicEvent::Partial(text));
+                        }
+                        Speech::Phrase(text) => {
+                            let _ = sender.send(MicEvent::Phrase(text));
+                        }
+                        Speech::End => {
+                            let _ = sender.send(MicEvent::SpeechEnd);
+                        }
+                    }
+                }
+                if let Some(failure) = recognizer.error() {
+                    if error
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner())
+                        .is_none()
+                    {
+                        report(&error, &sender, failure.to_string());
+                    }
+                }
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(20)),
+        }
+    }
+    capture.stop();
+}
+
+fn report(error: &Arc<Mutex<Option<String>>>, sender: &Sender<MicEvent>, message: String) {
+    *error.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(message.clone());
+    let _ = sender.send(MicEvent::Unavailable(message));
+}
+
+/// Среднеквадратичная громкость кадра в отсчётах i16 (0..32768).
+///
+/// Именно абсолютная амплитуда, а не доля от максимума: у встроенных
+/// микрофонов речь даёт RMS порядка 10–200, и нормировать её на 32768
+/// бессмысленно — получится «всегда тишина».
 fn rms(samples: &[i16]) -> f32 {
     if samples.is_empty() {
         return 0.0;
@@ -133,17 +270,21 @@ fn rms(samples: &[i16]) -> f32 {
         .iter()
         .map(|sample| f64::from(*sample) * f64::from(*sample))
         .sum();
-    (sum / samples.len() as f64).sqrt() as f32 / f32::from(i16::MAX)
+    (sum / samples.len() as f64).sqrt() as f32
 }
 
-/// Перевести амплитуду в воспринимаемую шкалу 0..1.
+/// Перевести амплитуду (в отсчётах i16) в воспринимаемую шкалу 0..1.
+///
+/// Логарифм по диапазону 5..2000 отсчётов: тихий встроенный микрофон
+/// (RMS ≈ 16) даёт около 20%, обычная речь (RMS ≈ 200) — около 60%,
+/// крик упирается в 100%. Линейная шкала на таких значениях не видна.
 fn normalise(amplitude: f32) -> f32 {
     if amplitude <= SILENCE {
         return 0.0;
     }
-    // Логарифм делает тихую речь заметной, а крик — не «упирающимся» в 1.
-    let db = 20.0 * amplitude.max(1e-6).log10();
-    ((db + 60.0) / 60.0).clamp(0.0, 1.0)
+    let floor = 5.0_f32.log10();
+    let ceiling = 2000.0_f32.log10();
+    ((amplitude.max(1.0).log10() - floor) / (ceiling - floor)).clamp(0.0, 1.0)
 }
 
 #[cfg(test)]
@@ -155,14 +296,20 @@ mod tests {
         assert_eq!(rms(&[]), 0.0);
         assert_eq!(rms(&[0; 320]), 0.0);
         let loud = [12_000_i16; 320];
-        assert!(rms(&loud) > 0.2);
-        assert!(normalise(rms(&loud)) > 0.6);
+        assert_eq!(rms(&loud), 12_000.0);
+        assert!(normalise(rms(&loud)) > 0.9);
     }
 
     #[test]
-    fn normalise_is_bounded_and_monotonic() {
+    fn normalise_is_bounded_and_responds_to_quiet_microphone() {
         assert_eq!(normalise(0.0), 0.0);
-        assert_eq!(normalise(1.0), 1.0);
-        assert!(normalise(0.01) < normalise(0.1));
+        assert_eq!(normalise(1.0), 0.0);
+        // Тихий встроенный микрофон должен быть виден, а не «ноль».
+        let quiet = normalise(16.0);
+        assert!(quiet > 0.1, "тихий микрофон не виден: {quiet}");
+        let speech = normalise(200.0);
+        assert!(speech > quiet, "речь должна быть громче фона");
+        assert!(speech < 1.0);
+        assert_eq!(normalise(50_000.0), 1.0);
     }
 }

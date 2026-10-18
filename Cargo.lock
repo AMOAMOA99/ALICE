@@ -354,6 +354,7 @@ dependencies = [
  "alice-memory",
  "alice-platform",
  "alice-resources",
+ "alice-voice",
  "eframe",
  "egui_kittest",
  "serde_json",

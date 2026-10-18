@@ -109,8 +109,8 @@ pub fn apply(ctx: &egui::Context) {
 
 /// Цвет состояния.
 #[allow(dead_code)]
-pub fn state_color(state: crate::CoreState) -> Color32 {
-    use crate::CoreState;
+pub fn state_color(state: crate::motion::CoreState) -> Color32 {
+    use crate::motion::CoreState;
     match state {
         CoreState::Idle => MUTED,
         CoreState::Listening => CYAN,
@@ -144,7 +144,7 @@ mod tests {
 
     #[test]
     fn every_state_has_a_color() {
-        use crate::CoreState;
+        use crate::motion::CoreState;
         for state in [
             CoreState::Idle,
             CoreState::Listening,

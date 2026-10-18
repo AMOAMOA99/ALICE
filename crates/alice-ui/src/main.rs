@@ -9,10 +9,9 @@
 //! в ядре: чат идёт через `alice-ai`, озвучка — через `alice-platform`
 //! (Silero), состояние — через публичные API.
 
-mod audio;
 mod metrics;
-mod motion;
-mod theme;
+
+use alice_ui::{audio, motion, theme};
 
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
@@ -125,6 +124,8 @@ struct AliceApp {
     fps_worst: f32,
     /// Пользователь перебил озвучку и ждёт новой команды.
     barged_in: bool,
+    /// Промежуточный результат распознавания (подсказка в поле ввода).
+    voice_hint: String,
     memory_category: String,
     memory_key: String,
     memory_value: String,
@@ -166,6 +167,7 @@ impl AliceApp {
             fps_since: Instant::now(),
             fps_worst: 999.0,
             barged_in: false,
+            voice_hint: String::new(),
             memory_category: "preferences".to_string(),
             memory_key: String::new(),
             memory_value: String::new(),
@@ -192,6 +194,7 @@ impl AliceApp {
             stop_speech();
             self.state = CoreState::Listening;
             self.listening = true;
+            self.mic.set_listening(true);
             self.barged_in = true;
             self.log("перебивание: озвучка остановлена, слушаю".into());
         }
@@ -1053,11 +1056,20 @@ impl AliceApp {
                     });
                 });
                 ui.add_space(2.0);
-                ui.label(
-                    egui::RichText::new("Ctrl+Enter — отправить · Ctrl+K — команды")
-                        .size(11.0)
-                        .color(MUTED),
-                );
+                if self.listening && !self.voice_hint.is_empty() {
+                    // Промежуточный результат: видно, что микрофон слышит.
+                    ui.label(
+                        egui::RichText::new(format!("слышу: {}", self.voice_hint))
+                            .size(11.0)
+                            .color(CYAN),
+                    );
+                } else {
+                    ui.label(
+                        egui::RichText::new("Ctrl+Enter — отправить · Ctrl+K — команды")
+                            .size(11.0)
+                            .color(MUTED),
+                    );
+                }
             });
     }
 
@@ -1694,12 +1706,53 @@ impl AliceApp {
     fn toggle_listening(&mut self) {
         self.listening = !self.listening;
         self.barged_in = false;
+        self.mic.set_listening(self.listening);
         if self.listening {
             self.state = CoreState::Listening;
-            self.log("микрофон включён".into());
+            self.log("микрофон включён: говорите".into());
+            // Причина недоступности видна сразу, а не после молчания.
+            if let Some(reason) = self.mic.error() {
+                self.log(format!("распознавание недоступно: {reason}"));
+            }
         } else {
             self.state = CoreState::Idle;
             self.log("микрофон выключен".into());
+        }
+    }
+
+    /// Разобрать события микрофона: распознанная фраза уходит в чат.
+    fn poll_voice(&mut self, ctx: &egui::Context) {
+        for event in self.mic.drain() {
+            match event {
+                audio::MicEvent::Phrase(text) => {
+                    self.log(format!("распознано: {text}"));
+                    self.voice_hint.clear();
+                    if self.listening {
+                        self.draft = text;
+                        self.send();
+                    }
+                    ctx.request_repaint();
+                }
+                audio::MicEvent::Partial(text) => {
+                    self.voice_hint = text;
+                    ctx.request_repaint();
+                }
+                audio::MicEvent::SpeechStart => {
+                    self.state = CoreState::Listening;
+                }
+                audio::MicEvent::SpeechEnd => {
+                    if !self.busy {
+                        self.state = CoreState::Idle;
+                    }
+                }
+                audio::MicEvent::Unavailable(reason) => {
+                    self.log(format!("распознавание недоступно: {reason}"));
+                    self.listening = false;
+                    self.mic.set_listening(false);
+                    self.state = CoreState::Error;
+                    ctx.request_repaint();
+                }
+            }
         }
     }
 
@@ -1801,6 +1854,7 @@ impl eframe::App for AliceApp {
             0.0
         };
         self.handle_barge_in();
+        self.poll_voice(&ctx);
         if self.motion.frame_interval().is_some() {
             // Непрерывная перерисовка: `request_repaint_after(16ms)` не
             // синхронизируется с вертикальной синхронизацией и даёт рывки.

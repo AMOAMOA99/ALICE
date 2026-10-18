@@ -7,6 +7,10 @@ rust-version = "1.85"
 license.workspace = true
 authors.workspace = true
 
+[lib]
+name = "alice_ui"
+path = "src/lib.rs"
+
 [[bin]]
 name = "alice-ui"
 path = "src/main.rs"
@@ -20,6 +24,7 @@ alice-resources = { path = "../alice-resources" }
 alice-platform = { path = "../alice-platform" }
 alice-memory = { path = "../alice-memory" }
 alice-autonomy = { path = "../alice-autonomy" }
+alice-voice = { path = "../alice-voice" }
 serde_json = { workspace = true }
 
 [lints]
