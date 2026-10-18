@@ -9,8 +9,9 @@
 //! в ядре: чат идёт через `alice-ai`, озвучка — через `alice-platform`
 //! (Silero), состояние — через публичные API.
 
-// Оконное приложение не должно открывать консоль рядом с собой.
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+// Оконное приложение не должно открывать консоль рядом с собой — ни в
+// release, ни в debug. Для отладочного вывода используйте журнал в окне.
+#![windows_subsystem = "windows"]
 
 mod metrics;
 
@@ -2703,12 +2704,50 @@ fn stop_speech() {
     }
 }
 
+/// Иконка окна и панели задач.
+///
+/// PNG встроен в бинарник, поэтому приложение не зависит от внешних файлов
+/// и иконка есть даже при запуске из другой папки.
+fn window_icon() -> egui::IconData {
+    const PNG: &[u8] = include_bytes!("../../../assets/alice.png");
+    match load_icon(PNG) {
+        Some(icon) => icon,
+        None => {
+            // Без иконки окно всё равно откроется — это не критично.
+            egui::IconData {
+                rgba: Vec::new(),
+                width: 0,
+                height: 0,
+            }
+        }
+    }
+}
+
+/// Разобрать PNG в RGBA для egui.
+fn load_icon(bytes: &[u8]) -> Option<egui::IconData> {
+    let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    let mut reader = decoder.read_info().ok()?;
+    let mut buffer = vec![0; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut buffer).ok()?;
+    buffer.truncate(info.buffer_size());
+    // egui ждёт RGBA; PNG может быть RGB или градациями серого.
+    if info.color_type != png::ColorType::Rgba {
+        return None;
+    }
+    Some(egui::IconData {
+        rgba: buffer,
+        width: info.width,
+        height: info.height,
+    })
+}
+
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1360.0, 860.0])
             .with_min_inner_size([1100.0, 700.0])
-            .with_title("ALICE"),
+            .with_title("ALICE")
+            .with_icon(window_icon()),
         ..Default::default()
     };
     eframe::run_native(
