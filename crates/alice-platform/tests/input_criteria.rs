@@ -364,3 +364,81 @@ fn screenshot_and_uia_still_work_after_input() {
         },
     );
 }
+
+/// Повторный запуск не открывает второе окно, а поднимает существующее.
+///
+/// Проверяется на классическом приложении с несколькими экземплярами
+/// («Таблица символов»): Блокнот в Windows 11 сам решает, открыть вкладку или
+/// новое окно, и по нему это поведение не проверить.
+#[test]
+fn second_launch_reuses_the_running_window() {
+    let _desktop = DesktopLock::acquire(Duration::from_secs(120));
+    bounded(
+        "повторный запуск",
+        Duration::from_secs(60),
+        || {
+            let mut platform = platform();
+            // Если программу уже открыл пользователь, наш первый запуск был бы
+            // «повторным» — такой прогон ничего не проверяет.
+            let running = platform
+                .processes()
+                .list()
+                .map(|list| {
+                    list.iter()
+                        .any(|process| process.name.eq_ignore_ascii_case("charmap.exe"))
+                })
+                .unwrap_or(false);
+            if running {
+                eprintln!("пропуск: charmap.exe уже запущен");
+                return;
+            }
+            platform
+                .apps_mut()
+                .register(alice_platform::AppEntry::new(
+                    "selftest.charmap",
+                    "Таблица символов",
+                    "charmap.exe",
+                ))
+                .expect("регистрация");
+            let first = platform
+                .apps()
+                .launch(&alice_platform::LaunchRequest::new("selftest.charmap"))
+                .expect("первый запуск");
+            assert!(!first.reused, "первый запуск не может быть повторным");
+
+            // Без видимого окна дедупликация не сработает: ждём его появления.
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut visible = false;
+            while Instant::now() < deadline && !visible {
+                visible = platform
+                    .windows()
+                    .list()
+                    .map(|list| {
+                        list.iter()
+                            .any(|window| window.visible && window.process_id == Some(first.pid))
+                    })
+                    .unwrap_or(false);
+                if !visible {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+            if !visible {
+                let _ = platform.processes().terminate(first.pid, true);
+                eprintln!("пропуск: окно charmap не появилось");
+                return;
+            }
+
+            let second = platform
+                .apps()
+                .launch(&alice_platform::LaunchRequest::new("selftest.charmap"))
+                .expect("второй запуск");
+            assert!(
+                second.reused,
+                "второй запуск должен поднять окно, а не открыть второе"
+            );
+            assert_eq!(second.pid, first.pid, "это должен быть тот же процесс");
+            // Убираем только свой процесс.
+            let _ = platform.processes().terminate(first.pid, true);
+        },
+    );
+}

@@ -71,6 +71,37 @@ pub fn granted_permissions() -> Vec<String> {
     permissions
 }
 
+/// Запуск приложений через платформенный сервис.
+///
+/// Он поднимает окно уже работающей программы вместо второго окна и знает
+/// `pid` запущенного процесса. Если платформа имя не знает, инструмент сам
+/// откатывается на оболочку (`cmd start`).
+struct PlatformAppLauncher;
+
+impl alice_tools::base::AppLauncher for PlatformAppLauncher {
+    fn launch(&self, program: &str) -> Result<alice_tools::base::Launched, String> {
+        let mut platform =
+            alice_platform::Platform::current().map_err(|error| error.to_string())?;
+        let id = format!("app.open:{program}");
+        platform
+            .apps_mut()
+            .register(alice_platform::AppEntry::new(
+                id.clone(),
+                program.to_string(),
+                program.to_string(),
+            ))
+            .map_err(|error| error.to_string())?;
+        let outcome = platform
+            .apps()
+            .launch(&alice_platform::LaunchRequest::new(id))
+            .map_err(|error| error.to_string())?;
+        Ok(alice_tools::base::Launched {
+            pid: outcome.pid,
+            reused: outcome.reused,
+        })
+    }
+}
+
 /// Собрать инструменты, доступные ассистенту.
 ///
 /// Кроме базовых инструментов ядра выдаются инструменты зрения и управления
@@ -91,7 +122,11 @@ pub fn build_tool_bridge_with(
     if let Some(confirmer) = confirmer {
         bridge = bridge.with_confirmer(confirmer);
     }
-    let base = alice_tools::base_contracted_tools(vec![std::env::temp_dir()], std::env::temp_dir());
+    let base = alice_tools::base_contracted_tools_with_app_launcher(
+        vec![std::env::temp_dir()],
+        std::env::temp_dir(),
+        Some(Arc::new(PlatformAppLauncher)),
+    );
     for tool in base {
         bridge
             .register(tool)

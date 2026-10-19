@@ -23,6 +23,8 @@ pub use audit::{AuditLog, AuditRecord};
 pub use contract::{
     ContractedTool, InputSchema, ResourceNeeds, ToolContract, TOOL_CONTRACT_VERSION,
 };
-pub use registry::{base_contracted_tools, build_base_tools};
+pub use registry::{
+    base_contracted_tools, base_contracted_tools_with_app_launcher, build_base_tools,
+};
 pub use safety::{check_path_within, check_schema, parse_args, preflight, Preflight};
 pub use wrapper::{AuditedTool, ToolContext};

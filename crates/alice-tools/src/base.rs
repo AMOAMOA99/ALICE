@@ -28,6 +28,27 @@ use alice_tasks::plan::RiskLevel;
 use crate::contract::{ContractedTool, InputSchema, ResourceNeeds, ToolContract};
 use crate::safety::parse_args;
 
+// ─── запуск приложений ──────────────────────────────────────────────────────
+
+/// Результат запуска приложения.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Launched {
+    /// Идентификатор процесса.
+    pub pid: u32,
+    /// Программа уже работала: окно поднято, второе не открывалось.
+    pub reused: bool,
+}
+
+/// Запуск приложений, который предоставляет платформа.
+///
+/// Инструментам ядра нельзя зависеть от `alice-platform` (граница слоёв):
+/// реализацию передаёт composition root. Платформенный запуск умеет поднимать
+/// окно уже работающей программы, а `cmd start` — нет.
+pub trait AppLauncher: Send + Sync {
+    /// Запустить программу по имени (`notepad.exe`).
+    fn launch(&self, program: &str) -> Result<Launched, String>;
+}
+
 // ─── общие помощники ────────────────────────────────────────────────────────
 
 /// Упаковка будущего: тело инструмента коротко и с `?`;
@@ -233,7 +254,11 @@ pub fn resolve_app_name(name: &str) -> String {
 ///
 /// Запускает программу по имени; привычные названия («калькулятор»,
 /// «браузер») переводит `resolve_app_name`.
-pub struct AppOpenTool;
+#[derive(Default)]
+pub struct AppOpenTool {
+    /// Запуск через платформу; `None` — через оболочку (`cmd start`).
+    pub launcher: Option<std::sync::Arc<dyn AppLauncher>>,
+}
 
 impl AppOpenTool {
     const NAME: &'static str = "app.open";
@@ -251,6 +276,7 @@ impl ToolExecutor for AppOpenTool {
         boxed({
             let args = args.to_string();
             let cancel = cancel.clone();
+            let launcher = self.launcher.clone();
             async move {
                 let map = args_or_fail(&args)?;
                 let Some(name) = str_field(&map, "app") else {
@@ -272,6 +298,25 @@ impl ToolExecutor for AppOpenTool {
                     return Err(OperationResult::cancelled(
                         "запуск приложения отменён до старта",
                     ));
+                }
+                // Платформенный запуск: он поднимает окно уже работающей
+                // программы, а `cmd start` открывает второе. Если платформа
+                // имя не поняла (его знает только оболочка), идём через неё.
+                if let Some(launcher) = &launcher {
+                    match launcher.launch(name) {
+                        Ok(done) if done.reused => {
+                            return Ok(OperationResult::success(format!(
+                                "уже запущено: {name} — окно поднято"
+                            )));
+                        }
+                        Ok(done) => {
+                            return Ok(OperationResult::success(format!(
+                                "запущено: {name} (pid {})",
+                                done.pid
+                            )));
+                        }
+                        Err(_) => {}
+                    }
                 }
                 // Реальный запуск на Windows: cmd /C start "" app
                 #[cfg(windows)]
@@ -957,5 +1002,47 @@ impl ContractedTool for ProcListTool {
     }
     fn describe_action(&self, _args: &str) -> String {
         "БУДЕТ получен снимок списка процессов (только чтение)".to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
+
+    use super::*;
+
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use alice_core::result::OperationStatus;
+
+    /// Платформа сообщает, что программа уже работала.
+    struct ReusedLauncher;
+
+    impl AppLauncher for ReusedLauncher {
+        fn launch(&self, _program: &str) -> Result<Launched, String> {
+            Ok(Launched {
+                pid: 4242,
+                reused: true,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn app_open_reports_reused_window_instead_of_second_launch() {
+        let started = Instant::now();
+        let tool = AppOpenTool {
+            launcher: Some(Arc::new(ReusedLauncher)),
+        };
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(5),
+            tool.execute(r#"{"app":"notepad.exe"}"#, &CancellationToken::new()),
+        )
+        .await
+        .expect("верхняя граница времени");
+        assert_eq!(outcome.status, OperationStatus::Ok);
+        let text = outcome.data.unwrap_or_default();
+        assert!(text.contains("окно поднято"), "{text}");
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 }

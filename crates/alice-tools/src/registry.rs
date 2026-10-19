@@ -28,10 +28,22 @@ pub fn base_contracted_tools(
     read_roots: Vec<PathBuf>,
     notes_dir: PathBuf,
 ) -> Vec<std::sync::Arc<dyn ContractedTool>> {
+    base_contracted_tools_with_app_launcher(read_roots, notes_dir, None)
+}
+
+/// То же, но `app.open` запускает через платформу.
+///
+/// Платформенный запуск поднимает окно уже работающей программы, а не
+/// открывает второе; без него остаётся оболочка (`cmd start`).
+pub fn base_contracted_tools_with_app_launcher(
+    read_roots: Vec<PathBuf>,
+    notes_dir: PathBuf,
+    launcher: Option<std::sync::Arc<dyn crate::base::AppLauncher>>,
+) -> Vec<std::sync::Arc<dyn ContractedTool>> {
     vec![
         std::sync::Arc::new(TimeTool),
         std::sync::Arc::new(SysInfoTool),
-        std::sync::Arc::new(AppOpenTool),
+        std::sync::Arc::new(AppOpenTool { launcher }),
         std::sync::Arc::new(UrlOpenTool),
         std::sync::Arc::new(FileFindTool {
             read_roots: read_roots.clone(),
@@ -63,7 +75,7 @@ pub fn build_base_tools(
     let contracted: Vec<Arc<dyn ContractedTool>> = vec![
         Arc::new(TimeTool),
         Arc::new(SysInfoTool),
-        Arc::new(AppOpenTool),
+        Arc::new(AppOpenTool::default()),
         Arc::new(UrlOpenTool),
         Arc::new(FileFindTool {
             read_roots: read_roots.clone(),

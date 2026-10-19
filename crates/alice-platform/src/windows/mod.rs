@@ -26,6 +26,34 @@ pub use tesseract::TesseractOcrService;
 pub use uia::PythonUiAutomation;
 pub use win32::{dpi_awareness, ensure_dpi_awareness, virtual_screen, DpiAwareness, RawWindow};
 
+use std::path::Path;
+
+/// Поднять окно уже запущенной программы.
+///
+/// Возвращает `pid` работающего процесса, если нашлось его видимое окно.
+/// Нужно, чтобы второй `app.open` не открывал второе окно, а показывал
+/// существующее. Окно поднимается по возможности: если система не отдала
+/// фокус (foreground lock), процесс всё равно считается работающим.
+pub fn focus_running_app(program: &Path) -> Option<u32> {
+    let name = program.file_name()?.to_string_lossy().to_lowercase();
+    let system = sysinfo::System::new_all();
+    let pids: Vec<u32> = system
+        .processes()
+        .iter()
+        .filter(|(_, process)| process.name().to_string_lossy().to_lowercase() == name)
+        .map(|(pid, _)| pid.as_u32())
+        .collect();
+    if pids.is_empty() {
+        return None;
+    }
+    let windows = win32::enumerate_windows().ok()?;
+    let found = windows
+        .iter()
+        .find(|window| window.visible && pids.contains(&window.process_id))?;
+    let _ = win32::focus_window(found.id);
+    Some(found.process_id)
+}
+
 use crate::error::{PlatformError, Result};
 use crate::traits::{
     validate_percent, AudioCapture, AudioService, HotkeyRegistration, HotkeyService, HotkeySpec,

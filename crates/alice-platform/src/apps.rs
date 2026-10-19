@@ -147,6 +147,19 @@ impl AppService for CommandAppService {
 
     fn launch(&self, request: &LaunchRequest) -> Result<LaunchOutcome> {
         let (entry, mut command) = self.build(request)?;
+        // Второй запуск без аргументов не должен открывать второе окно:
+        // поднимаем окно уже работающей программы (Windows). С аргументами
+        // смысл запуска другой — там дедупликация не применяется.
+        if request.args.is_empty() {
+            #[cfg(windows)]
+            if let Some(pid) = crate::windows::focus_running_app(&entry.program) {
+                return Ok(LaunchOutcome {
+                    pid,
+                    exit_code: None,
+                    reused: true,
+                });
+            }
+        }
         let mut child = command.spawn().map_err(|error| {
             if error.kind() == std::io::ErrorKind::NotFound {
                 PlatformError::not_found(format!(
@@ -166,12 +179,14 @@ impl AppService for CommandAppService {
             return Ok(LaunchOutcome {
                 pid,
                 exit_code: None,
+                reused: false,
             });
         }
         let code = wait_with_timeout(&mut child, self.wait_timeout)?;
         Ok(LaunchOutcome {
             pid,
             exit_code: Some(code),
+            reused: false,
         })
     }
 }
