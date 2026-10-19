@@ -2903,6 +2903,14 @@ fn fast_command(text: &str) -> Option<String> {
         _ => {}
     }
 
+    // Музыка и звук - это одна клавиша, модель здесь не нужна.
+    if let Some((key, action)) = media_command(&lower) {
+        return Some(press_keys(key, 1, action));
+    }
+    if let Some((key, steps, action)) = volume_command(&lower) {
+        return Some(press_keys(key, steps, action));
+    }
+
     // «открой сайт youtube.com» / «открой страницу ...»
     if let Some(rest) = lower
         .strip_prefix("открой сайт ")
@@ -2927,6 +2935,9 @@ fn fast_command(text: &str) -> Option<String> {
     }
     if is_known_app(rest) {
         return Some(fast_app(rest));
+    }
+    if let Some(folder) = known_folder(rest) {
+        return Some(fast_folder(rest, folder));
     }
     None
 }
@@ -3032,6 +3043,77 @@ fn clock_minutes(text: &str) -> String {
         (Some(hour), Some(minute)) => format!("{hour}:{minute}"),
         _ => text.to_string(),
     }
+}
+
+/// Медиа-команды: (виртуальная клавиша Windows, что делаем).
+fn media_command(name: &str) -> Option<(u16, &'static str)> {
+    Some(match name {
+        "пауза" | "продолжи" | "играй" | "плей" | "play" | "pause" | "resume" => {
+            (0xB3, "Пауза / продолжить")
+        }
+        "следующий трек" | "дальше" | "следующая песня" | "next track" | "next" => {
+            (0xB0, "Следующий трек")
+        }
+        "предыдущий трек" | "назад трек" | "предыдущая песня" | "previous track" | "previous" => {
+            (0xB1, "Предыдущий трек")
+        }
+        "выключи звук" | "без звука" | "mute" => (0xAD, "Звук выключен"),
+        _ => return None,
+    })
+}
+
+/// Громкость: (клавиша, сколько раз нажать, что делаем).
+fn volume_command(name: &str) -> Option<(u16, usize, &'static str)> {
+    Some(match name {
+        "тише" | "сделай тише" | "убавь звук" | "volume down" => {
+            (0xAE, 6, "Тише")
+        }
+        "громче" | "сделай громче" | "прибавь звук" | "volume up" => {
+            (0xAF, 6, "Громче")
+        }
+        _ => return None,
+    })
+}
+
+/// Папка пользователя, которую можно открыть одной командой.
+fn known_folder(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "загрузки" | "загрузка" | "downloads" => "Downloads",
+        "документы" | "documents" => "Documents",
+        "картинки" | "изображения" | "pictures" => "Pictures",
+        "музыка" | "music" => "Music",
+        "видео" | "videos" => "Videos",
+        "рабочий стол" | "desktop" => "Desktop",
+        _ => return None,
+    })
+}
+
+fn fast_folder(name: &str, folder: &str) -> String {
+    let Some(profile) = std::env::var_os("USERPROFILE") else {
+        return "Не удалось определить папку пользователя".to_string();
+    };
+    let path = std::path::Path::new(&profile).join(folder);
+    match fast_launch(&path.to_string_lossy()) {
+        Ok(()) => format!("Открываю папку «{name}»."),
+        Err(reason) => format!("Не удалось открыть «{name}»: {reason}"),
+    }
+}
+
+/// Нажать клавишу (или несколько раз) без окна консоли.
+fn press_keys(key: u16, times: usize, action: &str) -> String {
+    let platform = match alice_platform::Platform::current() {
+        Ok(platform) => platform,
+        Err(error) => return format!("Не удалось: {error}"),
+    };
+    for _ in 0..times {
+        if let Err(error) = platform
+            .input()
+            .perform(&alice_platform::InputAction::KeyPress { key })
+        {
+            return format!("Не удалось: {error}");
+        }
+    }
+    format!("{action}: готово.")
 }
 
 fn stop_speech() {
@@ -3156,5 +3238,33 @@ mod fast_command_tests {
         assert!(is_known_app("калькулятор"));
         assert!(is_known_app("блокнот"));
         assert!(!is_known_app("фотошоп"));
+    }
+}
+
+#[cfg(test)]
+mod fast_extra_tests {
+    #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    #[test]
+    fn media_and_folder_commands_are_classified_within_a_second() {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let media = media_command("пауза").map(|(key, _)| key);
+            let volume = volume_command("тише").map(|(key, steps, _)| (key, steps));
+            let folder = known_folder("загрузки").map(str::to_string);
+            let _ = tx.send((media, volume, folder));
+        });
+        let (media, volume, folder) = rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("классификация за 1 с");
+        assert_eq!(media, Some(0xB3));
+        assert_eq!(volume, Some((0xAE, 6)));
+        assert_eq!(folder.as_deref(), Some("Downloads"));
+        assert!(media_command("расскажи анекдот").is_none());
+        assert!(volume_command("громкость 50").is_none());
+        assert!(known_folder("фотошоп").is_none());
     }
 }

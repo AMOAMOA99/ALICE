@@ -173,7 +173,7 @@ fn collect(memory_path: &std::path::Path) -> Metrics {
     }
 
     // GPU опрашиваем реже: `nvidia-smi` — отдельный процесс.
-    // `nvidia-smi` — отдельный процесс, поэтому кэшируем на 30 секунд.
+    // `nvidia-smi` — отдельный процесс, поэтому кэшируем на 3 секунды: загрузка GPU меняется быстро.
     if started.elapsed() < Duration::from_millis(400) {
         if let Some((name, total, used, ratio)) = cached_gpu() {
             metrics.gpu = Some(name);
@@ -197,7 +197,7 @@ fn cached_gpu() -> Option<(String, Option<f64>, Option<f64>, f32)> {
     let cache = CACHE.get_or_init(|| std::sync::Mutex::new(None));
     let mut guard = cache.lock().unwrap_or_else(|poison| poison.into_inner());
     if let Some((at, value)) = guard.as_ref() {
-        if at.elapsed() < Duration::from_secs(30) {
+        if at.elapsed() < Duration::from_secs(3) {
             return value.clone();
         }
     }
