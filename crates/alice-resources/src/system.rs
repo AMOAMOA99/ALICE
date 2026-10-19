@@ -17,6 +17,10 @@ pub struct GpuInfo {
     pub name: String,
     /// VRAM, если её можно определить.
     pub vram_bytes: Option<u64>,
+    /// Занятая VRAM, если драйвер её сообщает.
+    pub used_vram_bytes: Option<u64>,
+    /// Загрузка GPU, проценты (0..100), если драйвер её сообщает.
+    pub utilization_pct: Option<u32>,
 }
 
 /// Снимок ресурсов машины.
@@ -103,9 +107,11 @@ impl SystemSnapshot {
 /// формат — `None`. Вызывается только при снятии снимка (перед запуском
 /// тяжёлого компонента), а не в цикле.
 pub fn detect_gpu() -> Option<GpuInfo> {
-    let output = std::process::Command::new("nvidia-smi")
+    let mut command = std::process::Command::new("nvidia-smi");
+    hide_console(&mut command);
+    let output = command
         .args([
-            "--query-gpu=name,memory.total",
+            "--query-gpu=name,memory.total,memory.used,utilization.gpu",
             "--format=csv,noheader,nounits",
         ])
         .output()
@@ -118,17 +124,42 @@ pub fn detect_gpu() -> Option<GpuInfo> {
 
 fn parse_nvidia_smi(text: &str) -> Option<GpuInfo> {
     let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
-    let (name, memory) = line.rsplit_once(',')?;
-    let name = name.trim();
-    let memory_mib: u64 = memory.trim().parse().ok()?;
+    // Поддерживаем и старый формат (name, memory.total), и полный
+    // (name, memory.total, memory.used, utilization.gpu).
+    let parts: Vec<&str> = line.split(',').map(str::trim).collect();
+    if parts.len() < 2 {
+        return None;
+    }
+    let name = parts[0];
+    let memory_mib: u64 = parts[1].parse().ok()?;
     if name.is_empty() || memory_mib == 0 {
         return None;
     }
+    let used_vram_bytes = parts
+        .get(2)
+        .and_then(|value| value.parse::<u64>().ok())
+        .map(|mib| mib * 1024 * 1024);
+    let utilization_pct = parts
+        .get(3)
+        .and_then(|value| value.parse::<u32>().ok())
+        .map(|value| value.min(100));
     Some(GpuInfo {
         name: name.to_string(),
         vram_bytes: Some(memory_mib * 1024 * 1024),
+        used_vram_bytes,
+        utilization_pct,
     })
 }
+
+/// Скрыть окно консоли у дочернего процесса.
+#[cfg(windows)]
+fn hide_console(command: &mut std::process::Command) {
+    use std::os::windows::process::CommandExt;
+    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+}
+
+#[cfg(not(windows))]
+fn hide_console(_command: &mut std::process::Command) {}
 
 #[cfg(test)]
 mod tests {
@@ -156,6 +187,28 @@ mod tests {
             assert!(gpu.vram_bytes.unwrap_or(0) > 0);
         }
         assert!(snap.captured_at_millis > 0);
+    }
+
+    #[test]
+    fn nvidia_smi_utilization_is_parsed_within_a_second() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let parsed = parse_nvidia_smi("RTX 3060, 12288, 1024, 37\n");
+            let _ = tx.send(parsed);
+        });
+        let parsed = rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("разбор nvidia-smi за 1 с")
+            .expect("GPU");
+        assert_eq!(parsed.used_vram_bytes, Some(1024 * 1024 * 1024));
+        assert_eq!(parsed.utilization_pct, Some(37));
+        // Старый формат тоже должен читаться.
+        let legacy = parse_nvidia_smi("RTX 3060, 12288\n").expect("GPU");
+        assert_eq!(legacy.utilization_pct, None);
+        assert_eq!(legacy.used_vram_bytes, None);
     }
 
     #[test]

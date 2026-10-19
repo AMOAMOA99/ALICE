@@ -12,6 +12,16 @@ use std::time::{Duration, Instant};
 use crate::web::WebError;
 
 /// Верхняя граница команды разработки.
+/// Скрыть окно консоли у дочернего процесса.
+#[cfg(windows)]
+fn hide_console(command: &mut std::process::Command) {
+    use std::os::windows::process::CommandExt;
+    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+}
+
+#[cfg(not(windows))]
+fn hide_console(_command: &mut std::process::Command) {}
+
 const DEV_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Разрешённая команда.
@@ -96,7 +106,9 @@ impl DevAgent {
     pub fn run(&self, command: DevCommand) -> Result<DevOutcome, WebError> {
         let (program, args) = command.args();
         let started = Instant::now();
-        let mut child = Command::new(program)
+        let mut process_command = Command::new(program);
+        hide_console(&mut process_command);
+        let mut child = process_command
             .args(args)
             .current_dir(&self.root)
             .stdin(std::process::Stdio::null())

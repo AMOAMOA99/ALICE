@@ -17,6 +17,16 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 /// Встроенные воркеры.
+/// Скрыть окно консоли у дочернего процесса.
+#[cfg(windows)]
+fn hide_console(command: &mut std::process::Command) {
+    use std::os::windows::process::CommandExt;
+    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+}
+
+#[cfg(not(windows))]
+fn hide_console(_command: &mut std::process::Command) {}
+
 const BROWSER_SCRIPT: &str = include_str!("../../../services/browser/browser_worker.py");
 const DOCUMENT_SCRIPT: &str = include_str!("../../../services/documents/document_worker.py");
 
@@ -69,7 +79,9 @@ struct Worker {
 
 impl Worker {
     fn start(python: &OsString, script: &std::path::Path, what: &str) -> Result<Self, WebError> {
-        let mut child = Command::new(python)
+        let mut process_command = Command::new(python);
+        hide_console(&mut process_command);
+        let mut child = process_command
             .arg("-u")
             .arg(script)
             .stdin(Stdio::piped())

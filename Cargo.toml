@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/alice-core", "crates/alice-cli", "crates/alice-events", "crates/alice-modules", "crates/alice-services", "crates/alice-tasks", "crates/alice-tools", "crates/alice-resources", "crates/alice-fault", "crates/alice-memory", "crates/alice-intent", "crates/alice-plugins", "crates/alice-platform", "crates/alice-ai", "crates/alice-voice", "crates/alice-autonomy", "crates/alice-security", "crates/alice-ui"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.75"
 license = "MIT"
@@ -35,5 +35,8 @@ expect_used = "warn"
 
 
 [profile.release]
-lto = "thin"
+# Полный LTO + удаление символов заметно уменьшают exe: код egui и
+# llama-клиента иначе тащит отладочные имена и неиспользуемые копии.
+lto = "fat"
 codegen-units = 1
+strip = true

@@ -23,6 +23,16 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// Скрыть окно консоли у дочернего процесса.
+#[cfg(windows)]
+fn hide_console(command: &mut std::process::Command) {
+    use std::os::windows::process::CommandExt;
+    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+}
+
+#[cfg(not(windows))]
+fn hide_console(_command: &mut std::process::Command) {}
+
 use crate::error::{PlatformError, Result};
 use crate::traits::{SpeechRequest, SpeechService, SpeechVoice};
 
@@ -187,7 +197,9 @@ impl SpeechService for PiperSpeechService {
         };
         // Piper: length_scale — длительность, обратная скорости.
         let length_scale = 1.0 / f64::from(request.rate);
-        let mut child = Command::new(&self.executable)
+        let mut command = Command::new(&self.executable);
+        hide_console(&mut command);
+        let mut child = command
             .arg("-m")
             .arg(&self.model)
             .arg("-c")
@@ -509,6 +521,7 @@ fn run_powershell_script(script: &str, arguments: &[String], timeout: Duration) 
 
 fn run_powershell_file(path: &Path, arguments: &[String], timeout: Duration) -> Result<Output> {
     let mut command = Command::new("powershell.exe");
+    hide_console(&mut command);
     command
         .arg("-NoProfile")
         .arg("-NonInteractive")

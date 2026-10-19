@@ -11,6 +11,16 @@ use std::time::{Duration, Instant};
 use crate::web::WebError;
 
 /// Верхняя граница `winget`.
+/// Скрыть окно консоли у дочернего процесса.
+#[cfg(windows)]
+fn hide_console(command: &mut std::process::Command) {
+    use std::os::windows::process::CommandExt;
+    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+}
+
+#[cfg(not(windows))]
+fn hide_console(_command: &mut std::process::Command) {}
+
 const WINGET_TIMEOUT: Duration = Duration::from_secs(180);
 
 /// Найденный пакет.
@@ -142,7 +152,9 @@ impl Installer {
 }
 
 fn run(executable: &str, args: &[&str], timeout: Duration) -> Result<Output, String> {
-    let mut child = Command::new(executable)
+    let mut process_command = Command::new(executable);
+    hide_console(&mut process_command);
+    let mut child = process_command
         .args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())

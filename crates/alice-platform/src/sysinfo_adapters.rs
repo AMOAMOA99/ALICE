@@ -18,6 +18,44 @@ fn sysinfo_pid(value: u32) -> Pid {
 }
 
 /// Снимок состояния процессов.
+/// Текущая загрузка CPU, 0..100.
+///
+/// `sysinfo` считает загрузку между двумя опросами, поэтому держим один
+/// `System` на всё приложение и обновляем его не чаще минимального
+/// интервала. Первый вызов возвращает 0 - это честно, а не «примерно».
+fn cpu_usage() -> u32 {
+    use std::sync::{Mutex, OnceLock};
+    use std::time::Instant;
+
+    struct State {
+        system: System,
+        last: Option<Instant>,
+        value: f32,
+    }
+
+    static STATE: OnceLock<Mutex<State>> = OnceLock::new();
+    let state = STATE.get_or_init(|| {
+        Mutex::new(State {
+            system: System::new(),
+            last: None,
+            value: 0.0,
+        })
+    });
+    let Ok(mut state) = state.lock() else {
+        return 0;
+    };
+    let due = state
+        .last
+        .map(|at| at.elapsed() >= sysinfo::MINIMUM_CPU_UPDATE_INTERVAL)
+        .unwrap_or(true);
+    if due {
+        state.system.refresh_cpu_usage();
+        state.value = state.system.global_cpu_usage();
+        state.last = Some(Instant::now());
+    }
+    state.value.round().clamp(0.0, 100.0) as u32
+}
+
 fn snapshot() -> System {
     let mut system = System::new_all();
     system.refresh_processes(ProcessesToUpdate::All, true);
@@ -108,6 +146,7 @@ impl SystemInfoService for SysinfoSystemService {
             os_version: System::os_version().unwrap_or_else(|| "неизвестно".to_string()),
             hostname: System::host_name().unwrap_or_else(|| "неизвестно".to_string()),
             cpu_count: system.cpus().len(),
+            cpu_usage_pct: cpu_usage(),
             total_memory: system.total_memory(),
             available_memory: system.available_memory(),
             uptime_secs: System::uptime(),
@@ -159,6 +198,24 @@ mod tests {
             .terminate(std::process::id(), false)
             .expect_err("себя завершать нельзя");
         assert!(matches!(error, PlatformError::Denied(_)), "{error}");
+    }
+
+    #[test]
+    fn cpu_usage_is_a_percentage_within_bounds() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            // Первый замер задаёт базу, второй возвращает реальную загрузку.
+            let _ = cpu_usage();
+            std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
+            let _ = tx.send(cpu_usage());
+        });
+        let value = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("загрузка CPU за 2 с");
+        assert!(value <= 100, "загрузка вне диапазона: {value}");
     }
 
     #[test]

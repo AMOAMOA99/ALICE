@@ -209,6 +209,8 @@ pub struct SystemInfo {
     pub hostname: String,
     /// Число логических процессоров.
     pub cpu_count: usize,
+    /// Текущая загрузка CPU, 0..100.
+    pub cpu_usage_pct: u32,
     /// Всего памяти, байт.
     pub total_memory: u64,
     /// Доступно памяти, байт.

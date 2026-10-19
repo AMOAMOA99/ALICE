@@ -230,6 +230,8 @@ mod tests {
             gpu: vram.map(|vram_bytes| GpuInfo {
                 name: "GPU".into(),
                 vram_bytes: Some(vram_bytes),
+                used_vram_bytes: None,
+                utilization_pct: None,
             }),
             captured_at_millis: 0,
         }

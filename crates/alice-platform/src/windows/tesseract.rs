@@ -13,6 +13,16 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+/// Скрыть окно консоли у дочернего процесса.
+#[cfg(windows)]
+fn hide_console(command: &mut std::process::Command) {
+    use std::os::windows::process::CommandExt;
+    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+}
+
+#[cfg(not(windows))]
+fn hide_console(_command: &mut std::process::Command) {}
+
 use crate::error::{PlatformError, Result};
 use crate::traits::{OcrService, OcrText, OcrWord};
 
@@ -84,7 +94,9 @@ impl TesseractOcrService {
     pub fn recognize_file(&self, path: &Path, language: &str) -> Result<OcrText> {
         let output_base =
             std::env::temp_dir().join(format!("alice-ocr-{}-{}", std::process::id(), next_id()));
-        let mut child = Command::new(&self.executable)
+        let mut command = Command::new(&self.executable);
+        hide_console(&mut command);
+        let mut child = command
             .arg(path)
             .arg(&output_base)
             .arg("-l")
@@ -167,7 +179,9 @@ impl TesseractOcrService {
 
 impl OcrService for TesseractOcrService {
     fn languages(&self) -> Result<Vec<String>> {
-        let output = Command::new(&self.executable)
+        let mut command = Command::new(&self.executable);
+        hide_console(&mut command);
+        let output = command
             .arg("--tessdata-dir")
             .arg(&self.tessdata)
             .arg("--list-langs")

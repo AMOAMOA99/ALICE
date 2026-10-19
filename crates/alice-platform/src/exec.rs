@@ -63,6 +63,7 @@ pub fn run_with_env(
         ));
     }
     let mut command = Command::new(program);
+    hide_console(&mut command);
     command.args(args);
     for (name, value) in envs {
         command.env(name, value);
@@ -135,6 +136,16 @@ fn read_stream(stream: Option<impl Read>) -> String {
     let _ = stream.read_to_string(&mut buffer);
     buffer
 }
+
+/// Скрыть окно консоли у дочернего процесса.
+#[cfg(windows)]
+fn hide_console(command: &mut std::process::Command) {
+    use std::os::windows::process::CommandExt;
+    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+}
+
+#[cfg(not(windows))]
+fn hide_console(_command: &mut std::process::Command) {}
 
 #[cfg(test)]
 mod tests {

@@ -16,6 +16,17 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// Имя переменной с путём к `llama-server`.
+/// Скрыть окно консоли у дочернего процесса.
+#[cfg(windows)]
+fn hide_console(command: &mut std::process::Command) {
+    use std::os::windows::process::CommandExt;
+    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+}
+
+#[cfg(not(windows))]
+fn hide_console(_command: &mut std::process::Command) {}
+
+/// Скрыть окно консоли у дочернего процесса.
 pub const SERVER_ENV: &str = "ALICE_LLAMA_SERVER";
 /// Имя переменной с каталогом моделей.
 pub const MODELS_ENV: &str = "ALICE_MODEL_DIR";
@@ -221,6 +232,7 @@ impl LlamaServer {
         let use_gpu = fits_vram(spec, snapshot);
 
         let mut command = Command::new(runtime.server());
+        hide_console(&mut command);
         command
             .arg("-m")
             .arg(&model_path)
@@ -354,6 +366,8 @@ mod tests {
             gpu: vram.map(|vram_bytes| GpuInfo {
                 name: "GPU".into(),
                 vram_bytes: Some(vram_bytes),
+                used_vram_bytes: None,
+                utilization_pct: None,
             }),
             captured_at_millis: 0,
         }

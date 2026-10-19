@@ -19,6 +19,34 @@ use crate::contract::ContractedTool;
 use crate::wrapper::{AuditedTool, ToolContext};
 
 /// Полный набор базовых инструментов, обёрнутый общим контуром.
+/// Инструменты в том виде, в котором их ждёт `alice_ai::tools::ToolBridge`.
+///
+/// `build_base_tools` оборачивает их в `AuditedTool` для планировщика
+/// задач; здесь нужен исходный контракт, чтобы модель могла вызывать
+/// инструменты напрямую и получать результат.
+pub fn base_contracted_tools(
+    read_roots: Vec<PathBuf>,
+    notes_dir: PathBuf,
+) -> Vec<std::sync::Arc<dyn ContractedTool>> {
+    vec![
+        std::sync::Arc::new(TimeTool),
+        std::sync::Arc::new(SysInfoTool),
+        std::sync::Arc::new(AppOpenTool),
+        std::sync::Arc::new(UrlOpenTool),
+        std::sync::Arc::new(FileFindTool {
+            read_roots: read_roots.clone(),
+        }),
+        std::sync::Arc::new(DocReadTool { read_roots }),
+        std::sync::Arc::new(NoteCreateTool { notes_dir }),
+        std::sync::Arc::new(VolumeSetTool),
+        std::sync::Arc::new(ProcListTool),
+    ]
+}
+
+/// Собрать набор базовых инструментов, доступных ядру.
+///
+/// Инструменты оборачиваются в `AuditedTool`: каждое действие попадает
+/// в журнал аудита.
 pub fn build_base_tools(
     read_roots: Vec<PathBuf>,
     notes_dir: PathBuf,

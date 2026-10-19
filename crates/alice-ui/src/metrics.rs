@@ -18,6 +18,8 @@ pub struct Metrics {
     pub ram_total_gib: f64,
     /// Ядер CPU.
     pub cpu_cores: usize,
+    /// Текущая загрузка CPU, 0..1.
+    pub cpu_ratio: f32,
     /// Занятое и общее место на дисках, ГиБ.
     pub disk_used_gib: f64,
     pub disk_total_gib: f64,
@@ -31,6 +33,10 @@ pub struct Metrics {
     /// GPU и объём VRAM.
     pub gpu: Option<String>,
     pub vram_gib: Option<f64>,
+    /// Занятая VRAM, ГиБ.
+    pub vram_used_gib: Option<f64>,
+    /// Текущая загрузка GPU, 0..1.
+    pub gpu_ratio: f32,
     /// Текущий медиасеанс.
     pub now_playing: Option<NowPlaying>,
 }
@@ -69,11 +75,13 @@ impl Metrics {
         self.gpu.clone().unwrap_or_else(|| "недоступен".to_string())
     }
 
-    /// Текст VRAM.
+    /// Текст VRAM: занято / всего, если драйвер сообщает занятое.
     pub fn vram_text(&self) -> String {
-        self.vram_gib
-            .map(|gib| format!("{gib:.1} ГиБ"))
-            .unwrap_or_else(|| "н/д".to_string())
+        match (self.vram_used_gib, self.vram_gib) {
+            (Some(used), Some(total)) => format!("{used:.1} / {total:.1} ГиБ"),
+            (None, Some(total)) => format!("{total:.1} ГиБ"),
+            _ => "н/д".to_string(),
+        }
     }
 }
 
@@ -138,6 +146,7 @@ fn collect(memory_path: &std::path::Path) -> Metrics {
         let available = info.available_memory as f64 / 1024.0 / 1024.0 / 1024.0;
         metrics.ram_used_gib = (metrics.ram_total_gib - available).max(0.0);
         metrics.cpu_cores = info.cpu_count;
+        metrics.cpu_ratio = info.cpu_usage_pct as f32 / 100.0;
         let total: u64 = info.disks.iter().map(|disk| disk.total).sum();
         let free: u64 = info.disks.iter().map(|disk| disk.available).sum();
         metrics.disk_total_gib = total as f64 / 1024.0 / 1024.0 / 1024.0;
@@ -166,9 +175,11 @@ fn collect(memory_path: &std::path::Path) -> Metrics {
     // GPU опрашиваем реже: `nvidia-smi` — отдельный процесс.
     // `nvidia-smi` — отдельный процесс, поэтому кэшируем на 30 секунд.
     if started.elapsed() < Duration::from_millis(400) {
-        if let Some((name, vram)) = cached_gpu() {
+        if let Some((name, total, used, ratio)) = cached_gpu() {
             metrics.gpu = Some(name);
-            metrics.vram_gib = vram;
+            metrics.vram_gib = total;
+            metrics.vram_used_gib = used;
+            metrics.gpu_ratio = ratio;
         }
     }
 
@@ -177,10 +188,11 @@ fn collect(memory_path: &std::path::Path) -> Metrics {
 }
 
 /// Кэш сведений о GPU: (название, VRAM ГиБ).
-type GpuCache = std::sync::Mutex<Option<(Instant, Option<(String, Option<f64>)>)>>;
+type GpuCache =
+    std::sync::Mutex<Option<(Instant, Option<(String, Option<f64>, Option<f64>, f32)>)>>;
 
 /// Прочитать GPU из кэша или опросить систему заново.
-fn cached_gpu() -> Option<(String, Option<f64>)> {
+fn cached_gpu() -> Option<(String, Option<f64>, Option<f64>, f32)> {
     static CACHE: std::sync::OnceLock<GpuCache> = std::sync::OnceLock::new();
     let cache = CACHE.get_or_init(|| std::sync::Mutex::new(None));
     let mut guard = cache.lock().unwrap_or_else(|poison| poison.into_inner());
@@ -195,6 +207,9 @@ fn cached_gpu() -> Option<(String, Option<f64>)> {
             gpu.name.clone(),
             gpu.vram_bytes
                 .map(|bytes| bytes as f64 / 1024.0 / 1024.0 / 1024.0),
+            gpu.used_vram_bytes
+                .map(|bytes| bytes as f64 / 1024.0 / 1024.0 / 1024.0),
+            gpu.utilization_pct.unwrap_or(0) as f32 / 100.0,
         )
     });
     *guard = Some((Instant::now(), value.clone()));

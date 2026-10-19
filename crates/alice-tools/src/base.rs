@@ -208,7 +208,31 @@ pub fn is_safe_executable_name(name: &str) -> bool {
     !n.chars().any(char::is_whitespace)
 }
 
-/// Инструмент «открыть приложение» (реальный запуск процесса).
+/// Привычное название программы -> то, что понимает Windows.
+///
+/// Модель часто просит «калькулятор» или «браузер», а `start` ищет
+/// исполняемый файл по имени. Без перевода такие запросы не запускались.
+pub fn resolve_app_name(name: &str) -> String {
+    let key = name.trim().to_lowercase();
+    match key.as_str() {
+        "калькулятор" | "calculator" => "calc".to_string(),
+        "блокнот" | "notepad" => "notepad".to_string(),
+        "браузер" | "browser" | "интернет" | "internet" => "about:blank".to_string(),
+        "проводник" | "explorer" | "файлы" | "files" => "explorer".to_string(),
+        "paint" | "пейнт" | "рисование" => "mspaint".to_string(),
+        "word" | "ворд" => "winword".to_string(),
+        "excel" | "эксель" => "excel".to_string(),
+        "терминал" | "terminal" | "консоль" => "wt".to_string(),
+        "настройки" | "settings" => "ms-settings:".to_string(),
+        "диспетчер задач" | "task manager" => "taskmgr".to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// Инструмент <открыть приложение>.
+///
+/// Запускает программу по имени; привычные названия («калькулятор»,
+/// «браузер») переводит `resolve_app_name`.
 pub struct AppOpenTool;
 
 impl AppOpenTool {
@@ -235,6 +259,9 @@ impl ToolExecutor for AppOpenTool {
                         "нет поля 'app'",
                     ));
                 };
+                // «Калькулятор» и «браузер» переводим в реальные имена.
+                let name = resolve_app_name(name);
+                let name = name.as_str();
                 if !is_safe_executable_name(name) {
                     return Err(OperationResult::failure(
                         "имя приложения отклонено проверкой безопасности",
@@ -249,11 +276,21 @@ impl ToolExecutor for AppOpenTool {
                 // Реальный запуск на Windows: cmd /C start "" app
                 #[cfg(windows)]
                 {
-                    let spawned = std::process::Command::new("cmd")
+                    use std::os::windows::process::CommandExt;
+                    let started = std::process::Command::new("cmd")
                         .args(["/C", "start", "", name])
-                        .spawn();
-                    match spawned {
-                        Ok(_) => Ok(OperationResult::success(format!("запущено: {name}"))),
+                        // CREATE_NO_WINDOW: иначе рядом вспыхивает окно.
+                        .creation_flags(0x0800_0000)
+                        .stdin(std::process::Stdio::null())
+                        .output();
+                    match started {
+                        Ok(output) if output.status.success() => {
+                            Ok(OperationResult::success(format!("запущено: {name}")))
+                        }
+                        Ok(output) => Ok(OperationResult::failure(
+                            format!("не удалось запустить '{name}'"),
+                            String::from_utf8_lossy(&output.stderr).trim().to_string(),
+                        )),
                         Err(e) => Ok(OperationResult::failure(
                             format!("не удалось запустить '{name}'"),
                             e.to_string(),
@@ -351,8 +388,11 @@ impl ToolExecutor for UrlOpenTool {
                 }
                 #[cfg(windows)]
                 {
+                    use std::os::windows::process::CommandExt;
                     let spawned = std::process::Command::new("cmd")
                         .args(["/C", "start", "", url])
+                        // CREATE_NO_WINDOW: иначе рядом вспыхивает окно.
+                        .creation_flags(0x0800_0000)
                         .spawn();
                     match spawned {
                         Ok(_) => Ok(OperationResult::success("URL передан браузеру".to_string())),

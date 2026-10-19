@@ -194,6 +194,7 @@ impl ProcessRunner {
     fn spawn(&mut self) -> Result<(), PluginError> {
         let grants: Vec<&str> = self.ctx.grants().iter().map(|c| c.as_str()).collect();
         let mut command = Command::new(&self.spec.command);
+        hide_console(&mut command);
         command
             .args(&self.spec.args)
             // Окружение очищено: секреты и переменные ядра не наследуются.
@@ -413,6 +414,16 @@ impl Drop for ProcessRunner {
         self.kill();
     }
 }
+
+/// Скрыть окно консоли у дочернего процесса.
+#[cfg(windows)]
+fn hide_console(command: &mut std::process::Command) {
+    use std::os::windows::process::CommandExt;
+    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+}
+
+#[cfg(not(windows))]
+fn hide_console(_command: &mut std::process::Command) {}
 
 #[cfg(test)]
 mod tests {

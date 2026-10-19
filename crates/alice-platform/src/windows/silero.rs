@@ -19,6 +19,18 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
+/// Скрыть окно консоли у дочернего процесса.
+///
+/// Приложение оконное, но `python.exe`, `piper.exe` и `tesseract.exe` —
+/// консольные: без этого флага каждое открывало чёрное окно, и они
+/// появлялись постоянно при перезапуске воркеров.
+#[cfg(windows)]
+fn hide_console(command: &mut std::process::Command) {
+    use std::os::windows::process::CommandExt;
+    // CREATE_NO_WINDOW = 0x0800_0000
+    command.creation_flags(0x0800_0000);
+}
+
 use crate::error::{PlatformError, Result};
 use crate::traits::{SpeechRequest, SpeechService, SpeechVoice};
 
@@ -153,7 +165,9 @@ impl SileroSpeechService {
                 format!("воркер не найден: {}", self.script.display()),
             ));
         }
-        let mut child = Command::new(&self.python)
+        let mut command = Command::new(&self.python);
+        hide_console(&mut command);
+        let mut child = command
             .arg("-u")
             .arg(&self.script)
             .stdin(Stdio::piped())

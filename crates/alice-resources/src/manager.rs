@@ -282,6 +282,8 @@ mod tests {
         snap.gpu = Some(GpuInfo {
             name: "GPU".into(),
             vram_bytes: Some(2 * 1024 * 1024 * 1024),
+            used_vram_bytes: None,
+            utilization_pct: None,
         });
 
         let mut fits = budget("model.small", 128);

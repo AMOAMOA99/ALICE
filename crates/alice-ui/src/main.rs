@@ -17,6 +17,7 @@ mod metrics;
 
 use alice_ui::{audio, motion, theme};
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
@@ -24,6 +25,13 @@ use eframe::egui;
 
 use motion::{CoreState, Motion, Quality};
 use theme::{BG, CARD, CARD_HOVER, CYAN, LINE, MUTED, OK, PANEL, TEXT, VIOLET, WARN};
+
+/// Звучит ли сейчас озвучка ответа.
+///
+/// Состояние `Speaking` раньше не сбрасывалось: ответ давно прозвучал, а
+/// интерфейс продолжал показывать «Говорю». Поток озвучки снимает флаг по
+/// завершении, и интерфейс возвращается в «Готово» или «Слушаю».
+static SPEECH_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 /// Вкладки.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,7 +99,11 @@ struct Status {
 }
 
 enum Answer {
-    Reply(String),
+    /// Ответ и список выполненных действий (пустой, если их не было).
+    Reply {
+        text: String,
+        actions: Vec<String>,
+    },
     Failed(String),
 }
 
@@ -100,6 +112,10 @@ struct AliceApp {
     messages: Vec<Message>,
     draft: String,
     status: Status,
+    /// Результат фоновой проверки компонентов.
+    status_rx: Option<Receiver<(Status, Vec<String>)>>,
+    /// Когда компоненты проверялись в последний раз.
+    status_at: Instant,
     logs: Vec<String>,
     start: Instant,
     motion: Motion,
@@ -142,6 +158,58 @@ struct AliceApp {
     project_status: Option<String>,
 }
 
+/// Проверить компоненты в фоне: окно не должно замирать.
+///
+/// `probe()` и перечисление устройств запускают Python и могут занимать
+/// секунды. Результат возвращается в интерфейс через канал.
+fn detect_status() -> (Status, Vec<String>) {
+    let mut status = Status::default();
+    let mut logs = Vec::new();
+    let Ok(platform) = alice_platform::Platform::current() else {
+        logs.push("Платформа недоступна".to_string());
+        return (status, logs);
+    };
+    status.platform = true;
+    match alice_ai::LocalRuntime::discover() {
+        Ok(runtime) => {
+            let installed = alice_ai::builtin_catalog()
+                .into_iter()
+                .filter(|spec| runtime.is_installed(spec))
+                .collect::<Vec<_>>();
+            status.model = !installed.is_empty();
+            status.model_name = installed
+                .iter()
+                .max_by(|left, right| {
+                    left.parameters_b
+                        .partial_cmp(&right.parameters_b)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
+                .map(|spec| spec.id.to_string())
+                .unwrap_or_else(|| "не установлена".to_string());
+            if !status.model {
+                let expected = alice_ai::builtin_catalog()
+                    .iter()
+                    .map(|spec| spec.file)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                logs.push(format!("Модель не найдена; ожидалось: {expected}"));
+            }
+        }
+        Err(error) => {
+            status.model = false;
+            status.model_name = "runtime недоступен".to_string();
+            logs.push(format!("runtime llama.cpp недоступен: {error}"));
+        }
+    }
+    status.silero = platform.silero_available();
+    // Голос доступен, если есть любой синтез: Silero или Piper.
+    status.voice = status.silero || platform.speech().voices().is_ok();
+    status.microphone = platform.microphone().devices().is_ok();
+    status.ocr = platform.ocr().languages().is_ok();
+    status.uia = platform.uia().probe().is_ok();
+    (status, logs)
+}
+
 impl AliceApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         theme::apply(&cc.egui_ctx);
@@ -150,6 +218,8 @@ impl AliceApp {
             messages: Vec::new(),
             draft: String::new(),
             status: Status::default(),
+            status_rx: None,
+            status_at: Instant::now(),
             logs: Vec::new(),
             start: Instant::now(),
             motion: Motion::new(Quality::Balanced),
@@ -219,51 +289,41 @@ impl AliceApp {
     /// Живые счётчики (RAM, процессы, окна) собирает фоновый `metrics::Sampler`,
     /// поэтому здесь остаются только редкие проверки: их видно в «Способностях».
     fn refresh_status(&mut self) {
-        let Ok(platform) = alice_platform::Platform::current() else {
-            self.log("платформа недоступна".into());
+        if self.status_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("alice-status".into())
+            .spawn(move || {
+                let _ = tx.send(detect_status());
+            })
+            .ok();
+        self.status_rx = Some(rx);
+    }
+
+    /// Забрать результат фоновой проверки, не блокируя окно.
+    fn poll_status(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.status_rx else {
             return;
         };
-        // Проверяем только наличие файлов: `prepare()` поднимает
-        // llama-server (≈3 с) и блокировал окно при старте. Модель грузится
-        // отдельно, в `ModelHost`, при первом вопросе.
-        match alice_ai::LocalRuntime::discover() {
-            Ok(runtime) => {
-                let installed = alice_ai::builtin_catalog()
-                    .into_iter()
-                    .filter(|spec| runtime.is_installed(spec))
-                    .collect::<Vec<_>>();
-                self.status.model = !installed.is_empty();
-                self.status.model_name = installed
-                    .iter()
-                    .max_by(|left, right| {
-                        left.parameters_b
-                            .partial_cmp(&right.parameters_b)
-                            .unwrap_or(std::cmp::Ordering::Equal)
-                    })
-                    .map(|spec| spec.id.to_string())
-                    .unwrap_or_else(|| "не установлена".to_string());
-                if !self.status.model {
-                    let expected = alice_ai::builtin_catalog()
-                        .iter()
-                        .map(|spec| spec.file)
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    self.log(format!("модель не найдена; ожидались: {expected}"));
+        match rx.try_recv() {
+            Ok((status, logs)) => {
+                self.status = status;
+                for line in logs {
+                    self.log(line);
                 }
+                self.status_rx = None;
+                self.log("Проверка компонентов завершена".into());
+                ctx.request_repaint();
             }
-            Err(error) => {
-                self.status.model = false;
-                self.status.model_name = "runtime недоступен".to_string();
-                self.log(format!("runtime llama.cpp недоступен: {error}"));
+            Err(mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(150));
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.status_rx = None;
             }
         }
-
-        self.status.platform = true;
-        self.status.voice = platform.speech().voices().is_ok();
-        self.status.silero = platform.silero_available();
-        self.status.microphone = platform.microphone().devices().is_ok();
-        self.status.ocr = platform.ocr().languages().is_ok();
-        self.status.uia = platform.uia().probe().is_ok();
     }
 
     fn log(&mut self, line: String) {
@@ -296,6 +356,18 @@ impl AliceApp {
         });
         self.tab = Tab::Chat;
         self.log(format!("запрос: {text}"));
+        // Простые команды выполняем сразу: языковая модель на них тратит
+        // 10-15 секунд, хотя действие известно заранее.
+        if let Some(reply) = fast_command(&text) {
+            self.messages.push(Message {
+                role: Role::Alice,
+                text: reply,
+                at: Instant::now(),
+            });
+            self.state = CoreState::Success;
+            self.log("Быстрая команда выполнена".into());
+            return;
+        }
         self.busy = true;
         self.state = CoreState::Thinking;
         // Модель уже загружена в фоновом потоке: ждём только генерацию.
@@ -307,7 +379,15 @@ impl AliceApp {
             return;
         };
         match rx.try_recv() {
-            Ok(Answer::Reply(text)) => {
+            Ok(Answer::Reply { text, actions }) => {
+                // Что именно сделано - видно в диалоге, а не только в ответе.
+                for action in &actions {
+                    self.messages.push(Message {
+                        role: Role::System,
+                        text: format!("Действие: {action}"),
+                        at: Instant::now(),
+                    });
+                }
                 self.messages.push(Message {
                     role: Role::Alice,
                     text: text.clone(),
@@ -1361,13 +1441,19 @@ impl AliceApp {
         ui.horizontal(|ui| {
             if ui.button("Проверить").clicked() {
                 self.refresh_status();
-                self.log("диагностика выполнена".into());
             }
             if ui.button("Журнал").clicked() {
                 self.tab = Tab::Journal;
                 persist_state(self.tab);
             }
         });
+        if self.status_rx.is_some() {
+            ui.label(
+                egui::RichText::new("Проверяю компоненты…")
+                    .size(11.0)
+                    .color(MUTED),
+            );
+        }
         ui.add_space(8.0);
         for (label, ok, detail) in [
             ("Платформа", self.status.platform, "Windows"),
@@ -1385,8 +1471,10 @@ impl AliceApp {
                 self.status.voice,
                 if self.status.silero {
                     "Silero"
+                } else if self.status.voice {
+                    "Piper"
                 } else {
-                    "локальный"
+                    "Выключен"
                 },
             ),
             (
@@ -1485,11 +1573,12 @@ impl AliceApp {
             // Круговые индикаторы: CPU, RAM, GPU, диск.
             ui.horizontal(|ui| {
                 let cell = ((ui.available_width() - 12.0) / 4.0).clamp(50.0, 62.0);
-                let cpu_ratio = (self.metrics.processes as f32 / 400.0).clamp(0.0, 1.0);
-                gauge(ui, "CPU", "cpu", cpu_ratio, VIOLET, cell);
+                // Реальная загрузка CPU; раньше здесь было число процессов,
+                // из-за чего индикатор показывал неправду.
+                gauge(ui, "CPU", "cpu", self.metrics.cpu_ratio, VIOLET, cell);
                 gauge(ui, "RAM", "ram", self.metrics.ram_ratio(), CYAN, cell);
-                let gpu_ratio = if self.metrics.gpu.is_some() { 1.0 } else { 0.0 };
-                gauge(ui, "GPU", "gpu", gpu_ratio, OK, cell);
+                // Реальная загрузка GPU из nvidia-smi, а не «есть/нет».
+                gauge(ui, "GPU", "gpu", self.metrics.gpu_ratio, OK, cell);
                 gauge(ui, "ДИСК", "disk", self.metrics.disk_ratio(), WARN, cell);
             });
             ui.add_space(8.0);
@@ -1786,12 +1875,14 @@ impl AliceApp {
                     }
                 }
                 audio::MicEvent::Device(name) => {
+                    self.status.microphone = true;
                     self.mic_device = name.clone();
                     self.log(format!("микрофон: {name}"));
                     ctx.request_repaint();
                 }
                 audio::MicEvent::Unavailable(reason) => {
                     self.log(format!("распознавание недоступно: {reason}"));
+                    self.status.microphone = false;
                     self.listening = false;
                     self.mic.set_listening(false);
                     self.state = CoreState::Error;
@@ -1882,6 +1973,19 @@ impl eframe::App for AliceApp {
             self.fps_since = Instant::now();
         }
         self.poll_answer(&ctx);
+        self.poll_status(&ctx);
+        if self.status_rx.is_none() && self.status_at.elapsed() >= Duration::from_secs(30) {
+            self.status_at = Instant::now();
+            self.refresh_status();
+        }
+        // Озвучка закончилась - возвращаем честное состояние.
+        if self.state == CoreState::Speaking && !SPEECH_ACTIVE.load(Ordering::SeqCst) {
+            self.state = if self.listening {
+                CoreState::Listening
+            } else {
+                CoreState::Idle
+            };
+        }
         if self.state != self.last_state {
             self.motion.flash(self.state);
             self.last_state = self.state;
@@ -1924,8 +2028,7 @@ impl eframe::App for AliceApp {
         // Enter отправляет, Shift+Enter — перенос строки (как в мессенджерах).
         // Ctrl+Enter тоже работает: привычка из прежней версии.
         let enter_pressed = ctx.input(|input| {
-            input.key_pressed(egui::Key::Enter)
-                && (!input.modifiers.shift || input.modifiers.ctrl)
+            input.key_pressed(egui::Key::Enter) && (!input.modifiers.shift || input.modifiers.ctrl)
         });
         if enter_pressed && !self.busy {
             self.send();
@@ -2162,14 +2265,14 @@ fn gauge(ui: &mut egui::Ui, label: &str, kind: &str, ratio: f32, color: egui::Co
         center,
         egui::Align2::CENTER_CENTER,
         format!("{:.0}%", ratio * 100.0),
-        egui::FontId::proportional(9.0),
+        egui::FontId::proportional(10.0),
         TEXT,
     );
     painter.text(
         center + egui::vec2(0.0, radius + 13.0),
         egui::Align2::CENTER_CENTER,
         label,
-        egui::FontId::proportional(8.5),
+        egui::FontId::proportional(10.0),
         MUTED,
     );
 }
@@ -2520,12 +2623,15 @@ impl ModelHost {
                     };
                     // Пустой текст — это прогрев: отвечать не нужно.
                     if ask.text.trim().is_empty() {
-                        let _ = ask.reply.send(Answer::Reply(String::new()));
+                        let _ = ask.reply.send(Answer::Reply {
+                            text: String::new(),
+                            actions: Vec::new(),
+                        });
                         continue;
                     }
                     match generate(server, &ask.text) {
-                        Ok(text) => {
-                            let _ = ask.reply.send(Answer::Reply(text));
+                        Ok((text, actions)) => {
+                            let _ = ask.reply.send(Answer::Reply { text, actions });
                         }
                         Err(reason) => {
                             // Сервер мог умереть: сбрасываем и поднимем заново.
@@ -2602,7 +2708,7 @@ fn prepare_model(profile: &'static str) -> Result<PreparedServer, String> {
     let ai = alice_ai::LocalAi::new(runtime, resources_profile(profile));
     let prepared = ai
         .prepare(&alice_ai::Requirements {
-            needs_tools: false,
+            needs_tools: true,
             min_context: 4096,
             ..Default::default()
         })
@@ -2610,22 +2716,78 @@ fn prepare_model(profile: &'static str) -> Result<PreparedServer, String> {
     Ok(PreparedServer { prepared, profile })
 }
 
+/// Системная инструкция: когда действовать, а когда отвечать словами.
+const SYSTEM_PROMPT: &str = "Ты ALICE, локальный ассистент на Windows. \
+Отвечай кратко, по-русски, без лишних пояснений. \
+У тебя есть инструменты: app.open (открыть программу по имени: chrome, \
+notepad, calc, explorer), url.open (открыть ссылку), file.find (найти \
+файл), note.create (записать заметку). \
+Если пользователь просит открыть программу или ссылку — обязательно \
+вызови инструмент, не отвечай, что не можешь. \
+После вызова коротко подтверди, что сделано.";
+
 /// Сгенерировать ответ на уже загруженной модели.
-fn generate(server: &PreparedServer, text: &str) -> Result<String, String> {
+///
+/// Модель получает инструменты и может их вызвать: открыть программу,
+/// открыть ссылку, найти файл. Действие выполняется до ответа, поэтому
+/// ALICE действительно делает, а не говорит «не могу».
+fn generate(server: &PreparedServer, text: &str) -> Result<(String, Vec<String>), String> {
     let request = alice_ai::ChatRequest::new(
         "local",
         vec![
-            alice_ai::Message::system(
-                "Ты ALICE, локальный ассистент. Отвечай коротко, по-русски, без лишних пояснений.",
-            ),
+            alice_ai::Message::system(SYSTEM_PROMPT),
             alice_ai::Message::user(text),
         ],
     )
-    .with_max_tokens(256);
+    .with_max_tokens(400);
     let cancel = alice_core::cancel::CancelScope::new();
-    alice_ai::AiProvider::generate(server.prepared.server.provider(), &request, &cancel)
-        .map(|response| response.text.trim().to_string())
-        .map_err(|error| error.to_string())
+
+    let bridge = build_tool_bridge()?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .map_err(|error| format!("runtime: {error}"))?;
+    let outcome = runtime
+        .block_on(alice_ai::tools::run_tool_loop(
+            server.prepared.server.provider(),
+            &bridge,
+            request,
+            &cancel,
+            3,
+        ))
+        .map_err(|error| format!("модель: {error}"))?;
+
+    let actions: Vec<String> = outcome
+        .tool_results
+        .iter()
+        .filter(|result| result.is_success())
+        .map(|result| format!("{}: {}", result.name, result.content))
+        .collect();
+    let answer = outcome.response.text.trim().to_string();
+    if answer.is_empty() && !actions.is_empty() {
+        return Ok(("Готово.".to_string(), actions));
+    }
+    Ok((answer, actions))
+}
+
+/// Собрать инструменты, доступные ассистенту.
+fn build_tool_bridge() -> Result<alice_ai::tools::ToolBridge, String> {
+    let permissions = vec![
+        "app.launch".to_string(),
+        "url.open".to_string(),
+        "filesystem.read".to_string(),
+        "filesystem.write".to_string(),
+    ];
+    let mut bridge = alice_ai::tools::ToolBridge::new(permissions.clone());
+    let tools =
+        alice_tools::base_contracted_tools(vec![std::env::temp_dir()], std::env::temp_dir());
+    for tool in tools {
+        bridge
+            .register(tool)
+            .map_err(|error| format!("инструмент: {error}"))?;
+    }
+    Ok(bridge)
 }
 
 /// Прогреть синтез речи в фоне.
@@ -2651,8 +2813,10 @@ fn warm_speech() {
 }
 
 fn speak_async(text: String) {
+    SPEECH_ACTIVE.store(true, Ordering::SeqCst);
     std::thread::spawn(move || {
         let Ok(platform) = alice_platform::Platform::current() else {
+            SPEECH_ACTIVE.store(false, Ordering::SeqCst);
             return;
         };
         let service = platform.speech();
@@ -2665,6 +2829,7 @@ fn speak_async(text: String) {
             };
             let _ = service.play(&wav);
         }
+        SPEECH_ACTIVE.store(false, Ordering::SeqCst);
     });
 }
 
@@ -2675,27 +2840,198 @@ fn speak_async(text: String) {
 fn split_for_speech(text: &str) -> Vec<String> {
     const MAX: usize = 220;
     let mut phrases = Vec::new();
-    let mut current = String::new();
-    for part in text.split_inclusive(['.', '!', '?', '\n', ';', '…']) {
+    // Каждое предложение озвучиваем отдельно: голос начинает звучать,
+    // пока синтезируется следующее, и не отстаёт от текста.
+    for part in text.split_inclusive(['.', '!', '?', '\n', ';', ':']) {
         let trimmed = part.trim();
         if trimmed.is_empty() {
             continue;
         }
-        if !current.is_empty() && current.chars().count() + trimmed.chars().count() > MAX {
-            phrases.push(std::mem::take(&mut current));
+        if trimmed.chars().count() <= MAX {
+            phrases.push(trimmed.to_string());
+            continue;
         }
-        if !current.is_empty() {
-            current.push(' ');
+        // Слишком длинное предложение без знаков препинания режем по словам.
+        let mut chunk = String::new();
+        for word in trimmed.split_whitespace() {
+            if !chunk.is_empty() && chunk.chars().count() + 1 + word.chars().count() > MAX {
+                phrases.push(std::mem::take(&mut chunk));
+            }
+            if !chunk.is_empty() {
+                chunk.push(' ');
+            }
+            chunk.push_str(word);
         }
-        current.push_str(trimmed);
-    }
-    if !current.trim().is_empty() {
-        phrases.push(current.trim().to_string());
+        if !chunk.is_empty() {
+            phrases.push(chunk);
+        }
     }
     if phrases.is_empty() {
         phrases.push(text.trim().to_string());
     }
     phrases
+}
+
+/// Быстрые команды, которым не нужна языковая модель.
+///
+/// Время, запуск известной программы и открытие ссылки известны заранее:
+/// выполнять их через 4B-модель значит ждать 10-15 секунд на пустом месте.
+fn fast_command(text: &str) -> Option<String> {
+    let lower = text.trim().to_lowercase();
+    let lower = lower.trim_end_matches(['.', '!', '?']).trim().to_string();
+    match lower.as_str() {
+        "который час" | "сколько времени" | "сколько сейчас времени" =>
+        {
+            return Some(format!("Сейчас {}.", fast_clock("%TIME%", clock_minutes)));
+        }
+        "какое сегодня число" | "какая сегодня дата" | "какая дата" | "сегодняшняя дата" =>
+        {
+            return Some(format!(
+                "Сегодня {}.",
+                fast_clock("%DATE%", |text| text.to_string())
+            ));
+        }
+        "what time is it" | "what's the time" | "time" => {
+            return Some(format!("Сейчас {}", fast_clock("%TIME%", clock_minutes)));
+        }
+        "what is the date" | "what's the date" | "today's date" | "date" => {
+            return Some(format!(
+                "Сегодня {}",
+                fast_clock("%DATE%", |text| text.to_string())
+            ));
+        }
+        _ => {}
+    }
+
+    // «открой сайт youtube.com» / «открой страницу ...»
+    if let Some(rest) = lower
+        .strip_prefix("открой сайт ")
+        .or_else(|| lower.strip_prefix("открой страницу "))
+        .or_else(|| lower.strip_prefix("open site "))
+        .or_else(|| lower.strip_prefix("open page "))
+    {
+        let url = rest.trim();
+        if url.contains('.') && !url.contains(' ') {
+            return Some(fast_url(url));
+        }
+    }
+
+    // «открой калькулятор» / «запусти блокнот»
+    let rest = lower
+        .strip_prefix("открой ")
+        .or_else(|| lower.strip_prefix("запусти "))
+        .or_else(|| lower.strip_prefix("open "))?
+        .trim();
+    if rest.contains('.') && !rest.contains(' ') && !rest.contains('\\') {
+        return Some(fast_url(rest));
+    }
+    if is_known_app(rest) {
+        return Some(fast_app(rest));
+    }
+    None
+}
+
+/// Программы, которые можно запустить без модели.
+fn is_known_app(name: &str) -> bool {
+    matches!(
+        name,
+        "калькулятор"
+            | "calculator"
+            | "блокнот"
+            | "notepad"
+            | "проводник"
+            | "explorer"
+            | "браузер"
+            | "browser"
+            | "paint"
+            | "пейнт"
+            | "рисование"
+            | "настройки"
+            | "settings"
+            | "диспетчер задач"
+            | "task manager"
+            | "терминал"
+            | "terminal"
+            | "word"
+            | "ворд"
+            | "excel"
+            | "эксель"
+    )
+}
+
+fn fast_app(name: &str) -> String {
+    let resolved = alice_tools::base::resolve_app_name(name);
+    match fast_launch(&resolved) {
+        Ok(()) => format!("Открываю {name}."),
+        Err(reason) => format!("Не удалось открыть {name}: {reason}"),
+    }
+}
+
+fn fast_url(url: &str) -> String {
+    let target = if url.starts_with("http://") || url.starts_with("https://") {
+        url.to_string()
+    } else {
+        format!("https://{url}")
+    };
+    match fast_launch(&target) {
+        Ok(()) => format!("Открываю {url}."),
+        Err(reason) => format!("Не удалось открыть {url}: {reason}"),
+    }
+}
+
+/// Запустить программу или ссылку без окна консоли.
+fn fast_launch(target: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let output = std::process::Command::new("cmd")
+            .args(["/C", "start", "", target])
+            .creation_flags(0x0800_0000)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .map_err(|error| error.to_string())?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = target;
+        Err("только Windows".to_string())
+    }
+}
+
+/// Часы: `cmd /C echo %TIME%` даёт локальное время без лишних зависимостей.
+fn fast_clock(pattern: &str, pick: impl Fn(&str) -> String) -> String {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        if let Ok(output) = std::process::Command::new("cmd")
+            .args(["/C", &format!("echo {pattern}")])
+            .creation_flags(0x0800_0000)
+            .stdin(std::process::Stdio::null())
+            .output()
+        {
+            if output.status.success() {
+                let text = String::from_utf8_lossy(&output.stdout);
+                let trimmed = text.trim();
+                if !trimmed.is_empty() {
+                    return pick(trimmed);
+                }
+            }
+        }
+    }
+    "не удалось узнать".to_string()
+}
+
+fn clock_minutes(text: &str) -> String {
+    let mut parts = text.split(':');
+    match (parts.next(), parts.next()) {
+        (Some(hour), Some(minute)) => format!("{hour}:{minute}"),
+        _ => text.to_string(),
+    }
 }
 
 fn stop_speech() {
@@ -2786,5 +3122,39 @@ mod tests {
         for phrase in &phrases {
             assert!(phrase.chars().count() <= 400);
         }
+    }
+}
+
+#[cfg(test)]
+mod fast_command_tests {
+    #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    #[test]
+    fn time_command_answers_within_two_seconds() {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(fast_command("который час"));
+        });
+        let reply = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("ответ за 2 с")
+            .expect("ответ");
+        assert!(reply.starts_with("Сейчас"), "{reply}");
+    }
+
+    #[test]
+    fn unknown_command_is_not_hijacked() {
+        assert!(fast_command("расскажи про чёрные дыры").is_none());
+        assert!(fast_command("открой файл отчёт.docx").is_none());
+    }
+
+    #[test]
+    fn known_apps_are_recognized_without_launching() {
+        assert!(is_known_app("калькулятор"));
+        assert!(is_known_app("блокнот"));
+        assert!(!is_known_app("фотошоп"));
     }
 }

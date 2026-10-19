@@ -17,7 +17,14 @@ path = "src/main.rs"
 
 [dependencies]
 accesskit = "0.21"
-eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts", "accesskit"] }
+eframe = { version = "0.37", default-features = false, features = [
+    "glow",
+    "default_fonts",
+    "accesskit",
+    # Без clipboard не работала вставка Ctrl+V, без links - ссылки.
+    "clipboard",
+    "links",
+] }
 alice-core = { path = "../alice-core" }
 alice-ai = { path = "../alice-ai" }
 alice-resources = { path = "../alice-resources" }
@@ -25,8 +32,10 @@ alice-platform = { path = "../alice-platform" }
 alice-memory = { path = "../alice-memory" }
 alice-autonomy = { path = "../alice-autonomy" }
 alice-voice = { path = "../alice-voice" }
+alice-tools = { path = "../alice-tools" }
 serde_json = { workspace = true }
 png = "0.18"
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "time"] }
 
 [lints]
 workspace = true

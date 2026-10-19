@@ -19,6 +19,16 @@ use std::time::{Duration, Instant};
 use crate::web::WebError;
 
 /// Верхняя граница команды.
+/// Скрыть окно консоли у дочернего процесса.
+#[cfg(windows)]
+fn hide_console(command: &mut std::process::Command) {
+    use std::os::windows::process::CommandExt;
+    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+}
+
+#[cfg(not(windows))]
+fn hide_console(_command: &mut std::process::Command) {}
+
 const STEP_TIMEOUT: Duration = Duration::from_secs(900);
 
 /// Наблюдение, из которого родилось предложение.
@@ -284,7 +294,9 @@ impl DevelopmentManager {
     }
 
     fn run(&self, program: &str, args: &[&str]) -> Result<Output, WebError> {
-        let mut child = Command::new(program)
+        let mut process_command = Command::new(program);
+        hide_console(&mut process_command);
+        let mut child = process_command
             .args(args)
             .current_dir(&self.root)
             .stdin(std::process::Stdio::null())
