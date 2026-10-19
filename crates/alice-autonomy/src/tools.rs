@@ -28,6 +28,7 @@ use alice_tasks::plan::RiskLevel;
 use alice_tools::contract::{ContractedTool, InputSchema, ResourceNeeds, ToolContract};
 use alice_tools::parse_args;
 
+use crate::snapshot::{window_lines, ScreenSnapshot, SnapshotLimits};
 use crate::target::{locate, uia_match_confidence, Strategy, Target, TargetQuery};
 use crate::verify::{wait_for_visual_change, Observation, Verification};
 
@@ -42,12 +43,6 @@ pub const VISION_PERMISSIONS: [&str; 5] = [
     "window.control",
     "system.observe",
 ];
-
-/// Предел распознанного текста, который отдаётся модели (в символах).
-const MAX_SCREEN_TEXT: usize = 2000;
-
-/// Сколько окон перечислять в ответе на осмотр экрана.
-const MAX_WINDOWS: usize = 15;
 
 /// Сколько наблюдать экран после действия, чтобы подтвердить результат.
 ///
@@ -156,17 +151,6 @@ fn truthy(args: &Map<String, Value>, key: &str) -> bool {
         Some(Value::Number(number)) => number.as_i64().unwrap_or(0) != 0,
         _ => false,
     }
-}
-
-/// Сжатие текста: пробельные серии — в один пробел, длинное — с «…».
-fn shorten(text: &str, limit: usize) -> String {
-    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if collapsed.chars().count() <= limit {
-        return collapsed;
-    }
-    let mut truncated: String = collapsed.chars().take(limit).collect();
-    truncated.push('…');
-    truncated
 }
 
 /// Единообразный контракт инструмента зрения/управления.
@@ -452,64 +436,6 @@ fn resolve_point(platform: &Platform, map: &Map<String, Value>) -> Result<Target
     locate(platform, &query).map_err(|error| error.to_string())
 }
 
-/// Отчёт «что сейчас на экране»: распознанный текст и список окон.
-fn screen_report(platform: &Platform) -> String {
-    let mut lines = Vec::new();
-    match platform.screen().capture(&CaptureTarget::Primary) {
-        Ok(capture) => {
-            match platform.ocr().recognize(
-                &capture.pixels,
-                capture.width,
-                capture.height,
-                Some("ru"),
-            ) {
-                Ok(text) => lines.push(format!(
-                    "Текст на экране: {}",
-                    shorten(&text.text, MAX_SCREEN_TEXT)
-                )),
-                Err(error) => {
-                    lines.push(format!(
-                        "Текст на экране: распознавание недоступно ({error})"
-                    ));
-                }
-            }
-        }
-        Err(error) => lines.push(format!("Текст на экране: снять экран не удалось ({error})")),
-    }
-
-    match platform.windows().list() {
-        Ok(windows) => lines.extend(window_lines(&windows)),
-        Err(error) => lines.push(format!("список окон недоступен ({error})")),
-    }
-    lines.join("\n")
-}
-
-/// Строки списка окон в едином формате для `screen.see` и `window.list`.
-///
-/// Формат один намеренно: пометка активного окна стоит отдельной строкой
-/// («впереди всех: …»), а не дописана к заголовку. Иначе модель копирует
-/// «Заголовок [активно]» в `window.focus` и окно не находится — на этом
-/// сорвался живой прогон.
-fn window_lines(windows: &[alice_platform::WindowInfo]) -> Vec<String> {
-    let shown: Vec<&alice_platform::WindowInfo> = windows
-        .iter()
-        .filter(|window| window.visible && !window.title.trim().is_empty())
-        .take(MAX_WINDOWS)
-        .collect();
-    if shown.is_empty() {
-        return vec!["видимых окон с заголовком нет".to_string()];
-    }
-    let mut lines = Vec::new();
-    if let Some(active) = shown.iter().find(|window| window.active) {
-        lines.push(format!("впереди всех: {} | {}", active.id, active.title));
-    }
-    lines.push("окна:".to_string());
-    for window in &shown {
-        lines.push(format!("{} | {}", window.id, window.title));
-    }
-    lines
-}
-
 // ─── 1. осмотр экрана ──────────────────────────────────────────────────────
 
 /// Инструмент «посмотреть, что на экране».
@@ -532,12 +458,19 @@ impl ToolExecutor for ScreenSeeTool {
         let args = args.to_string();
         let cancel = cancel.clone();
         boxed(async move {
-            args_or_fail(&args)?;
+            let map = args_or_fail(&args)?;
             if cancel.is_cancelled() {
                 return Err(OperationResult::cancelled("осмотр экрана отменён"));
             }
             let platform = platform_or_fail()?;
-            Ok(OperationResult::success(screen_report(&platform)))
+            // Один снимок вместо трёх источников порознь: модель видит, что
+            // получено, чем и за сколько, и что не удалось.
+            let limits = SnapshotLimits {
+                elements: truthy(&map, "elements"),
+                ..SnapshotLimits::default()
+            };
+            let snapshot = ScreenSnapshot::capture(&platform, &limits);
+            Ok(OperationResult::success(snapshot.describe()))
         })
     }
 }
@@ -546,9 +479,9 @@ impl ContractedTool for ScreenSeeTool {
     fn contract(&self) -> ToolContract {
         contract(
             Self::NAME,
-            "посмотреть, что сейчас на экране: распознанный текст и список открытых окон",
-            "распознанный текст экрана и перечень окон (id | заголовок)",
-            &[],
+            "посмотреть, что сейчас на экране: текст, окна, мониторы; 'elements' добавит дерево UIA",
+            "снимок: время, мониторы, распознанный текст, перечень окон и отчёт по источникам",
+            &[("elements", false)],
             &["screen.capture"],
             RiskLevel::Low,
         )
@@ -1110,7 +1043,6 @@ mod tests {
 
     use super::*;
     use alice_core::result::OperationStatus;
-    use alice_platform::WindowInfo;
     use std::time::Instant;
 
     use crate::verify::Changes;
@@ -1168,62 +1100,6 @@ mod tests {
         assert_eq!(virtual_key("a"), Some(0x41));
         assert_eq!(virtual_key("7"), Some(0x37));
         assert_eq!(virtual_key("не-клавиша"), None);
-        assert!(started.elapsed() < LIMIT);
-    }
-
-    #[test]
-    fn screen_text_is_collapsed_and_bounded() {
-        let started = Instant::now();
-        let text = "Новая\n\nстрока\t\tи   пробелы";
-        assert_eq!(shorten(text, 100), "Новая строка и пробелы");
-        let long = "я".repeat(50);
-        let bounded = shorten(&long, 10);
-        assert_eq!(bounded.chars().count(), 11);
-        assert!(bounded.ends_with('…'));
-        assert!(started.elapsed() < LIMIT);
-    }
-
-    #[test]
-    fn window_lines_are_the_single_format_for_both_tools() {
-        let started = Instant::now();
-        let windows = vec![
-            WindowInfo {
-                id: 1,
-                title: "Первое".to_string(),
-                process_id: Some(10),
-                visible: true,
-                active: false,
-            },
-            WindowInfo {
-                id: 2,
-                title: "Второе".to_string(),
-                process_id: Some(11),
-                visible: true,
-                active: true,
-            },
-            WindowInfo {
-                id: 3,
-                title: "   ".to_string(),
-                process_id: Some(12),
-                visible: true,
-                active: false,
-            },
-            WindowInfo {
-                id: 4,
-                title: "Скрытое".to_string(),
-                process_id: Some(13),
-                visible: false,
-                active: false,
-            },
-        ];
-        let lines = window_lines(&windows);
-        // Активное окно — отдельной строкой, заголовок не испорчен пометкой.
-        assert_eq!(lines[0], "впереди всех: 2 | Второе");
-        assert_eq!(lines[1], "окна:");
-        assert_eq!(lines[2], "1 | Первое");
-        assert_eq!(lines[3], "2 | Второе");
-        assert_eq!(lines.len(), 4, "пустые и скрытые окна не попадают в список");
-        assert_eq!(window_lines(&[]), vec!["видимых окон с заголовком нет"]);
         assert!(started.elapsed() < LIMIT);
     }
 

@@ -6,10 +6,10 @@
 ```text
 ALICE CORE — PROJECT STATUS
 
-Общая готовность проекта: 61%
+Общая готовность проекта: 62%
 
 Текущий этап: 8 — Компьютерное зрение
-Выполнение этапа: 65%
+Выполнение этапа: 70%
 Статус: IN_PROGRESS
 
 Выполнено:
@@ -22,11 +22,11 @@ ALICE CORE — PROJECT STATUS
 - единый формат списка окон у screen.see и window.list (этап 20);
 - уверенность сопоставления цели: UIA по точности имени, OCR по уверенности
   движка; ниже 55 % клик не выполняется (этап 20.1);
+- единый снимок состояния: мониторы, окна, OCR, отчёт по источникам с
+  временем; `screen.see` отдаёт этот снимок (этап 20.2);
 - документы модернизации: docs/audit, docs/architecture, docs/modernization.
 
 Осталось в этапе 8:
-- единый снимок «мониторы + окна + элементы + координаты + источник +
-  уверенность + время»;
 - обнаружение визуальных элементов без UIA и OCR;
 - проверка координат при масштабе ≠ 100 % (на машине 100 % на обоих
   мониторах — помечено как ограничение, а не как успех);
@@ -34,7 +34,7 @@ ALICE CORE — PROJECT STATUS
 
 Проверки из D:\A.L.I.C.E:
 - cargo build --workspace : EXIT=0;
-- cargo test --workspace -- --test-threads=1 : 709 passed, 0 failed; EXIT=0;
+- cargo test --workspace -- --test-threads=1 : 711 passed, 0 failed; EXIT=0;
 - cargo clippy --workspace --all-targets -- -D warnings : 0; EXIT=0;
 - cargo fmt --all -- --check : 0; EXIT=0;
 - `cargo run -p alice-platform --example dpi_probe` : координаты окна и
@@ -42,7 +42,7 @@ ALICE CORE — PROJECT STATUS
 - окно ALICE открывается из D:\A.L.I.C.E.
 
 Тесты:
-- Успешно: 709 (0 провалов, 0 пропущено) —
+- Успешно: 711 (0 провалов, 0 пропущено) —
   `cargo test --workspace -- --test-threads=1`.
 - Неуспешно: —
 - Не запускались: голос с микрофоном, координаты при масштабе ≠ 100 %,
@@ -69,6 +69,8 @@ ALICE CORE — PROJECT STATUS
   работают только со своим окном, а не с документом пользователя;
 - crates/alice-autonomy/src/target.rs и alice-platform/src/traits.rs:
   уверенность цели (`Target::confidence`, `OcrWord::confidence_percent`);
+- crates/alice-autonomy/src/snapshot.rs (новый): единый снимок состояния,
+  `window_lines` переехал туда же;
 - docs/: базовая линия, архитектура, план модернизации, этап 20.
 
 Возможность отката:
@@ -93,7 +95,7 @@ ALICE CORE — PROJECT STATUS
 | 5 | Стабилизация ядра | 10 | 85 % | 8,50 |
 | 6 | Task Engine и безопасность | 10 | 50 % | 5,00 |
 | 7 | Local-first AI | 8 | 70 % | 5,60 |
-| 8 | Компьютерное зрение | 14 | 65 % | 9,10 |
+| 8 | Компьютерное зрение | 14 | 70 % | 9,80 |
 | 9 | Голос | 8 | 75 % | 6,00 |
 | 10 | Память | 8 | 35 % | 2,80 |
 | 11 | Плагины и интеграции | 5 | 40 % | 2,00 |
@@ -102,7 +104,7 @@ ALICE CORE — PROJECT STATUS
 | 14 | Установка и обновления | 5 | 45 % | 2,25 |
 | 15 | Финальное тестирование | 8 | 15 % | 1,20 |
 | 16 | Документация | 4 | 55 % | 2,20 |
-| | **Итого** | **107** | | **65,55 → 61 %** |
+| | **Итого** | **107** | | **66,25 → 62 %** |
 
 ## Тесты
 
@@ -114,6 +116,7 @@ ALICE CORE — PROJECT STATUS
 | 2026-10-19 (этап 5) | `cargo test --workspace -- --test-threads=1` | 692 passed, 0 failed, 0 ignored; EXIT=0 |
 | 2026-10-19 (этап 20) | `cargo test --workspace -- --test-threads=1` | 706 passed, 0 failed, 0 ignored; EXIT=0 |
 | 2026-10-19 (этап 20.1) | `cargo test --workspace -- --test-threads=1` | 709 passed, 0 failed, 0 ignored; EXIT=0 |
+| 2026-10-19 (этап 20.2) | `cargo test --workspace -- --test-threads=1` | 711 passed, 0 failed, 0 ignored; EXIT=0 |
 
 ## Блокировки
 
@@ -135,3 +138,4 @@ ALICE CORE — PROJECT STATUS
 | 2026-10-19 | Этап 20: DPI-awareness и `dpi_probe`, проверка «до/после» в инструментах, единый формат окон; живые тесты больше не печатают в чужое окно; версия 0.4.1. |
 | 2026-10-19 | Этап 20.1: уверенность сопоставления цели, отказ клика ниже 55 %; 709 тестов; версия 0.4.2. |
 | 2026-10-19 | `ui.find` показывает ту же уверенность, что учитывает `ui.click`; версия 0.4.3. |
+| 2026-10-19 | Единый снимок состояния (`snapshot.rs`): мониторы, окна, OCR, отчёт по источникам; версия 0.4.4. |

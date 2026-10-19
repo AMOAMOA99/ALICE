@@ -13,6 +13,7 @@ pub mod development;
 pub mod experience;
 pub mod r#loop;
 pub mod recovery;
+pub mod snapshot;
 pub mod target;
 pub mod tools;
 pub mod verify;
@@ -26,6 +27,10 @@ pub use r#loop::{run_step, Step, StepOutcome};
 pub use recovery::{
     backup_plugins, check_corrupted_backup, check_interrupted_write, inspect_core, measure_restore,
     version_changed, Backup, CoreVersion, FailureCheck, RecoveryManager,
+};
+pub use snapshot::{
+    window_lines, ScreenSnapshot, SnapshotLimits, Source, SourceReport, MAX_WINDOWS,
+    SNAPSHOT_BUDGET,
 };
 pub use target::{locate, Strategy, Target, TargetError, TargetQuery};
 pub use tools::{vision_contracted_tools, VISION_PERMISSIONS};

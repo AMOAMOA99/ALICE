@@ -118,6 +118,19 @@ fn screen_see_and_window_list_use_one_window_format() {
             see.technical_reason
         );
         let see_text = see.data.unwrap_or_default();
+        // Снимок сообщает, когда он снят, что видно и чем это получено.
+        assert!(
+            see_text.starts_with("Снимок "),
+            "нет отметки времени:\n{see_text}"
+        );
+        assert!(
+            see_text.contains("Мониторы ("),
+            "нет мониторов:\n{see_text}"
+        );
+        assert!(
+            see_text.contains("Источники:"),
+            "нет отчёта об источниках:\n{see_text}"
+        );
         assert!(
             !see_text.contains("[активно]"),
             "пометка активного окна дописана к заголовку:\n{see_text}"
