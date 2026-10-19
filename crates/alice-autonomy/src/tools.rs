@@ -28,7 +28,7 @@ use alice_tasks::plan::RiskLevel;
 use alice_tools::contract::{ContractedTool, InputSchema, ResourceNeeds, ToolContract};
 use alice_tools::parse_args;
 
-use crate::target::{locate, Strategy, Target, TargetQuery};
+use crate::target::{locate, uia_match_confidence, Strategy, Target, TargetQuery};
 use crate::verify::{wait_for_visual_change, Observation, Verification};
 
 /// Разрешения, которые нужны инструментам зрения и управления.
@@ -608,11 +608,24 @@ impl ToolExecutor for UiFindTool {
                     if found.len() == 5 {
                         break;
                     }
+                    // Уверенность показывается затем же, чем руководствуется
+                    // `ui.click`: иначе модель видит «нашла» и удивляется отказу.
+                    let Some(confidence) = uia_match_confidence(&node.name, text, node.enabled)
+                    else {
+                        continue;
+                    };
                     let x = node.bounds.x + node.bounds.width / 2;
                     let y = node.bounds.y + node.bounds.height / 2;
                     found.push(format!(
-                        "UIA: роль={} имя=«{}» центр=({x}, {y})",
+                        "UIA: роль={} имя=«{}» центр=({x}, {y}), уверенность {confidence} %",
                         node.role, node.name
+                    ));
+                }
+                if found.len() > 1 {
+                    found.push(format!(
+                        "похожих: {} — клик по тексту с несколькими кандидатами не выполняется, \
+                         уточните 'text' или 'role'",
+                        found.len()
                     ));
                 }
             }

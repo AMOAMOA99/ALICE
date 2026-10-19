@@ -179,8 +179,9 @@ pub fn locate(platform: &Platform, query: &TargetQuery) -> Result<Target, Target
 /// Оценка UIA-совпадения: точное имя надёжнее частичного.
 ///
 /// `None` — имя вообще не подходит. Отключённый элемент тоже понижается:
-/// клик по нему чаще всего ничего не делает.
-fn uia_score(name: &str, wanted: &str, enabled: bool) -> Option<u8> {
+/// клик по нему чаще всего ничего не делает. Одна функция на `locate` и
+/// `ui.find`, чтобы инструменты не расходились в оценке.
+pub fn uia_match_confidence(name: &str, wanted: &str, enabled: bool) -> Option<u8> {
     let name = name.trim().to_lowercase();
     let wanted = wanted.trim().to_lowercase();
     if wanted.is_empty() {
@@ -203,7 +204,7 @@ fn best_uia_target(nodes: &[UiNode], wanted: &str) -> Option<Target> {
         .iter()
         .filter(|node| !node.offscreen && node.bounds.width > 0 && node.bounds.height > 0)
     {
-        let Some(score) = uia_score(&node.name, wanted, node.enabled) else {
+        let Some(score) = uia_match_confidence(&node.name, wanted, node.enabled) else {
             continue;
         };
         candidates += 1;
@@ -358,11 +359,11 @@ mod tests {
     #[test]
     fn uia_exact_name_beats_partial_and_absent() {
         let started = Instant::now();
-        let exact = uia_score("OK", "ok", true).expect("точное");
-        let partial = uia_score("OK, продолжить", "ok", true).expect("частичное");
+        let exact = uia_match_confidence("OK", "ok", true).expect("точное");
+        let partial = uia_match_confidence("OK, продолжить", "ok", true).expect("частичное");
         assert!(exact > partial, "{exact} против {partial}");
-        assert_eq!(uia_score("Отмена", "ok", true), None);
-        let disabled = uia_score("OK", "ok", false).expect("отключённое");
+        assert_eq!(uia_match_confidence("Отмена", "ok", true), None);
+        let disabled = uia_match_confidence("OK", "ok", false).expect("отключённое");
         assert!(
             disabled < exact,
             "отключённый элемент не должен быть наравне"
