@@ -88,7 +88,9 @@ ai-provider ─────► result-model, resources, fault-manager, tool-cont
 voice-input ─────► platform (микрофон, горячие клавиши), result-model (отмена)
 voice-output ────► platform (синтез речи), result-model (отмена)
 desktop ─────────► platform (экран, ввод, UIA, буфер), result-model
-autonomy ────────► desktop, tasks, tools, security, memory, resources, events, fault
+autonomy ────────► platform (экран, ввод, UIA, буфер), tasks, tools, security, memory, resources, events, fault
+runtime ─────────► ai, autonomy, core, memory, resources, tools
+ui ──────────────► runtime, platform, voice, autonomy, memory (рисует и озвучивает, не собирает runtime)
 security ────────► result-model, tasks (риск/подтверждение)
 ai/voice-gateway ► (опционально) event-bus, permission-engine — через IPC-адаптер
 ```
@@ -115,9 +117,11 @@ alice/
 │   ├── alice-ai/             # ИИ-провайдеры, локальная модель, резерв (этап 12)
 │   ├── alice-voice/          # микрофон, VAD, распознавание, синтез, горячая клавиша (12.4–12.5)
 │   ├── alice-security/       # Permission Engine: матрица разрешений и риска (план 12.6.1)
-│   ├── alice-desktop/        # восприятие экрана, UIA/OCR, ввод, проверка (план 12.6.1)
-│   ├── alice-autonomy/       # OPAV, браузер, установка, администрирование, разработка (план 12.6.1)
-│   └── alice-cli/            # точка входа v1 (текстовый интерфейс)
+│   ├── alice-platform/       # восприятие экрана, UIA/OCR, ввод, окна, речь (этап 11)
+│   ├── alice-autonomy/       # OPAV, инструменты зрения, браузер, установка, разработка (план 12.6.1)
+│   ├── alice-runtime/        # composition root: сборка runtime без интерфейса (ADR-0015)
+│   ├── alice-ui/             # нативное окно (eframe/egui): чат, зрение, настройки
+│   └── alice-cli/            # точка входа v1: диагностика и `ask` без окна
 ├── services/                 # Python-сервисы ИИ и голоса
 │   ├── voice/asr_worker.py   # локальный Vosk: PCM → частичный/итоговый текст
 │   ├── desktop/uia_worker.py # Windows UI Automation: дерево/поиск/действия (план 12.6.1)

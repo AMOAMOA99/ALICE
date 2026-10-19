@@ -146,7 +146,7 @@ dependencies = [
 
 [[package]]
 name = "alice-ai"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "alice-core",
  "alice-fault",
@@ -166,7 +166,7 @@ dependencies = [
 
 [[package]]
 name = "alice-autonomy"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "alice-core",
  "alice-memory",
@@ -184,11 +184,12 @@ dependencies = [
 
 [[package]]
 name = "alice-cli"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "alice-core",
  "alice-events",
  "alice-modules",
+ "alice-runtime",
  "async-trait",
  "tempfile",
  "tokio",
@@ -198,7 +199,7 @@ dependencies = [
 
 [[package]]
 name = "alice-core"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "serde",
  "tempfile",
@@ -213,7 +214,7 @@ dependencies = [
 
 [[package]]
 name = "alice-events"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -224,7 +225,7 @@ dependencies = [
 
 [[package]]
 name = "alice-fault"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "alice-core",
  "thiserror 1.0.69",
@@ -235,7 +236,7 @@ dependencies = [
 
 [[package]]
 name = "alice-intent"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "alice-tasks",
  "thiserror 1.0.69",
@@ -245,7 +246,7 @@ dependencies = [
 
 [[package]]
 name = "alice-memory"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "alice-core",
  "rusqlite",
@@ -259,7 +260,7 @@ dependencies = [
 
 [[package]]
 name = "alice-modules"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "tempfile",
@@ -270,7 +271,7 @@ dependencies = [
 
 [[package]]
 name = "alice-platform"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -283,7 +284,7 @@ dependencies = [
 
 [[package]]
 name = "alice-plugins"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -295,7 +296,7 @@ dependencies = [
 
 [[package]]
 name = "alice-resources"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "alice-core",
  "sysinfo 0.33.1",
@@ -306,8 +307,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "alice-runtime"
+version = "0.4.0"
+dependencies = [
+ "alice-ai",
+ "alice-autonomy",
+ "alice-core",
+ "alice-memory",
+ "alice-resources",
+ "alice-tools",
+ "tempfile",
+ "tokio",
+ "tracing-appender",
+]
+
+[[package]]
 name = "alice-security"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "alice-tasks",
  "serde",
@@ -317,11 +333,11 @@ dependencies = [
 
 [[package]]
 name = "alice-services"
-version = "0.3.2"
+version = "0.4.0"
 
 [[package]]
 name = "alice-tasks"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "alice-core",
  "thiserror 1.0.69",
@@ -333,7 +349,7 @@ dependencies = [
 
 [[package]]
 name = "alice-tools"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "alice-core",
  "alice-security",
@@ -349,7 +365,7 @@ dependencies = [
 
 [[package]]
 name = "alice-ui"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "accesskit 0.21.1",
  "alice-ai",
@@ -358,6 +374,7 @@ dependencies = [
  "alice-memory",
  "alice-platform",
  "alice-resources",
+ "alice-runtime",
  "alice-tools",
  "alice-voice",
  "eframe",
@@ -370,7 +387,7 @@ dependencies = [
 
 [[package]]
 name = "alice-voice"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "alice-core",
  "alice-platform",

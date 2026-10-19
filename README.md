@@ -78,6 +78,7 @@ cargo build --workspace          # сборка
 cargo test --workspace           # тесты
 cargo run -p alice-ui            # нативное окно
 cargo run -p alice-cli -- --self-check --config config/alice.toml
+cargo run -p alice-cli -- ask "который час?"   # ответ без окна
 ```
 
 Компоненты ИИ (модель, Vosk, Silero, Tesseract) в репозиторий не входят:
@@ -128,7 +129,8 @@ pip install torch scipy numpy
 crates/
   alice-core        ядро: конфиг, состояния, отмена, ошибки
   alice-ui          нативное окно (eframe/egui)
-  alice-cli         диагностика и self-check
+  alice-runtime     composition root: сборка runtime без интерфейса
+  alice-cli         диагностика, self-check и `ask` без окна
   alice-ai          локальные модели (llama.cpp), выбор под ресурсы
   alice-platform    Windows: ввод, экран, UIA, OCR, речь, окна
   alice-voice       VAD, Vosk, синтез, перебивание

@@ -56,7 +56,7 @@ fn main() {
     if trace {
         run_traced(prepared.server.provider(), &phrase);
     } else {
-        match alice_ui::agent::run_agent(prepared.server.provider(), &phrase) {
+        match alice_runtime::agent::run_agent(prepared.server.provider(), &phrase) {
             Ok((answer, actions)) => {
                 println!("за {:.1} с", started.elapsed().as_secs_f32());
                 for action in &actions {
@@ -72,8 +72,8 @@ fn main() {
 
 /// Тот же путь, что и `run_agent`, но с печатью каждого раунда.
 fn run_traced(provider: &dyn AiProvider, phrase: &str) {
-    let bridge = alice_ui::agent::build_tool_bridge().expect("мост");
-    let request = alice_ui::agent::agent_request(phrase);
+    let bridge = alice_runtime::agent::build_tool_bridge().expect("мост");
+    let request = alice_runtime::agent::agent_request(phrase);
     let traced = Traced {
         inner: provider,
         round: AtomicU32::new(0),
@@ -89,7 +89,7 @@ fn run_traced(provider: &dyn AiProvider, phrase: &str) {
         &bridge,
         request,
         &CancelScope::new(),
-        alice_ui::agent::MAX_ROUNDS,
+        alice_runtime::agent::MAX_ROUNDS,
     ));
     match outcome {
         Ok(outcome) => {

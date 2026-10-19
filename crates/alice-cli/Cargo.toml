@@ -9,6 +9,7 @@ authors.workspace = true
 
 [dependencies]
 alice-core = { path = "../alice-core" }
+alice-runtime = { path = "../alice-runtime" }
 tokio.workspace = true
 tracing.workspace = true
 tracing-appender.workspace = true

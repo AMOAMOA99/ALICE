@@ -33,6 +33,7 @@ alice-memory = { path = "../alice-memory" }
 alice-autonomy = { path = "../alice-autonomy" }
 alice-voice = { path = "../alice-voice" }
 alice-tools = { path = "../alice-tools" }
+alice-runtime = { path = "../alice-runtime" }
 serde_json = { workspace = true }
 png = "0.18"
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "time"] }

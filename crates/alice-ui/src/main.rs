@@ -16,6 +16,9 @@
 mod metrics;
 
 use alice_ui::{audio, motion, theme, vision};
+// Путь к памяти и разбор профиля ресурсов — из composition root: одна
+// реализация для окна и CLI (ADR-0015).
+use alice_runtime::{memory_path, resources_profile};
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -2768,21 +2771,6 @@ fn ramp(from: egui::Color32, to: egui::Color32, t: f32) -> egui::Color32 {
     )
 }
 
-fn memory_path() -> std::path::PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    base.join("ALICE").join("memory.sqlite")
-}
-
-fn resources_profile(name: &str) -> alice_resources::Profile {
-    match name {
-        "Performance" => alice_resources::Profile::Performance,
-        "Balanced" => alice_resources::Profile::Balanced,
-        _ => alice_resources::Profile::Eco,
-    }
-}
-
 fn truncate(text: &str, limit: usize) -> String {
     if text.chars().count() <= limit {
         return text.to_string();
@@ -2955,7 +2943,7 @@ fn prepare_model(profile: &'static str) -> Result<PreparedServer, String> {
 /// открытом приложении. Действие выполняется до ответа, поэтому ALICE
 /// действительно делает, а не говорит «не могу».
 fn generate(server: &PreparedServer, text: &str) -> Result<(String, Vec<String>), String> {
-    alice_ui::agent::run_agent(server.prepared.server.provider(), text)
+    alice_runtime::agent::run_agent(server.prepared.server.provider(), text)
 }
 
 /// Прогреть синтез речи в фоне.

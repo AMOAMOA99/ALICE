@@ -1,0 +1,291 @@
+//! Сборка работающего runtime без интерфейса.
+//!
+//! Composition root: конфигурация и журнал (`alice-core`), память
+//! (`alice-memory`), профиль ресурсов (`alice-resources`) и инструменты
+//! (`alice-tools`, `alice-autonomy`). Здесь же — единственное место, где
+//! решается, какая локальная модель поднимается под профиль.
+//!
+//! Runtime ничего не знает про egui: его можно вызвать из CLI, из теста и из
+//! окна. Модель поднимается по требованию и гасится вместе с `PreparedAi`.
+
+use std::path::{Path, PathBuf};
+
+use alice_ai::tools::ToolBridge;
+use alice_core::CoreRuntime;
+
+use crate::agent;
+
+/// Ответ ALICE: текст и выполненные действия.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Answer {
+    /// Текст ответа модели (или честное сообщение, если шагов не хватило).
+    pub text: String,
+    /// Выполненные действия в виде «инструмент: результат».
+    pub actions: Vec<String>,
+}
+
+/// Собранные части ALICE.
+pub struct Runtime {
+    core: CoreRuntime,
+    guard: Option<tracing_appender::non_blocking::WorkerGuard>,
+    bridge: ToolBridge,
+    memory: alice_memory::MemoryDb,
+    profile: String,
+    memory_path: PathBuf,
+}
+
+impl Runtime {
+    /// Собрать runtime с памятью по умолчанию.
+    pub fn start(config_path: &Path, profile: &str) -> Result<Self, String> {
+        Self::start_with_memory(config_path, profile, memory_path())
+    }
+
+    /// Собрать runtime с явным путём памяти.
+    ///
+    /// Отдельный конструктор нужен тестам: проверка не должна трогать память
+    /// пользователя в `%LOCALAPPDATA%`.
+    pub fn start_with_memory(
+        config_path: &Path,
+        profile: &str,
+        memory_path: PathBuf,
+    ) -> Result<Self, String> {
+        let (core, guard) =
+            CoreRuntime::init(config_path).map_err(|error| format!("ядро: {error}"))?;
+        let memory = alice_memory::MemoryDb::open(&memory_path)
+            .map_err(|error| format!("память {}: {error}", memory_path.display()))?;
+        let bridge = agent::build_tool_bridge()?;
+        Ok(Self {
+            core,
+            guard: Some(guard),
+            bridge,
+            memory,
+            profile: profile.to_string(),
+            memory_path,
+        })
+    }
+
+    /// Профиль ресурсов, под который поднимается модель.
+    pub fn profile(&self) -> &str {
+        &self.profile
+    }
+
+    /// Путь к памяти, с которой работает runtime.
+    pub fn memory_path(&self) -> &Path {
+        &self.memory_path
+    }
+
+    /// Память: история, правки, долговременные записи.
+    pub fn memory(&self) -> &alice_memory::MemoryDb {
+        &self.memory
+    }
+
+    /// Мост к инструментам (для диагностики и проб).
+    pub fn bridge(&self) -> &ToolBridge {
+        &self.bridge
+    }
+
+    /// Диагностика ядра.
+    pub fn diagnostics(&self) -> String {
+        self.core.diagnostics()
+    }
+
+    /// Ядро деградировало (например, конфигурация не прочитана).
+    pub fn is_degraded(&self) -> bool {
+        self.core.is_degraded()
+    }
+
+    /// Ответить на просьбу, подняв локальную модель под профиль.
+    ///
+    /// Модель живёт только на время вызова: для CLI этого достаточно, окно
+    /// держит свой прогретый сервер.
+    pub fn ask(&self, text: &str) -> Result<Answer, String> {
+        let prepared = prepare_model(&self.profile)?;
+        self.ask_with(prepared.server.provider(), text)
+    }
+
+    /// Ответить на просьбу на готовом провайдере.
+    ///
+    /// Нужен тестам и встроенным хостам: проверка агентского цикла не должна
+    /// требовать установленной модели.
+    pub fn ask_with(
+        &self,
+        provider: &dyn alice_ai::AiProvider,
+        text: &str,
+    ) -> Result<Answer, String> {
+        let (text, actions) = agent::run_agent(provider, text)?;
+        Ok(Answer { text, actions })
+    }
+
+    /// Корректно завершить runtime.
+    pub async fn shutdown(mut self) -> Result<(), String> {
+        let Some(guard) = self.guard.take() else {
+            return Ok(());
+        };
+        self.core
+            .shutdown(guard)
+            .await
+            .map_err(|error| format!("завершение: {error}"))
+    }
+}
+
+/// Путь к пользовательской памяти.
+///
+/// Живёт вне репозитория: `%LOCALAPPDATA%\ALICE\memory.sqlite`. Если переменная
+/// окружения недоступна, используется временный каталог — приложение не должно
+/// падать из-за отсутствия профиля.
+pub fn memory_path() -> PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("ALICE").join("memory.sqlite")
+}
+
+/// Профиль ресурсов по имени из интерфейса.
+///
+/// Ключи (`Eco`, `Balanced`, `Performance`) не зависят от языка интерфейса:
+/// в состояние они пишутся именно так.
+pub fn resources_profile(name: &str) -> alice_resources::Profile {
+    match name {
+        "Performance" => alice_resources::Profile::Performance,
+        "Balanced" => alice_resources::Profile::Balanced,
+        _ => alice_resources::Profile::Eco,
+    }
+}
+
+/// Поднять модель под профиль.
+fn prepare_model(profile: &str) -> Result<alice_ai::PreparedAi, String> {
+    let runtime = alice_ai::LocalRuntime::discover().map_err(|error| {
+        format!(
+            "движок llama.cpp не найден ({error}).\n\n\
+             Что сделать: меню «Пуск» → ALICE → «Загрузить компоненты ИИ».\n\
+             Скрипт скачает llama.cpp и модель в {}.",
+            alice_ai::default_root().display()
+        )
+    })?;
+    // Подчищаем серверы, оставшиеся от прошлых запусков: они держат VRAM, а
+    // иногда и каналы вывода родителя. Живые (у кого родитель жив) не трогаем.
+    alice_ai::stop_stale_servers(&runtime);
+    let installed = alice_ai::builtin_catalog()
+        .into_iter()
+        .filter(|spec| runtime.is_installed(spec))
+        .count();
+    if installed == 0 {
+        return Err(format!(
+            "модель ИИ не установлена.\n\n\
+             Что сделать: меню «Пуск» → ALICE → «Загрузить компоненты ИИ».\n\
+             Модель скачается в {}.",
+            runtime.models().display()
+        ));
+    }
+    let ai = alice_ai::LocalAi::new(runtime, resources_profile(profile));
+    ai.prepare(&alice_ai::Requirements {
+        needs_tools: true,
+        min_context: 4096,
+        ..Default::default()
+    })
+    .map_err(|error| format!("модель не подготовлена: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    #![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used))]
+
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    const LIMIT: Duration = Duration::from_secs(15);
+
+    /// Провайдер, который сразу отвечает текстом: проверяет агентский цикл без
+    /// модели.
+    struct FixedProvider;
+
+    impl alice_ai::AiProvider for FixedProvider {
+        fn id(&self) -> &str {
+            "fixed"
+        }
+
+        fn capabilities(&self) -> alice_ai::ProviderCapabilities {
+            alice_ai::ProviderCapabilities::text_only(4096)
+        }
+
+        fn probe(&self) -> alice_ai::Result<alice_ai::Availability> {
+            Ok(alice_ai::Availability::Ready {
+                latency: Duration::ZERO,
+            })
+        }
+
+        fn generate(
+            &self,
+            request: &alice_ai::ChatRequest,
+            _cancel: &alice_core::cancel::CancelScope,
+        ) -> alice_ai::Result<alice_ai::ChatResponse> {
+            Ok(alice_ai::ChatResponse::empty("fixed", &request.model))
+        }
+    }
+
+    #[test]
+    fn runtime_assembles_without_a_window() {
+        let started = Instant::now();
+        let dir = tempfile::tempdir().expect("каталог");
+        let runtime = Runtime::start_with_memory(
+            &dir.path().join("alice.toml"),
+            "Eco",
+            dir.path().join("memory.sqlite"),
+        )
+        .expect("runtime");
+        assert!(!runtime.diagnostics().is_empty());
+        assert_eq!(runtime.profile(), "Eco");
+        assert!(runtime.bridge().names().contains(&"screen.see".to_string()));
+        assert!(runtime.memory_path().exists());
+        assert!(started.elapsed() < LIMIT);
+    }
+
+    #[test]
+    fn a_fixed_provider_answers_without_tools() {
+        let started = Instant::now();
+        let dir = tempfile::tempdir().expect("каталог");
+        let runtime = Runtime::start_with_memory(
+            &dir.path().join("alice.toml"),
+            "Eco",
+            dir.path().join("memory.sqlite"),
+        )
+        .expect("runtime");
+        let answer = runtime.ask_with(&FixedProvider, "привет").expect("ответ");
+        // Модель ответила пустым текстом и ничего не сделала: runtime обязан
+        // вернуть пустой ответ, а не выдумать действие.
+        assert!(answer.text.is_empty());
+        assert!(answer.actions.is_empty());
+        assert!(started.elapsed() < LIMIT);
+    }
+
+    #[test]
+    fn paths_and_profiles_are_stable() {
+        let started = Instant::now();
+        assert!(memory_path().ends_with("ALICE/memory.sqlite"));
+        assert_eq!(
+            resources_profile("Performance"),
+            alice_resources::Profile::Performance
+        );
+        assert_eq!(
+            resources_profile("Balanced"),
+            alice_resources::Profile::Balanced
+        );
+        assert_eq!(resources_profile("Eco"), alice_resources::Profile::Eco);
+        assert_eq!(resources_profile("что-то"), alice_resources::Profile::Eco);
+        assert!(started.elapsed() < LIMIT);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn shutdown_is_clean() {
+        let started = Instant::now();
+        let dir = tempfile::tempdir().expect("каталог");
+        let runtime = Runtime::start_with_memory(
+            &dir.path().join("alice.toml"),
+            "Eco",
+            dir.path().join("memory.sqlite"),
+        )
+        .expect("runtime");
+        runtime.shutdown().await.expect("завершение");
+        assert!(started.elapsed() < Duration::from_secs(20));
+    }
+}

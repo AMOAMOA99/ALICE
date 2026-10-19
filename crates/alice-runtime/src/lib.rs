@@ -1,0 +1,17 @@
+//! Composition root ALICE: собирает работающий runtime без интерфейса.
+//!
+//! До этого этапа runtime целиком собирал `alice-ui`: провайдера модели,
+//! память, инструменты и профиль ресурсов создавали прямо в окне, поэтому
+//! проверить их без окна было нельзя, а CLI умел только `--self-check`.
+//!
+//! Здесь живут:
+//! * [`agent`] — инструкция модели и цикл «модель ↔ инструменты»;
+//! * [`runtime`] — сборка частей, запрос и корректное завершение.
+
+pub mod agent;
+pub mod runtime;
+
+pub use agent::{
+    agent_request, build_tool_bridge, granted_permissions, run_agent, MAX_ROUNDS, SYSTEM_PROMPT,
+};
+pub use runtime::{memory_path, resources_profile, Answer, Runtime};

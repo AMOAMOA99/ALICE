@@ -36,11 +36,14 @@ pub fn init(app: &AppConfig) -> Result<WorkerGuard, String> {
     let console_layer = tracing_subscriber::fmt::layer().with_writer(std::io::stdout);
     let file_layer = tracing_subscriber::fmt::layer().with_writer(non_blocking_file);
 
-    tracing_subscriber::registry()
+    // Повторная инициализация не должна ронять процесс: второй runtime (или
+    // тест в том же процессе) уже имеет глобальный подписчик, и журнал
+    // работает. `.init()` в этом случае паникует — это не ошибка журнала.
+    let _ = tracing_subscriber::registry()
         .with(env_filter)
         .with(console_layer)
         .with(file_layer)
-        .init();
+        .try_init();
 
     Ok(guard)
 }
