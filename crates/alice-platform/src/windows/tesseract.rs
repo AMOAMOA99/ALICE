@@ -324,6 +324,8 @@ fn parse_tsv(tsv: &str) -> Vec<OcrWord> {
             y,
             width,
             height,
+            // Tesseract отдаёт уверенность в процентах (0…100).
+            confidence_percent: confidence.clamp(0.0, 100.0),
         });
     }
     words

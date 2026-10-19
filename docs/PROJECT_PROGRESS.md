@@ -9,7 +9,7 @@ ALICE CORE — PROJECT STATUS
 Общая готовность проекта: 61%
 
 Текущий этап: 8 — Компьютерное зрение
-Выполнение этапа: 60%
+Выполнение этапа: 65%
 Статус: IN_PROGRESS
 
 Выполнено:
@@ -20,6 +20,8 @@ ALICE CORE — PROJECT STATUS
 - проверка «до/после» подключена к ui.click, ui.type, ui.keys: без наблюдения
   действие получает Partial, а не «готово» (этап 20);
 - единый формат списка окон у screen.see и window.list (этап 20);
+- уверенность сопоставления цели: UIA по точности имени, OCR по уверенности
+  движка; ниже 55 % клик не выполняется (этап 20.1);
 - документы модернизации: docs/audit, docs/architecture, docs/modernization.
 
 Осталось в этапе 8:
@@ -32,7 +34,7 @@ ALICE CORE — PROJECT STATUS
 
 Проверки из D:\A.L.I.C.E:
 - cargo build --workspace : EXIT=0;
-- cargo test --workspace -- --test-threads=1 : 706 passed, 0 failed; EXIT=0;
+- cargo test --workspace -- --test-threads=1 : 709 passed, 0 failed; EXIT=0;
 - cargo clippy --workspace --all-targets -- -D warnings : 0; EXIT=0;
 - cargo fmt --all -- --check : 0; EXIT=0;
 - `cargo run -p alice-platform --example dpi_probe` : координаты окна и
@@ -40,7 +42,7 @@ ALICE CORE — PROJECT STATUS
 - окно ALICE открывается из D:\A.L.I.C.E.
 
 Тесты:
-- Успешно: 706 (0 провалов, 0 пропущено) —
+- Успешно: 709 (0 провалов, 0 пропущено) —
   `cargo test --workspace -- --test-threads=1`.
 - Неуспешно: —
 - Не запускались: голос с микрофоном, координаты при масштабе ≠ 100 %,
@@ -65,6 +67,8 @@ ALICE CORE — PROJECT STATUS
 - crates/alice-autonomy/tests/tools_criteria.rs (новый);
 - crates/alice-autonomy/tests/support/mod.rs и четыре набора критериев: тесты
   работают только со своим окном, а не с документом пользователя;
+- crates/alice-autonomy/src/target.rs и alice-platform/src/traits.rs:
+  уверенность цели (`Target::confidence`, `OcrWord::confidence_percent`);
 - docs/: базовая линия, архитектура, план модернизации, этап 20.
 
 Возможность отката:
@@ -89,7 +93,7 @@ ALICE CORE — PROJECT STATUS
 | 5 | Стабилизация ядра | 10 | 85 % | 8,50 |
 | 6 | Task Engine и безопасность | 10 | 50 % | 5,00 |
 | 7 | Local-first AI | 8 | 70 % | 5,60 |
-| 8 | Компьютерное зрение | 14 | 60 % | 8,40 |
+| 8 | Компьютерное зрение | 14 | 65 % | 9,10 |
 | 9 | Голос | 8 | 75 % | 6,00 |
 | 10 | Память | 8 | 35 % | 2,80 |
 | 11 | Плагины и интеграции | 5 | 40 % | 2,00 |
@@ -98,7 +102,7 @@ ALICE CORE — PROJECT STATUS
 | 14 | Установка и обновления | 5 | 45 % | 2,25 |
 | 15 | Финальное тестирование | 8 | 15 % | 1,20 |
 | 16 | Документация | 4 | 55 % | 2,20 |
-| | **Итого** | **107** | | **64,85 → 61 %** |
+| | **Итого** | **107** | | **65,55 → 61 %** |
 
 ## Тесты
 
@@ -109,6 +113,7 @@ ALICE CORE — PROJECT STATUS
 | 2026-10-19 | `cargo test --workspace -- --test-threads=1` | 688 passed, 0 failed, 0 ignored; EXIT=0 |
 | 2026-10-19 (этап 5) | `cargo test --workspace -- --test-threads=1` | 692 passed, 0 failed, 0 ignored; EXIT=0 |
 | 2026-10-19 (этап 20) | `cargo test --workspace -- --test-threads=1` | 706 passed, 0 failed, 0 ignored; EXIT=0 |
+| 2026-10-19 (этап 20.1) | `cargo test --workspace -- --test-threads=1` | 709 passed, 0 failed, 0 ignored; EXIT=0 |
 
 ## Блокировки
 
@@ -128,3 +133,4 @@ ALICE CORE — PROJECT STATUS
 | 2026-10-19 | Этап 5: крейт `alice-runtime`, `alice-cli ask`, 692 теста, версия 0.4.0. |
 | 2026-10-19 | `global_dop.txt`: базовая линия, карта архитектуры, цель, план A–L, `docs/modernization/PROGRESS.md`. |
 | 2026-10-19 | Этап 20: DPI-awareness и `dpi_probe`, проверка «до/после» в инструментах, единый формат окон; живые тесты больше не печатают в чужое окно; версия 0.4.1. |
+| 2026-10-19 | Этап 20.1: уверенность сопоставления цели, отказ клика ниже 55 %; 709 тестов; версия 0.4.2. |

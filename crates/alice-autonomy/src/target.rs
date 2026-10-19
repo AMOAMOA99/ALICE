@@ -44,6 +44,35 @@ pub struct Target {
     pub strategy: Strategy,
     /// Описание для журнала.
     pub description: String,
+    /// Уверенность сопоставления, % (§6.4).
+    ///
+    /// Для UIA и OCR это оценка того, что найден именно нужный элемент; для
+    /// явных координат — 100, потому что точку назвал вызывающий.
+    pub confidence: u8,
+    /// Сколько кандидатов подошло. Больше одного — повод усомниться.
+    pub candidates: usize,
+}
+
+/// Ниже этого порога действие по найденной цели не выполняется (§6.4).
+pub const MIN_CONFIDENCE: u8 = 55;
+
+/// Столько даёт цель, когда подошло несколько кандидатов.
+///
+/// Выбор одного из них — угадывание, поэтому такая цель заведомо ниже порога:
+/// нужно уточнить текст, роль или снять состояние экрана заново.
+const AMBIGUOUS_CONFIDENCE: u8 = 40;
+
+impl Target {
+    /// Достаточно ли уверенности, чтобы действовать.
+    ///
+    /// Явные координаты порог не проходят: там нет сопоставления, точку назвал
+    /// вызывающий, и стратегия честно помечена как последний способ.
+    pub fn is_reliable(&self) -> bool {
+        match self.strategy {
+            Strategy::Coordinates => true,
+            Strategy::Uia | Strategy::Ocr => self.confidence >= MIN_CONFIDENCE,
+        }
+    }
 }
 
 /// Запрос цели.
@@ -118,10 +147,8 @@ pub fn locate(platform: &Platform, query: &TargetQuery) -> Result<Target, Target
             max_results: 10,
         };
         if let Ok(nodes) = platform.uia().find(&uia_query) {
-            if let Some(node) = best_node(&nodes) {
-                if let Some(target) = node_target(node) {
-                    return Ok(target);
-                }
+            if let Some(target) = best_uia_target(&nodes, &query.text) {
+                return Ok(target);
             }
         }
     }
@@ -138,6 +165,8 @@ pub fn locate(platform: &Platform, query: &TargetQuery) -> Result<Target, Target
             y,
             strategy: Strategy::Coordinates,
             description: format!("координаты ({x}, {y})"),
+            confidence: 100,
+            candidates: 1,
         });
     }
 
@@ -147,32 +176,75 @@ pub fn locate(platform: &Platform, query: &TargetQuery) -> Result<Target, Target
     )))
 }
 
-fn best_node(nodes: &[UiNode]) -> Option<&UiNode> {
-    // Предпочитаем видимые элементы с ненулевыми размерами; при равенстве —
-    // первого в порядке обхода.
-    nodes
-        .iter()
-        .filter(|node| !node.offscreen && node.enabled)
-        .find(|node| node.bounds.width > 0 && node.bounds.height > 0)
-        .or_else(|| {
-            nodes
-                .iter()
-                .find(|node| node.bounds.width > 0 && node.bounds.height > 0)
-        })
-}
-
-fn node_target(node: &UiNode) -> Option<Target> {
-    if node.bounds.width <= 0 || node.bounds.height <= 0 {
+/// Оценка UIA-совпадения: точное имя надёжнее частичного.
+///
+/// `None` — имя вообще не подходит. Отключённый элемент тоже понижается:
+/// клик по нему чаще всего ничего не делает.
+fn uia_score(name: &str, wanted: &str, enabled: bool) -> Option<u8> {
+    let name = name.trim().to_lowercase();
+    let wanted = wanted.trim().to_lowercase();
+    if wanted.is_empty() {
         return None;
     }
-    let x = node.bounds.x + node.bounds.width / 2;
-    let y = node.bounds.y + node.bounds.height / 2;
+    let exact = name == wanted;
+    if !exact && !name.contains(&wanted) {
+        return None;
+    }
+    let base: i32 = if exact { 95 } else { 75 };
+    let penalty: i32 = if enabled { 0 } else { 20 };
+    Some((base - penalty).clamp(0, 100) as u8)
+}
+
+/// Лучшая цель среди узлов UIA с учётом неоднозначности.
+fn best_uia_target(nodes: &[UiNode], wanted: &str) -> Option<Target> {
+    let mut best: Option<(u8, &UiNode)> = None;
+    let mut candidates = 0usize;
+    for node in nodes
+        .iter()
+        .filter(|node| !node.offscreen && node.bounds.width > 0 && node.bounds.height > 0)
+    {
+        let Some(score) = uia_score(&node.name, wanted, node.enabled) else {
+            continue;
+        };
+        candidates += 1;
+        if best.map_or(true, |(best_score, _)| score > best_score) {
+            best = Some((score, node));
+        }
+    }
+    let (score, node) = best?;
+    // Несколько похожих элементов — признак того, что запрос неточен.
+    let confidence = if candidates > 1 {
+        score.min(AMBIGUOUS_CONFIDENCE)
+    } else {
+        score
+    };
+    let mut description = format!("UIA: {} «{}»", node.role, node.name);
+    if candidates > 1 {
+        description.push_str(&format!(", похожих: {candidates}"));
+    }
     Some(Target {
-        x,
-        y,
+        x: node.bounds.x + node.bounds.width / 2,
+        y: node.bounds.y + node.bounds.height / 2,
         strategy: Strategy::Uia,
-        description: format!("UIA: {} «{}»", node.role, node.name),
+        description,
+        confidence,
+        candidates,
     })
+}
+
+/// Оценка OCR-совпадения: дословное слово надёжнее вхождения.
+///
+/// Уверенность движка умножается на вес совпадения, поэтому «слово распознано
+/// на 60 %» не может дать высокую итоговую уверенность.
+fn ocr_score(exact: bool, confidence_percent: f32) -> u8 {
+    let engine = if confidence_percent > 0.0 {
+        confidence_percent.clamp(0.0, 100.0) / 100.0
+    } else {
+        // Движок не сообщил уверенность — считаем её умеренной, а не полной.
+        0.7
+    };
+    let base = if exact { 80.0 } else { 45.0 };
+    (base * engine).round().clamp(0.0, 100.0) as u8
 }
 
 fn ocr_target(platform: &Platform, text: &str) -> Option<Target> {
@@ -184,18 +256,36 @@ fn ocr_target(platform: &Platform, text: &str) -> Option<Target> {
         .ocr()
         .recognize(&capture.pixels, capture.width, capture.height, None)
         .ok()?;
-    let wanted = text.to_lowercase();
-    let word = ocr
-        .words
+    let wanted = text.trim().to_lowercase();
+    if wanted.is_empty() {
+        return None;
+    }
+    let mut matches: Vec<(&alice_platform::OcrWord, bool)> = Vec::new();
+    for word in &ocr.words {
+        let candidate = word.text.trim().to_lowercase();
+        let exact = candidate == wanted;
+        if exact || candidate.contains(&wanted) {
+            matches.push((word, exact));
+        }
+    }
+    let (word, exact) = *matches
         .iter()
-        .find(|word| word.text.to_lowercase().contains(&wanted))?;
+        .max_by_key(|(word, exact)| ocr_score(*exact, word.confidence_percent))?;
+    let score = ocr_score(exact, word.confidence_percent);
+    let confidence = if matches.len() > 1 {
+        score.min(AMBIGUOUS_CONFIDENCE)
+    } else {
+        score
+    };
     let x = word.x + word.width / 2.0;
     let y = word.y + word.height / 2.0;
     Some(Target {
         x: x.round() as i32,
         y: y.round() as i32,
         strategy: Strategy::Ocr,
-        description: format!("OCR: «{}»", word.text),
+        description: format!("OCR: «{}», уверенность {confidence} %", word.text),
+        confidence,
+        candidates: matches.len(),
     })
 }
 
@@ -204,6 +294,34 @@ mod tests {
     #![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used))]
 
     use super::*;
+
+    use std::time::{Duration, Instant};
+
+    /// Верхняя граница на одну проверку.
+    const LIMIT: Duration = Duration::from_secs(5);
+
+    /// Узел UIA с центром в известном месте.
+    fn node(role: &str, name: &str, x: i32, y: i32, enabled: bool) -> UiNode {
+        UiNode {
+            path: vec![0],
+            depth: 1,
+            role: role.into(),
+            name: name.into(),
+            automation_id: String::new(),
+            class_name: String::new(),
+            bounds: alice_platform::UiRect {
+                x,
+                y,
+                width: 100,
+                height: 40,
+            },
+            enabled,
+            offscreen: false,
+            is_password: false,
+            patterns: Vec::new(),
+            child_count: 0,
+        }
+    }
 
     #[test]
     fn empty_query_without_fallback_is_invalid() {
@@ -238,28 +356,70 @@ mod tests {
     }
 
     #[test]
-    fn node_target_uses_center() {
-        let node = UiNode {
-            path: vec![0],
-            depth: 1,
-            role: "Button".into(),
-            name: "OK".into(),
-            automation_id: String::new(),
-            class_name: String::new(),
-            bounds: alice_platform::UiRect {
-                x: 10,
-                y: 20,
-                width: 100,
-                height: 40,
-            },
-            enabled: true,
-            offscreen: false,
-            is_password: false,
-            patterns: Vec::new(),
-            child_count: 0,
-        };
-        let target = node_target(&node).expect("цель");
+    fn uia_exact_name_beats_partial_and_absent() {
+        let started = Instant::now();
+        let exact = uia_score("OK", "ok", true).expect("точное");
+        let partial = uia_score("OK, продолжить", "ok", true).expect("частичное");
+        assert!(exact > partial, "{exact} против {partial}");
+        assert_eq!(uia_score("Отмена", "ok", true), None);
+        let disabled = uia_score("OK", "ok", false).expect("отключённое");
+        assert!(
+            disabled < exact,
+            "отключённый элемент не должен быть наравне"
+        );
+        assert!(started.elapsed() < LIMIT);
+    }
+
+    #[test]
+    fn uia_target_uses_center_and_refuses_ambiguity() {
+        let started = Instant::now();
+        let nodes = vec![node("Button", "OK", 10, 20, true)];
+        let target = best_uia_target(&nodes, "OK").expect("цель");
         assert_eq!(target.strategy, Strategy::Uia);
         assert_eq!((target.x, target.y), (60, 40));
+        assert_eq!(target.candidates, 1);
+        assert!(
+            target.is_reliable(),
+            "одна кнопка — можно действовать: {target:?}"
+        );
+
+        let many = vec![
+            node("Button", "OK", 0, 0, true),
+            node("Button", "OK", 200, 200, true),
+        ];
+        let ambiguous = best_uia_target(&many, "OK").expect("цель");
+        assert_eq!(ambiguous.candidates, 2);
+        assert!(
+            !ambiguous.is_reliable(),
+            "две одинаковые кнопки — не повод кликать наугад"
+        );
+        assert!(started.elapsed() < LIMIT);
+    }
+
+    #[test]
+    fn ocr_confidence_multiplies_engine_confidence() {
+        let started = Instant::now();
+        assert!(ocr_score(true, 95.0) > ocr_score(true, 60.0));
+        assert!(ocr_score(true, 90.0) > ocr_score(false, 90.0));
+        // Слабо распознанное вхождение не дотягивает до порога.
+        assert!(ocr_score(false, 55.0) < MIN_CONFIDENCE);
+        // Дословное слово с высокой уверенностью — надёжно.
+        assert!(ocr_score(true, 90.0) >= MIN_CONFIDENCE);
+        assert!(started.elapsed() < LIMIT);
+    }
+
+    #[test]
+    fn explicit_coordinates_do_not_need_confidence() {
+        let started = Instant::now();
+        let target = Target {
+            x: 1,
+            y: 2,
+            strategy: Strategy::Coordinates,
+            description: "координаты (1, 2)".to_string(),
+            confidence: 100,
+            candidates: 1,
+        };
+        assert!(target.is_reliable());
+        assert!(started.elapsed() < LIMIT);
     }
 }

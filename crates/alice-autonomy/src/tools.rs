@@ -28,7 +28,7 @@ use alice_tasks::plan::RiskLevel;
 use alice_tools::contract::{ContractedTool, InputSchema, ResourceNeeds, ToolContract};
 use alice_tools::parse_args;
 
-use crate::target::{locate, TargetQuery};
+use crate::target::{locate, Strategy, Target, TargetQuery};
 use crate::verify::{wait_for_visual_change, Observation, Verification};
 
 /// Разрешения, которые нужны инструментам зрения и управления.
@@ -427,13 +427,20 @@ fn normalize_for_ocr(text: &str) -> String {
         .replace('ё', "е")
 }
 
-/// Найти точку по тексту (UIA → OCR) или по явным координатам.
-fn resolve_point(
-    platform: &Platform,
-    map: &Map<String, Value>,
-) -> Result<(i32, i32, String), String> {
+/// Найти цель по тексту (UIA → OCR) или по явным координатам.
+///
+/// Возвращает [`Target`] с уверенностью: решение «кликать или уточнить»
+/// принимает вызывающий, а не сама функция.
+fn resolve_point(platform: &Platform, map: &Map<String, Value>) -> Result<Target, String> {
     if let (Some(x), Some(y)) = (number_field(map, "x"), number_field(map, "y")) {
-        return Ok((x, y, format!("координаты ({x}, {y})")));
+        return Ok(Target {
+            x,
+            y,
+            strategy: Strategy::Coordinates,
+            description: format!("координаты ({x}, {y})"),
+            confidence: 100,
+            candidates: 1,
+        });
     }
     let Some(text) = text_field(map, "text") else {
         return Err("нужен либо 'text' (что найти), либо 'x' и 'y'".to_string());
@@ -442,8 +449,7 @@ fn resolve_point(
     if let Some(role) = text_field(map, "role") {
         query = query.with_role(role);
     }
-    let target = locate(platform, &query).map_err(|error| error.to_string())?;
-    Ok((target.x, target.y, target.description))
+    locate(platform, &query).map_err(|error| error.to_string())
 }
 
 /// Отчёт «что сейчас на экране»: распознанный текст и список окон.
@@ -685,16 +691,33 @@ impl ToolExecutor for UiClickTool {
                 return Err(OperationResult::cancelled("клик отменён до выполнения"));
             }
             let platform = platform_or_fail()?;
-            let (x, y, description) = resolve_point(&platform, &map)
+            let target = resolve_point(&platform, &map)
                 .map_err(|reason| OperationResult::failure("не нашла, по чему кликнуть", reason))?;
+            // Низкая уверенность — не повод угадывать (§6.4): действие не
+            // выполняется, а модель получает причину и может уточнить запрос.
+            if !target.is_reliable() {
+                return Err(OperationResult::failure(
+                    "не уверена, что нашла нужный элемент — клик не выполнен",
+                    format!(
+                        "уверенность {} % ({}), кандидатов: {}: {}",
+                        target.confidence,
+                        target.strategy.as_str(),
+                        target.candidates,
+                        target.description
+                    ),
+                ));
+            }
             let count = if truthy(&map, "double") { 2 } else { 1 };
             // Наблюдение «до» снимается до действия: иначе проверять нечего.
             let before = Observation::capture_quick(&platform, VERIFY_CAPTURE_LIMIT);
-            click_at(&platform, x, y, count)
+            click_at(&platform, target.x, target.y, count)
                 .map_err(|reason| OperationResult::failure("не удалось выполнить клик", reason))?;
             let verdict = wait_for_visual_change(&platform, &before, VERIFY_TIMEOUT, VERIFY_STEP);
             Ok(verified_outcome(
-                format!("клик по ({x}, {y}): {description}"),
+                format!(
+                    "клик по ({}, {}): {} (уверенность {} %)",
+                    target.x, target.y, target.description, target.confidence
+                ),
                 verdict,
                 false,
             ))
@@ -706,7 +729,7 @@ impl ContractedTool for UiClickTool {
     fn contract(&self) -> ToolContract {
         contract(
             Self::NAME,
-            "кликнуть по элементу на экране: по тексту ('text') или по координатам ('x','y')",
+            "кликнуть по элементу на экране: по тексту ('text') или по координатам ('x','y'); при неуверенном совпадении клик не выполняется — уточните 'text' или 'role'",
             "координаты и описание выполненного клика",
             &[
                 ("text", false),

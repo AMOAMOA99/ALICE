@@ -3,7 +3,7 @@
 ; Пользовательская установка, без обязательных прав администратора.
 
 #define AppName "ALICE"
-#define AppVersion "0.4.1"
+#define AppVersion "0.4.2"
 #define AppPublisher "ALICE project"
 #define AppExe "alice-ui.exe"
 
