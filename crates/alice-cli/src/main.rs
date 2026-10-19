@@ -84,6 +84,8 @@ fn parse_args() -> Result<Cli, String> {
 
 #[tokio::main]
 async fn main() {
+    // До любых координатных запросов и до создания окон.
+    alice_runtime::prepare_process();
     let cli = match parse_args() {
         Ok(cli) => cli,
         Err(e) => {

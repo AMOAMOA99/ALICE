@@ -11,6 +11,8 @@
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
+mod support;
+
 use std::time::{Duration, Instant};
 
 use alice_autonomy::{locate, run_step, Step, Strategy, TargetQuery};
@@ -76,43 +78,13 @@ impl Drop for DesktopLock {
 }
 
 fn open_notepad(platform: &mut Platform) -> Option<u64> {
-    let launched = platform
-        .apps_mut()
-        .register(alice_platform::AppEntry::new(
-            "selftest.notepad",
-            "Блокнот",
-            "notepad.exe",
-        ))
-        .and_then(|()| {
-            platform
-                .apps()
-                .launch(&alice_platform::LaunchRequest::new("selftest.notepad"))
-        });
-    if launched.is_err() {
-        return None;
-    }
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while Instant::now() < deadline {
-        if let Ok(windows) = platform.windows().list() {
-            if let Some(window) = windows.iter().find(|candidate| {
-                candidate.title.contains("Блокнот") || candidate.title.contains("Notepad")
-            }) {
-                return Some(window.id);
-            }
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    None
+    // Только своё окно: документ пользователя тест не трогает.
+    support::launch_notepad(platform)
 }
 
-fn close_notepad(platform: &Platform) {
-    if let Ok(processes) = platform.processes().list() {
-        for process in processes {
-            if process.name.to_ascii_lowercase().contains("notepad") {
-                let _ = platform.processes().terminate(process.pid, true);
-            }
-        }
-    }
+/// Закрыть только процесс своего окна.
+fn close_notepad(platform: &Platform, window: u64) {
+    support::close_window_process(platform, window);
 }
 
 /// 1. Скриншот и активное окно.
@@ -161,7 +133,7 @@ fn criterion_3_open_app_and_confirm() {
             return;
         };
         assert_ne!(window, 0);
-        close_notepad(&platform);
+        close_notepad(&platform, window);
     });
 }
 
@@ -187,12 +159,12 @@ fn criterion_5_detect_change() {
     bounded("5. изменение", Duration::from_secs(40), || {
         let mut platform = platform();
         let before = alice_autonomy::Observation::capture(&platform, Duration::from_secs(10));
-        let Some(_window) = open_notepad(&mut platform) else {
+        let Some(window) = open_notepad(&mut platform) else {
             return;
         };
         let verdict = alice_autonomy::wait_for_change(&platform, &before, Duration::from_secs(15));
         assert!(verdict.is_success(), "{verdict:?}");
-        close_notepad(&platform);
+        close_notepad(&platform, window);
     });
 }
 
@@ -208,7 +180,16 @@ fn criterion_6_app_without_adapter() {
             let Some(window) = open_notepad(&mut platform) else {
                 return;
             };
-            if platform.windows().focus(window).is_ok() {
+            // Вводим только если окно действительно впереди: иначе текст
+            // уйдёт в чужое окно.
+            let focused = platform.windows().focus(window).is_ok()
+                && platform
+                    .screen()
+                    .active_window()
+                    .ok()
+                    .flatten()
+                    .is_some_and(|active| active.id == window);
+            if focused {
                 let policy = PermissionPolicy::new(["input.control".to_string()]);
                 let step = Step::input(
                     "ввод без адаптера",
@@ -220,7 +201,7 @@ fn criterion_6_app_without_adapter() {
                 let outcome = run_step(&platform, &policy, &step, Duration::from_secs(8));
                 assert!(!outcome.is_denied(), "{outcome:?}");
             }
-            close_notepad(&platform);
+            close_notepad(&platform, window);
         },
     );
 }

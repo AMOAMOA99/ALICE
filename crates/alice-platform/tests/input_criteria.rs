@@ -74,17 +74,77 @@ impl Drop for DesktopLock {
     }
 }
 
-fn wait_for_window(platform: &Platform, title: &str, timeout: Duration) -> Option<u64> {
+/// Окно Блокнота по заголовку?
+fn is_notepad_title(title: &str) -> bool {
+    title.contains("Блокнот") || title.contains("Notepad")
+}
+
+/// Окна Блокнота, которые уже были открыты до запуска теста.
+///
+/// Нужен, чтобы не перепутать свой пустой Блокнот с документом пользователя:
+/// живой прогон однажды напечатал тестовый текст в открытый `global_dop.txt`,
+/// потому что тест искал любое окно со словом «Блокнот». Чужой документ не
+/// трогаем никогда.
+fn existing_notepad_windows(platform: &Platform) -> Vec<u64> {
+    platform
+        .windows()
+        .list()
+        .map(|windows| {
+            windows
+                .into_iter()
+                .filter(|window| is_notepad_title(&window.title))
+                .map(|window| window.id)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Дождаться окна Блокнота, которого не было до запуска.
+fn wait_for_new_notepad(platform: &Platform, before: &[u64], timeout: Duration) -> Option<u64> {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
         if let Ok(windows) = platform.windows().list() {
-            if let Some(window) = windows.iter().find(|window| window.title.contains(title)) {
+            if let Some(window) = windows
+                .into_iter()
+                .find(|window| is_notepad_title(&window.title) && !before.contains(&window.id))
+            {
                 return Some(window.id);
             }
         }
         std::thread::sleep(Duration::from_millis(100));
     }
     None
+}
+
+/// Поднять окно и убедиться, что оно действительно впереди.
+///
+/// Без подтверждения фокуса ввод не выполняется: иначе текст уйдёт в чужое
+/// окно, которое оказалось активным.
+fn focus_and_confirm(platform: &Platform, window: u64) -> bool {
+    for _ in 0..5 {
+        if platform.windows().focus(window).is_ok() {
+            if let Ok(Some(active)) = platform.screen().active_window() {
+                if active.id == window {
+                    return true;
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    false
+}
+
+/// Завершить только тот процесс, которому принадлежит наше окно.
+fn terminate_window_process(platform: &Platform, window: u64) {
+    let pid = platform.windows().list().ok().and_then(|windows| {
+        windows
+            .into_iter()
+            .find(|candidate| candidate.id == window)
+            .and_then(|candidate| candidate.process_id)
+    });
+    if let Some(pid) = pid {
+        let _ = platform.processes().terminate(pid, true);
+    }
 }
 
 #[test]
@@ -106,6 +166,9 @@ fn text_can_be_typed_into_notepad_without_leaving_keys_pressed() {
         Duration::from_secs(60),
         || {
             let mut platform = platform();
+            // Запоминаем уже открытые окна Блокнота: печатать в документ
+            // пользователя тест не имеет права.
+            let before = existing_notepad_windows(&platform);
             let notepad = platform
                 .apps_mut()
                 .register(alice_platform::AppEntry::new(
@@ -120,15 +183,22 @@ fn text_can_be_typed_into_notepad_without_leaving_keys_pressed() {
                 });
             if notepad.is_err() {
                 // Блокнота нет — честно пропускаем, но не объявляем успех.
+                eprintln!("пропуск: Блокнот не запустился");
                 return;
             }
-            let Some(window) = wait_for_window(&platform, "Блокнот", Duration::from_secs(15))
-                .or_else(|| wait_for_window(&platform, "Notepad", Duration::from_secs(5)))
+            let Some(window) = wait_for_new_notepad(&platform, &before, Duration::from_secs(20))
             else {
+                // Своё окно не появилось — чужое не трогаем.
+                eprintln!("пропуск: своё окно Блокнота не появилось");
                 return;
             };
-            platform.windows().focus(window).expect("фокус");
-            std::thread::sleep(Duration::from_millis(300));
+            if !focus_and_confirm(&platform, window) {
+                // Фокус не подтверждён: ввод не выполняется, иначе текст уйдёт
+                // в окно, которое случайно оказалось впереди.
+                eprintln!("пропуск: фокус не подтверждён, ввод не выполнялся");
+                terminate_window_process(&platform, window);
+                return;
+            }
 
             let text = "ALICE input 123";
             platform
@@ -168,14 +238,9 @@ fn text_can_be_typed_into_notepad_without_leaving_keys_pressed() {
                 copied.contains("ALICE") || copied.contains("input"),
                 "введённый текст не попал в документ (буфер: {copied:?})"
             );
-            // Закрываем Блокнот без сохранения, чтобы не трогать данные.
-            let _ = platform.processes().list().map(|processes| {
-                for process in processes {
-                    if process.name.to_ascii_lowercase().contains("notepad") {
-                        let _ = platform.processes().terminate(process.pid, true);
-                    }
-                }
-            });
+            // Закрываем только свой процесс, без сохранения: чужой документ
+            // не трогаем.
+            terminate_window_process(&platform, window);
         },
     );
 }

@@ -144,6 +144,38 @@ impl Observation {
         }
     }
 
+    /// Быстрое наблюдение: только переднее окно и пиксельная сетка.
+    ///
+    /// Нужно инструментам: после каждого клика подтверждать результат по UIA и
+    /// OCR слишком дорого (это отдельные процессы), но и «поверить модели»
+    /// нельзя. Дерево и текст здесь намеренно недоступны (`tree_nodes = 0`,
+    /// пустой текст), поэтому сравнение идёт по окну и пикселям и не выдаёт
+    /// «изменений нет» из-за отсутствия данных.
+    ///
+    /// Пиксели берутся с переднего окна, а если его нет — с основного
+    /// монитора. Так проверка работает и когда окно не на основном мониторе.
+    pub fn capture_quick(platform: &Platform, timeout: Duration) -> Self {
+        let start = Instant::now();
+        let window = platform.screen().active_window().ok().flatten();
+        let target = match window.as_ref() {
+            Some(active) => CaptureTarget::Window(active.id),
+            None => CaptureTarget::Primary,
+        };
+        let mut pixels_hash = 0;
+        if start.elapsed() < timeout {
+            if let Ok(capture) = platform.screen().capture(&target) {
+                pixels_hash = grid_hash(&capture.pixels, capture.width, capture.height);
+            }
+        }
+        Self {
+            window,
+            tree_hash: 0,
+            tree_nodes: 0,
+            text: String::new(),
+            pixels_hash,
+        }
+    }
+
     /// Сравнить с предыдущим наблюдением.
     pub fn compare(&self, before: &Observation) -> Verification {
         let window = window_changed(before.window.as_ref(), self.window.as_ref());
@@ -277,6 +309,53 @@ pub fn wait_for_change(
     }
 }
 
+/// Дождаться видимого изменения: только окно и пиксели, с явным шагом опроса.
+///
+/// Это облегчённая версия [`wait_for_change`] для инструментов: UIA и OCR не
+/// вызываются, поэтому проверка после клика стоит один снимок окна на шаг.
+/// Верхняя граница времени соблюдается: по истечении `timeout` возвращается
+/// последний вердикт, а не «успех».
+pub fn wait_for_visual_change(
+    platform: &Platform,
+    before: &Observation,
+    timeout: Duration,
+    step: Duration,
+) -> Verification {
+    let step = if step.is_zero() {
+        Duration::from_millis(100)
+    } else {
+        step
+    };
+    let observe = || Observation::capture_quick(platform, step.min(Duration::from_secs(2)));
+    wait_until_changed(before, timeout, step, observe)
+}
+
+/// Общий цикл ожидания: отделён от системы, чтобы его можно было проверить.
+fn wait_until_changed(
+    before: &Observation,
+    timeout: Duration,
+    step: Duration,
+    mut observe: impl FnMut() -> Observation,
+) -> Verification {
+    if timeout.is_zero() {
+        return Verification::Unknown("нулевой тайм-аут ожидания".to_string());
+    }
+    let deadline = Instant::now() + timeout;
+    let mut last = before.clone();
+    loop {
+        std::thread::sleep(step);
+        let current = observe();
+        let verdict = current.compare(&last);
+        if verdict.is_success() {
+            return verdict;
+        }
+        last = current;
+        if Instant::now() >= deadline {
+            return verdict;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -392,6 +471,101 @@ mod tests {
         let verdict = wait_without_platform(&before, Duration::ZERO);
         assert!(verdict.is_unknown());
         assert!(start.elapsed() < Duration::from_secs(1));
+    }
+
+    /// Верхняя граница времени на одну проверку.
+    const LIMIT: Duration = Duration::from_secs(5);
+
+    /// Быстрое наблюдение: окно и пиксели, без дерева и текста.
+    fn quick(window: Option<ActiveWindow>, pixels: u64) -> Observation {
+        Observation {
+            window,
+            tree_hash: 0,
+            tree_nodes: 0,
+            text: String::new(),
+            pixels_hash: pixels,
+        }
+    }
+
+    #[test]
+    fn quick_observation_without_data_is_unknown_not_unchanged() {
+        let started = Instant::now();
+        let empty = quick(None, 0);
+        let verdict = empty.compare(&empty);
+        assert!(verdict.is_unknown(), "{verdict:?}");
+        assert!(!verdict.is_success());
+        assert!(started.elapsed() < LIMIT);
+    }
+
+    #[test]
+    fn quick_observation_detects_window_and_pixel_changes_only() {
+        let started = Instant::now();
+        let before = quick(Some(window(1, "A", 10)), 7);
+        assert_eq!(before.clone().compare(&before), Verification::Unchanged);
+
+        let mut pixels = before.clone();
+        pixels.pixels_hash = 8;
+        match pixels.compare(&before) {
+            Verification::Changed(changes) => {
+                assert!(changes.pixels);
+                assert!(!changes.window && !changes.tree && !changes.text);
+            }
+            other => panic!("{other:?}"),
+        }
+
+        let switched = quick(Some(window(2, "B", 11)), 7);
+        assert!(switched.compare(&before).is_success());
+        assert!(started.elapsed() < LIMIT);
+    }
+
+    #[test]
+    fn unchanged_visual_wait_stops_at_the_deadline() {
+        let started = Instant::now();
+        let before = quick(Some(window(1, "A", 10)), 7);
+        let verdict = wait_until_changed(
+            &before,
+            Duration::from_millis(300),
+            Duration::from_millis(50),
+            || before.clone(),
+        );
+        assert_eq!(verdict, Verification::Unchanged);
+        assert!(started.elapsed() >= Duration::from_millis(300));
+        assert!(started.elapsed() < LIMIT);
+    }
+
+    #[test]
+    fn visual_wait_returns_as_soon_as_a_change_appears() {
+        let started = Instant::now();
+        let before = quick(Some(window(1, "A", 10)), 7);
+        let mut calls = 0;
+        let verdict = wait_until_changed(
+            &before,
+            Duration::from_secs(2),
+            Duration::from_millis(20),
+            || {
+                calls += 1;
+                if calls < 3 {
+                    before.clone()
+                } else {
+                    quick(Some(window(1, "A", 10)), 8)
+                }
+            },
+        );
+        assert!(verdict.is_success(), "{verdict:?}");
+        assert_eq!(calls, 3);
+        assert!(started.elapsed() < LIMIT);
+    }
+
+    #[test]
+    fn zero_timeout_is_unknown_without_waiting() {
+        let started = Instant::now();
+        let before = quick(Some(window(1, "A", 10)), 7);
+        let verdict =
+            wait_until_changed(&before, Duration::ZERO, Duration::from_millis(50), || {
+                before.clone()
+            });
+        assert!(verdict.is_unknown());
+        assert!(started.elapsed() < Duration::from_millis(500));
     }
 
     fn wait_without_platform(before: &Observation, timeout: Duration) -> Verification {

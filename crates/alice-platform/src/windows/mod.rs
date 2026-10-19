@@ -24,7 +24,7 @@ pub use silero::SileroSpeechService;
 pub use speech::{PiperSpeechService, SapiSpeechService, WinRtSpeechService};
 pub use tesseract::TesseractOcrService;
 pub use uia::PythonUiAutomation;
-pub use win32::RawWindow;
+pub use win32::{dpi_awareness, ensure_dpi_awareness, virtual_screen, DpiAwareness, RawWindow};
 
 use crate::error::{PlatformError, Result};
 use crate::traits::{
@@ -200,6 +200,60 @@ mod tests {
             .tail(None, 10)
             .expect_err("не поддерживается")
             .is_unsupported());
+    }
+
+    #[test]
+    fn dpi_awareness_is_reported_and_stable() {
+        bounded(
+            "осведомлённость о DPI",
+            Duration::from_secs(5),
+            || {
+                let first = win32::ensure_dpi_awareness();
+                let second = win32::dpi_awareness();
+                assert_eq!(first, second, "осведомлённость меняется между вызовами");
+                assert_ne!(first, win32::DpiAwareness::Unknown);
+                eprintln!("DPI-awareness: {}", first.as_str());
+            },
+        );
+    }
+
+    #[test]
+    fn monitors_fit_inside_the_virtual_screen() {
+        bounded(
+            "мониторы внутри виртуального экрана",
+            Duration::from_secs(10),
+            || {
+                let (vx, vy, vw, vh) = win32::virtual_screen();
+                assert!(vw > 0 && vh > 0, "виртуальный экран пуст: {vw}x{vh}");
+                let monitors = win32::monitors().expect("перечисление мониторов");
+                assert!(!monitors.is_empty(), "мониторов не найдено");
+                let (right, bottom) = (vx + vw as i32, vy + vh as i32);
+                for monitor in &monitors {
+                    let monitor_right = monitor.x.saturating_add(monitor.width as i32);
+                    let monitor_bottom = monitor.y.saturating_add(monitor.height as i32);
+                    assert!(
+                        monitor.x >= vx && monitor.y >= vy,
+                        "монитор {} начинается вне виртуального экрана",
+                        monitor.id
+                    );
+                    assert!(
+                        monitor_right <= right && monitor_bottom <= bottom,
+                        "монитор {} выходит за виртуальный экран",
+                        monitor.id
+                    );
+                    assert!(monitor.width > 0 && monitor.height > 0);
+                    eprintln!(
+                        "монитор {} : ({}, {}) {}x{} масштаб {}%",
+                        monitor.name,
+                        monitor.x,
+                        monitor.y,
+                        monitor.width,
+                        monitor.height,
+                        monitor.scale_percent
+                    );
+                }
+            },
+        );
     }
 
     #[test]

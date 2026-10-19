@@ -6,6 +6,8 @@
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
+mod support;
+
 use std::time::{Duration, Instant};
 
 use alice_autonomy::{wait_for_change, Observation, Verification};
@@ -63,34 +65,16 @@ fn opening_notepad_is_detected_as_a_real_change() {
     bounded("открытие окна", Duration::from_secs(60), || {
         let mut platform = platform();
         let before = Observation::capture(&platform, Duration::from_secs(10));
-        let launched = platform
-            .apps_mut()
-            .register(alice_platform::AppEntry::new(
-                "selftest.notepad",
-                "Блокнот",
-                "notepad.exe",
-            ))
-            .and_then(|()| {
-                platform
-                    .apps()
-                    .launch(&alice_platform::LaunchRequest::new("selftest.notepad"))
-            });
-        if launched.is_err() {
+        let Some(window) = support::launch_notepad(&mut platform) else {
             return;
-        }
+        };
         let verdict = wait_for_change(&platform, &before, Duration::from_secs(20));
         assert!(
             verdict.is_success(),
             "открытие Блокнота не подтверждено: {verdict:?}"
         );
-        // Закрываем только то, что открыли.
-        if let Ok(processes) = platform.processes().list() {
-            for process in processes {
-                if process.name.to_ascii_lowercase().contains("notepad") {
-                    let _ = platform.processes().terminate(process.pid, true);
-                }
-            }
-        }
+        // Закрываем только своё окно.
+        support::close_window_process(&platform, window);
     });
 }
 
@@ -98,48 +82,13 @@ fn opening_notepad_is_detected_as_a_real_change() {
 fn typing_text_changes_the_interface() {
     bounded("ввод текста", Duration::from_secs(60), || {
         let mut platform = platform();
-        let launched = platform
-            .apps_mut()
-            .register(alice_platform::AppEntry::new(
-                "selftest.notepad",
-                "Блокнот",
-                "notepad.exe",
-            ))
-            .and_then(|()| {
-                platform
-                    .apps()
-                    .launch(&alice_platform::LaunchRequest::new("selftest.notepad"))
-            });
-        if launched.is_err() {
-            return;
-        }
-        // Дождаться окна и сфокусировать.
-        let deadline = Instant::now() + Duration::from_secs(15);
-        let mut window = None;
-        while Instant::now() < deadline && window.is_none() {
-            if let Ok(windows) = platform.windows().list() {
-                window = windows
-                    .iter()
-                    .find(|candidate| {
-                        candidate.title.contains("Блокнот") || candidate.title.contains("Notepad")
-                    })
-                    .map(|candidate| candidate.id);
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        let Some(window) = window else {
+        let Some(window) = support::launch_notepad(&mut platform) else {
             return;
         };
-        // Если ОС не разрешает фокус (foreground lock), не печатаем в чужое
-        // окно: тест честно пропускается.
-        if platform.windows().focus(window).is_err() {
-            if let Ok(processes) = platform.processes().list() {
-                for process in processes {
-                    if process.name.to_ascii_lowercase().contains("notepad") {
-                        let _ = platform.processes().terminate(process.pid, true);
-                    }
-                }
-            }
+        // Если ОС не разрешает фокус (foreground lock), в чужое окно не
+        // печатаем: тест честно пропускается.
+        if !support::focus_and_confirm(&platform, window) {
+            support::close_window_process(&platform, window);
             return;
         }
         std::thread::sleep(Duration::from_millis(400));
@@ -158,13 +107,7 @@ fn typing_text_changes_the_interface() {
             "ввод текста не подтверждён: {verdict:?}"
         );
 
-        if let Ok(processes) = platform.processes().list() {
-            for process in processes {
-                if process.name.to_ascii_lowercase().contains("notepad") {
-                    let _ = platform.processes().terminate(process.pid, true);
-                }
-            }
-        }
+        support::close_window_process(&platform, window);
     });
 }
 

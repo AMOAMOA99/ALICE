@@ -15,3 +15,12 @@ pub use agent::{
     agent_request, build_tool_bridge, granted_permissions, run_agent, MAX_ROUNDS, SYSTEM_PROMPT,
 };
 pub use runtime::{memory_path, resources_profile, Answer, Runtime};
+
+/// Подготовить процесс к работе с координатами и захватом экрана.
+///
+/// Обёртка над [`alice_platform::prepare_process`]: точки входа зависят от
+/// composition root, а не от платформенного крейта. Вызывать до создания
+/// первого окна — иначе DPI-осведомлённость уже не изменить.
+pub fn prepare_process() {
+    alice_platform::prepare_process();
+}

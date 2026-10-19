@@ -7,6 +7,8 @@
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
+mod support;
+
 use std::time::{Duration, Instant};
 
 use alice_autonomy::{locate, run_step, Step, StepOutcome, Strategy, TargetError, TargetQuery};
@@ -180,46 +182,12 @@ fn clicking_a_located_button_is_verified_by_observation() {
             let mut platform = platform();
             // Блокнот: клик по области документа, затем ввод текста. Это
             // приложение без специального адаптера — только UIA/координаты.
-            let launched = platform
-                .apps_mut()
-                .register(alice_platform::AppEntry::new(
-                    "selftest.notepad",
-                    "Блокнот",
-                    "notepad.exe",
-                ))
-                .and_then(|()| {
-                    platform
-                        .apps()
-                        .launch(&alice_platform::LaunchRequest::new("selftest.notepad"))
-                });
-            if launched.is_err() {
-                return;
-            }
-            let deadline = Instant::now() + Duration::from_secs(15);
-            let mut window = None;
-            while Instant::now() < deadline && window.is_none() {
-                if let Ok(windows) = platform.windows().list() {
-                    window = windows
-                        .iter()
-                        .find(|candidate| {
-                            candidate.title.contains("Блокнот")
-                                || candidate.title.contains("Notepad")
-                        })
-                        .map(|candidate| candidate.id);
-                }
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            let Some(window) = window else {
+            // Берём только своё окно: документ пользователя не трогаем.
+            let Some(window) = support::launch_notepad(&mut platform) else {
                 return;
             };
-            if platform.windows().focus(window).is_err() {
-                if let Ok(processes) = platform.processes().list() {
-                    for process in processes {
-                        if process.name.to_ascii_lowercase().contains("notepad") {
-                            let _ = platform.processes().terminate(process.pid, true);
-                        }
-                    }
-                }
+            if !support::focus_and_confirm(&platform, window) {
+                support::close_window_process(&platform, window);
                 return;
             }
             std::thread::sleep(Duration::from_millis(500));
@@ -238,13 +206,7 @@ fn clicking_a_located_button_is_verified_by_observation() {
                 "разрешённое действие не должно быть отклонено: {outcome:?}"
             );
 
-            if let Ok(processes) = platform.processes().list() {
-                for process in processes {
-                    if process.name.to_ascii_lowercase().contains("notepad") {
-                        let _ = platform.processes().terminate(process.pid, true);
-                    }
-                }
-            }
+            support::close_window_process(&platform, window);
         },
     );
 }

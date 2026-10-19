@@ -29,6 +29,7 @@ use alice_tools::contract::{ContractedTool, InputSchema, ResourceNeeds, ToolCont
 use alice_tools::parse_args;
 
 use crate::target::{locate, TargetQuery};
+use crate::verify::{wait_for_visual_change, Observation, Verification};
 
 /// Разрешения, которые нужны инструментам зрения и управления.
 ///
@@ -47,6 +48,18 @@ const MAX_SCREEN_TEXT: usize = 2000;
 
 /// Сколько окон перечислять в ответе на осмотр экрана.
 const MAX_WINDOWS: usize = 15;
+
+/// Сколько наблюдать экран после действия, чтобы подтвердить результат.
+///
+/// Верхняя граница: если интерфейс не отреагировал за это время, честнее
+/// сказать «изменений не видно», чем ждать неопределённо долго.
+const VERIFY_TIMEOUT: Duration = Duration::from_millis(2000);
+
+/// Шаг опроса между снимками при проверке.
+const VERIFY_STEP: Duration = Duration::from_millis(150);
+
+/// Верхняя граница на один снимок при проверке.
+const VERIFY_CAPTURE_LIMIT: Duration = Duration::from_secs(2);
 
 // ─── общие помощники ────────────────────────────────────────────────────────
 
@@ -318,6 +331,102 @@ fn click_at(platform: &Platform, x: i32, y: i32, count: u8) -> Result<(), String
     Ok(())
 }
 
+/// Описание результата проверки для ответа модели.
+fn verification_note(verdict: &Verification) -> String {
+    match verdict {
+        Verification::Changed(_) => format!("проверка: {}", verdict.describe()),
+        Verification::Unchanged => "проверка: изменений на экране не видно".to_string(),
+        Verification::Unknown(reason) => format!("проверка: результат не установлен ({reason})"),
+    }
+}
+
+/// Итог действия с проверкой: подтверждено — успех, иначе `Partial`.
+///
+/// `Partial` — это не отказ: действие выполнено, но подтверждения нет. Модель
+/// обязана видеть разницу между «сделано и подтверждено» и «сделано, но
+/// изменений не видно», иначе она доложит об успехе без оснований.
+fn verified_outcome(
+    summary: String,
+    verdict: Verification,
+    confirmed: bool,
+) -> OperationResult<String> {
+    let text = format!("{summary}\n{}", verification_note(&verdict));
+    if confirmed {
+        return OperationResult::success(text);
+    }
+    match verdict {
+        Verification::Changed(_) => OperationResult::success(text),
+        Verification::Unchanged => {
+            OperationResult::partial(text, "действие выполнено, но экран не изменился")
+        }
+        Verification::Unknown(reason) => OperationResult::partial(
+            text,
+            format!("действие выполнено, результат не установлен: {reason}"),
+        ),
+    }
+}
+
+/// Проверить по распознанному тексту, что введённый текст виден на экране.
+///
+/// Возвращает `(подтверждение, пояснение)`. `None` в подтверждении означает
+/// «проверить не удалось»: короткий или многострочный текст для поиска по
+/// OCR не годится, а недоступное распознавание — не повод объявлять успех.
+fn typed_text_check(platform: &Platform, text: &str) -> (Option<bool>, String) {
+    let wanted = normalize_for_ocr(text);
+    if wanted.chars().count() < 4 || text.lines().count() > 1 {
+        return (
+            None,
+            "распознавание не применялось: текст короткий или многострочный".to_string(),
+        );
+    }
+    let target = platform
+        .screen()
+        .active_window()
+        .ok()
+        .flatten()
+        .map(|window| CaptureTarget::Window(window.id))
+        .unwrap_or(CaptureTarget::Primary);
+    let capture = match platform.screen().capture(&target) {
+        Ok(capture) => capture,
+        Err(error) => {
+            return (
+                None,
+                format!("распознавание недоступно: снимок не удался ({error})"),
+            )
+        }
+    };
+    match platform
+        .ocr()
+        .recognize(&capture.pixels, capture.width, capture.height, Some("ru"))
+    {
+        Ok(ocr) => {
+            if normalize_for_ocr(&ocr.text).contains(&wanted) {
+                (
+                    Some(true),
+                    "распознавание: введённый текст виден на экране".to_string(),
+                )
+            } else {
+                (
+                    Some(false),
+                    "распознавание: введённый текст на экране не найден \
+                     (поле может скрывать ввод или шрифт слишком мелкий)"
+                        .to_string(),
+                )
+            }
+        }
+        Err(error) => (None, format!("распознавание недоступно: {error}")),
+    }
+}
+
+/// Нормализация текста для сравнения с распознанным.
+fn normalize_for_ocr(text: &str) -> String {
+    text.split_whitespace()
+        .map(str::to_lowercase)
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace('ё', "е")
+}
+
 /// Найти точку по тексту (UIA → OCR) или по явным координатам.
 fn resolve_point(
     platform: &Platform,
@@ -362,32 +471,37 @@ fn screen_report(platform: &Platform) -> String {
         Err(error) => lines.push(format!("Текст на экране: снять экран не удалось ({error})")),
     }
 
-    lines.push("Окна:".to_string());
     match platform.windows().list() {
-        Ok(windows) => {
-            let mut shown = 0;
-            for window in windows
-                .iter()
-                .filter(|window| window.visible && !window.title.trim().is_empty())
-            {
-                if shown == MAX_WINDOWS {
-                    break;
-                }
-                let mark = if window.active {
-                    " [активно]"
-                } else {
-                    ""
-                };
-                lines.push(format!("{} | {}{mark}", window.id, window.title));
-                shown += 1;
-            }
-            if shown == 0 {
-                lines.push("(видимых окон с заголовком нет)".to_string());
-            }
-        }
+        Ok(windows) => lines.extend(window_lines(&windows)),
         Err(error) => lines.push(format!("список окон недоступен ({error})")),
     }
     lines.join("\n")
+}
+
+/// Строки списка окон в едином формате для `screen.see` и `window.list`.
+///
+/// Формат один намеренно: пометка активного окна стоит отдельной строкой
+/// («впереди всех: …»), а не дописана к заголовку. Иначе модель копирует
+/// «Заголовок [активно]» в `window.focus` и окно не находится — на этом
+/// сорвался живой прогон.
+fn window_lines(windows: &[alice_platform::WindowInfo]) -> Vec<String> {
+    let shown: Vec<&alice_platform::WindowInfo> = windows
+        .iter()
+        .filter(|window| window.visible && !window.title.trim().is_empty())
+        .take(MAX_WINDOWS)
+        .collect();
+    if shown.is_empty() {
+        return vec!["видимых окон с заголовком нет".to_string()];
+    }
+    let mut lines = Vec::new();
+    if let Some(active) = shown.iter().find(|window| window.active) {
+        lines.push(format!("впереди всех: {} | {}", active.id, active.title));
+    }
+    lines.push("окна:".to_string());
+    for window in &shown {
+        lines.push(format!("{} | {}", window.id, window.title));
+    }
+    lines
 }
 
 // ─── 1. осмотр экрана ──────────────────────────────────────────────────────
@@ -574,11 +688,16 @@ impl ToolExecutor for UiClickTool {
             let (x, y, description) = resolve_point(&platform, &map)
                 .map_err(|reason| OperationResult::failure("не нашла, по чему кликнуть", reason))?;
             let count = if truthy(&map, "double") { 2 } else { 1 };
+            // Наблюдение «до» снимается до действия: иначе проверять нечего.
+            let before = Observation::capture_quick(&platform, VERIFY_CAPTURE_LIMIT);
             click_at(&platform, x, y, count)
                 .map_err(|reason| OperationResult::failure("не удалось выполнить клик", reason))?;
-            Ok(OperationResult::success(format!(
-                "клик по ({x}, {y}): {description}"
-            )))
+            let verdict = wait_for_visual_change(&platform, &before, VERIFY_TIMEOUT, VERIFY_STEP);
+            Ok(verified_outcome(
+                format!("клик по ({x}, {y}): {description}"),
+                verdict,
+                false,
+            ))
         })
     }
 }
@@ -647,6 +766,8 @@ impl ToolExecutor for UiTypeTool {
             }
             let platform = platform_or_fail()?;
 
+            let before = Observation::capture_quick(&platform, VERIFY_CAPTURE_LIMIT);
+
             if let Some(into) = optional_text(&map, "into") {
                 let mut query = TargetQuery::text(into);
                 if let Some(role) = optional_text(&map, "role") {
@@ -678,7 +799,17 @@ impl ToolExecutor for UiTypeTool {
                 .map_err(|reason| {
                     OperationResult::failure("не удалось ввести текст", reason.to_string())
                 })?;
-            Ok(OperationResult::success(format!("введено: {text}")))
+
+            // Ввод подтверждается двумя независимыми способами: изменением
+            // экрана и (если доступно) распознанным текстом. Совпадение хотя бы
+            // одного — подтверждение; иначе честный `Partial`.
+            let verdict = wait_for_visual_change(&platform, &before, VERIFY_TIMEOUT, VERIFY_STEP);
+            let (ocr_confirmed, ocr_note) = typed_text_check(&platform, text);
+            Ok(verified_outcome(
+                format!("введено: {text}\n{ocr_note}"),
+                verdict,
+                ocr_confirmed == Some(true),
+            ))
         })
     }
 }
@@ -744,9 +875,11 @@ impl ToolExecutor for UiKeysTool {
                 return Err(OperationResult::cancelled("нажатия клавиш отменены"));
             }
             let platform = platform_or_fail()?;
+            let before = Observation::capture_quick(&platform, VERIFY_CAPTURE_LIMIT);
             press_chords(&platform, &chords)
                 .map_err(|reason| OperationResult::failure("не удалось нажать клавиши", reason))?;
-            Ok(OperationResult::success(format!("нажато: {keys}")))
+            let verdict = wait_for_visual_change(&platform, &before, VERIFY_TIMEOUT, VERIFY_STEP);
+            Ok(verified_outcome(format!("нажато: {keys}"), verdict, false))
         })
     }
 }
@@ -804,29 +937,9 @@ impl ToolExecutor for WindowListTool {
             let windows = platform.windows().list().map_err(|error| {
                 OperationResult::failure("не удалось перечислить окна", error.to_string())
             })?;
-            let windows: Vec<_> = windows
-                .iter()
-                .filter(|window| window.visible && !window.title.trim().is_empty())
-                .take(MAX_WINDOWS)
-                .collect();
-            if windows.is_empty() {
-                return Ok(OperationResult::success(
-                    "видимых окон с заголовком нет".to_string(),
-                ));
-            }
-            // Пометка активного окна стоит отдельной строкой, а не дописана к
-            // заголовку: модель копирует строку целиком и передаёт её в
-            // window.focus, а «Заголовок [активно]» окна уже не находит —
-            // живой прогон на этом и срывался.
-            let mut lines = Vec::new();
-            if let Some(active) = windows.iter().find(|window| window.active) {
-                lines.push(format!("впереди всех: {} | {}", active.id, active.title));
-            }
-            lines.push("окна:".to_string());
-            for window in &windows {
-                lines.push(format!("{} | {}", window.id, window.title));
-            }
-            Ok(OperationResult::success(lines.join("\n")))
+            // Формат строк — один на весь проект (`window_lines`), поэтому
+            // `screen.see` и `window.list` не расходятся.
+            Ok(OperationResult::success(window_lines(&windows).join("\n")))
         })
     }
 }
@@ -961,7 +1074,10 @@ mod tests {
 
     use super::*;
     use alice_core::result::OperationStatus;
+    use alice_platform::WindowInfo;
     use std::time::Instant;
+
+    use crate::verify::Changes;
 
     /// Верхняя граница времени на одну проверку.
     const LIMIT: Duration = Duration::from_secs(5);
@@ -1028,6 +1144,113 @@ mod tests {
         let bounded = shorten(&long, 10);
         assert_eq!(bounded.chars().count(), 11);
         assert!(bounded.ends_with('…'));
+        assert!(started.elapsed() < LIMIT);
+    }
+
+    #[test]
+    fn window_lines_are_the_single_format_for_both_tools() {
+        let started = Instant::now();
+        let windows = vec![
+            WindowInfo {
+                id: 1,
+                title: "Первое".to_string(),
+                process_id: Some(10),
+                visible: true,
+                active: false,
+            },
+            WindowInfo {
+                id: 2,
+                title: "Второе".to_string(),
+                process_id: Some(11),
+                visible: true,
+                active: true,
+            },
+            WindowInfo {
+                id: 3,
+                title: "   ".to_string(),
+                process_id: Some(12),
+                visible: true,
+                active: false,
+            },
+            WindowInfo {
+                id: 4,
+                title: "Скрытое".to_string(),
+                process_id: Some(13),
+                visible: false,
+                active: false,
+            },
+        ];
+        let lines = window_lines(&windows);
+        // Активное окно — отдельной строкой, заголовок не испорчен пометкой.
+        assert_eq!(lines[0], "впереди всех: 2 | Второе");
+        assert_eq!(lines[1], "окна:");
+        assert_eq!(lines[2], "1 | Первое");
+        assert_eq!(lines[3], "2 | Второе");
+        assert_eq!(lines.len(), 4, "пустые и скрытые окна не попадают в список");
+        assert_eq!(window_lines(&[]), vec!["видимых окон с заголовком нет"]);
+        assert!(started.elapsed() < LIMIT);
+    }
+
+    #[test]
+    fn unconfirmed_action_is_partial_not_success() {
+        let started = Instant::now();
+        let unchanged =
+            verified_outcome("клик по (1, 2)".to_string(), Verification::Unchanged, false);
+        assert_eq!(unchanged.status, OperationStatus::Partial);
+        assert!(unchanged
+            .data
+            .as_deref()
+            .is_some_and(|text| text.contains("не видно")));
+        assert!(unchanged.partial_info.is_some());
+
+        let unknown = verified_outcome(
+            "клик по (1, 2)".to_string(),
+            Verification::Unknown("нет данных".to_string()),
+            false,
+        );
+        assert_eq!(unknown.status, OperationStatus::Partial);
+
+        let changed = verified_outcome(
+            "клик по (1, 2)".to_string(),
+            Verification::Changed(Changes {
+                pixels: true,
+                ..Changes::default()
+            }),
+            false,
+        );
+        assert_eq!(changed.status, OperationStatus::Ok);
+
+        // Подтверждение распознаванием считается успехом даже без изменения
+        // пикселей: это независимое наблюдение.
+        let by_ocr = verified_outcome("введено: текст".to_string(), Verification::Unchanged, true);
+        assert_eq!(by_ocr.status, OperationStatus::Ok);
+        assert!(started.elapsed() < LIMIT);
+    }
+
+    #[test]
+    fn ocr_normalization_unifies_case_spacing_and_yo() {
+        let started = Instant::now();
+        assert_eq!(
+            normalize_for_ocr("  Привёт   МИР "),
+            normalize_for_ocr("привет мир")
+        );
+        assert!(normalize_for_ocr("  \n\t ").is_empty());
+        assert!(started.elapsed() < LIMIT);
+    }
+
+    #[test]
+    fn verification_note_never_promises_more_than_observed() {
+        let started = Instant::now();
+        let changed = Verification::Changed(Changes {
+            window: true,
+            ..Changes::default()
+        });
+        assert!(verification_note(&changed).contains("изменилось: окно"));
+        assert!(verification_note(&Verification::Unchanged).contains("не видно"));
+        assert!(
+            verification_note(&Verification::Unknown("нет снимка".into()))
+                .contains("не установлен")
+        );
         assert!(started.elapsed() < LIMIT);
     }
 

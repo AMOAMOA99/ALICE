@@ -37,7 +37,9 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::Threading::{CreateEventW, GetCurrentThreadId, WaitForSingleObject};
 use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
 use windows::Win32::UI::HiDpi::{
-    GetDpiForMonitor, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    GetAwarenessFromDpiAwarenessContext, GetDpiForMonitor, GetThreadDpiAwarenessContext,
+    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    DPI_AWARENESS_PER_MONITOR_AWARE, DPI_AWARENESS_SYSTEM_AWARE, DPI_AWARENESS_UNAWARE,
     MDT_EFFECTIVE_DPI,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -45,10 +47,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOD_SHIFT, MOD_WIN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetForegroundWindow, GetMessageW, GetWindowRect, GetWindowTextLengthW,
-    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
-    PeekMessageW, PostThreadMessageW, SetForegroundWindow, ShowWindow, MONITORINFOF_PRIMARY, MSG,
-    PM_NOREMOVE, PW_RENDERFULLCONTENT, SW_MAXIMIZE, WM_HOTKEY, WM_QUIT,
+    EnumWindows, GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindowRect,
+    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
+    IsWindowVisible, IsZoomed, PeekMessageW, PostThreadMessageW, SetForegroundWindow, ShowWindow,
+    MONITORINFOF_PRIMARY, MSG, PM_NOREMOVE, PW_RENDERFULLCONTENT, SM_CXVIRTUALSCREEN,
+    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_MAXIMIZE, WM_HOTKEY, WM_QUIT,
 };
 
 use crate::error::{PlatformError, Result};
@@ -88,6 +91,7 @@ fn win32_error(what: &str, code: windows::core::Error) -> PlatformError {
 
 /// Перечислить окна верхнего уровня.
 pub fn enumerate_windows() -> Result<Vec<RawWindow>> {
+    ensure_dpi_awareness();
     let mut sink: Vec<RawWindow> = Vec::new();
     let pointer = &mut sink as *mut Vec<RawWindow>;
     // SAFETY: указатель указывает на локальный `sink`, который живёт дольше
@@ -167,6 +171,7 @@ pub fn window_title_by_id(id: u64) -> Result<String> {
 
 /// Границы окна в координатах рабочего стола.
 pub fn window_rect(id: u64) -> Result<(i32, i32, u32, u32)> {
+    ensure_dpi_awareness();
     if !window_exists(id) {
         return Err(PlatformError::not_found(format!("окно {id}")));
     }
@@ -221,6 +226,7 @@ pub fn window_state(id: u64) -> WindowState {
 /// «ввела» адрес в чужое окно и отрапортовала, что ютуб открыт). Поэтому фокус
 /// проверяется, а вызов ждёт подтверждения.
 pub fn focus_window(id: u64) -> Result<()> {
+    ensure_dpi_awareness();
     if !window_exists(id) {
         return Err(PlatformError::not_found(format!("окно {id}")));
     }
@@ -249,6 +255,63 @@ pub fn focus_window(id: u64) -> Result<()> {
     )))
 }
 
+/// Осведомлённость процесса о масштабировании экрана.
+///
+/// Это не украшение отчёта, а причина расхождения координат: пока процесс
+/// не знает о DPI, система отдаёт ему виртуализированные координаты (в
+/// «логических» пикселях), а захват экрана работает в физических. Мышь тогда
+/// попадает не в тот пиксель, по которому клик планировался.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DpiAwareness {
+    /// Процесс не знает о DPI: координаты виртуализируются системой.
+    Unaware,
+    /// Знает только о масштабе основного монитора.
+    SystemAware,
+    /// Знает о каждом мониторе отдельно — то, что нужно ALICE.
+    PerMonitorAware,
+    /// Система не назвала контекст: состояние неизвестно.
+    Unknown,
+}
+
+impl DpiAwareness {
+    /// Человекочитаемое имя для журнала и отчёта.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unaware => "не осведомлён (координаты виртуализируются)",
+            Self::SystemAware => "осведомлён о системе (один масштаб)",
+            Self::PerMonitorAware => "осведомлён о каждом мониторе",
+            Self::Unknown => "неизвестно",
+        }
+    }
+
+    /// Совпадают ли координаты процесса с физическими пикселями.
+    pub fn coordinates_are_physical(self) -> bool {
+        matches!(self, Self::SystemAware | Self::PerMonitorAware)
+    }
+}
+
+/// Какая осведомлённость о DPI действует у текущего потока **фактически**.
+///
+/// Вызов только читает состояние: он не меняет процесс и безопасен в любом
+/// месте программы.
+pub fn dpi_awareness() -> DpiAwareness {
+    // SAFETY: оба вызова не требуют указателей и не меняют состояние.
+    let context = unsafe { GetThreadDpiAwarenessContext() };
+    if context.0.is_null() {
+        return DpiAwareness::Unknown;
+    }
+    let awareness = unsafe { GetAwarenessFromDpiAwarenessContext(context) };
+    if awareness == DPI_AWARENESS_PER_MONITOR_AWARE {
+        DpiAwareness::PerMonitorAware
+    } else if awareness == DPI_AWARENESS_SYSTEM_AWARE {
+        DpiAwareness::SystemAware
+    } else if awareness == DPI_AWARENESS_UNAWARE {
+        DpiAwareness::Unaware
+    } else {
+        DpiAwareness::Unknown
+    }
+}
+
 /// Включить DPI-aware режим для процесса (идемпотентно).
 ///
 /// Без этого координаты захвата и будущего ввода расходятся с физическими
@@ -259,7 +322,7 @@ pub fn enable_per_monitor_dpi() -> Result<()> {
         Ok(()) => Ok(()),
         Err(error) => {
             // `ERROR_ACCESS_DENIED` означает, что контекст уже задан (например,
-            // манифестом); это не повод отказывать в захвате.
+            // манифестом или оболочкой окна); это не повод отказывать в захвате.
             if error.code() == windows::Win32::Foundation::E_ACCESSDENIED {
                 Ok(())
             } else {
@@ -269,9 +332,39 @@ pub fn enable_per_monitor_dpi() -> Result<()> {
     }
 }
 
+/// Включить осведомлённость о DPI один раз за процесс и вернуть её фактическое
+/// значение.
+///
+/// Вызывать нужно как можно раньше: `SetProcessDpiAwarenessContext` действует
+/// на процесс и на вызвавший поток, и **позже создания окна система уже
+/// отвечает отказом** — тогда все координаты остаются виртуализированными.
+/// Поэтому функция вызывается в начале каждого координатного и захватного
+/// действия, а не только там, где «удобно»: результат читается из системы, а
+/// не предполагается.
+pub fn ensure_dpi_awareness() -> DpiAwareness {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let _ = enable_per_monitor_dpi();
+    });
+    dpi_awareness()
+}
+
+/// Виртуальный рабочий стол целиком: левый край, верхний край, ширина, высота.
+///
+/// Нужен, чтобы не угадывать размер «всего экрана»: у второго монитора слева
+/// координата отрицательная, и область `(0, 0, ширина, высота)` его обрезает.
+pub fn virtual_screen() -> (i32, i32, u32, u32) {
+    // SAFETY: `GetSystemMetrics` только читает значения системы.
+    let x = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
+    let y = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
+    let width = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) }.max(0) as u32;
+    let height = unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) }.max(0) as u32;
+    (x, y, width, height)
+}
+
 /// Перечислить мониторы с физическими координатами и масштабом.
 pub fn monitors() -> Result<Vec<MonitorInfo>> {
-    enable_per_monitor_dpi()?;
+    ensure_dpi_awareness();
     let mut sink: Vec<MonitorInfo> = Vec::new();
     let pointer = &mut sink as *mut Vec<MonitorInfo>;
     // SAFETY: указатель живёт дольше вызова; callback только добавляет данные.
@@ -353,7 +446,7 @@ pub fn capture_region(x: i32, y: i32, width: u32, height: u32) -> Result<Vec<u8>
             "область захвата больше 16384 пикселей",
         ));
     }
-    enable_per_monitor_dpi()?;
+    ensure_dpi_awareness();
     let screen = unsafe { GetDC(None) };
     if screen.0.is_null() {
         return Err(PlatformError::failed(
@@ -431,7 +524,7 @@ pub fn capture_window(id: u64) -> Result<(u32, u32, Vec<u8>)> {
     if !window_exists(id) {
         return Err(PlatformError::not_found(format!("окно {id}")));
     }
-    enable_per_monitor_dpi()?;
+    ensure_dpi_awareness();
     let window = HWND(id as usize as *mut core::ffi::c_void);
     let mut rect = windows::Win32::Foundation::RECT::default();
     unsafe {

@@ -3757,6 +3757,10 @@ fn load_icon(bytes: &[u8]) -> Option<egui::IconData> {
 }
 
 fn main() -> eframe::Result<()> {
+    // Осведомлённость о DPI задаётся до создания окна: после система уже не
+    // позволит её изменить, и координаты зрения разойдутся с пикселями на
+    // мониторах с масштабом ≠ 100 %.
+    alice_platform::prepare_process();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             // Окно открывается развёрнутым на весь экран: при 1360×860 на

@@ -101,6 +101,35 @@ pub use traits::{
 /// не делает вид, что проверила то, чего не проверяла.
 pub const EVIDENCE_ENV: &str = "ALICE_PLATFORM_EVIDENCE";
 
+/// Подготовить процесс к работе с координатами, окнами и захватом экрана.
+///
+/// Вызывать **как можно раньше** — до создания окон и до любых координатных
+/// запросов: осведомлённость о DPI задаётся один раз за процесс, и позже
+/// система отказывает. На Linux делать нечего: там координатами управляет
+/// компоновщик окон, а API отдают пиксели уже в физической системе.
+pub fn prepare_process() {
+    #[cfg(windows)]
+    {
+        // Значение читается из системы и остаётся доступным через
+        // `windows::dpi_awareness()` — вызывающий не обязан верить на слово.
+        let _ = windows::ensure_dpi_awareness();
+    }
+}
+
+/// Осведомлённость процесса о DPI как строка для журнала и интерфейса.
+///
+/// `None` вне Windows: там понятие DPI-awareness процесса не применяется.
+pub fn dpi_awareness() -> Option<&'static str> {
+    #[cfg(windows)]
+    {
+        Some(windows::dpi_awareness().as_str())
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 /// Отчёт о проверке на реальных системах (Шаг 11.7).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VerificationReport {

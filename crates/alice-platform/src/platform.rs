@@ -260,6 +260,10 @@ impl Platform {
 
     /// Платформа с заданным рабочим каталогом песочницы.
     pub fn current_with(workdir: impl Into<PathBuf>, max_read: u64) -> Result<Self> {
+        // Осведомлённость о DPI нужна раньше координатных вызовов. Здесь она
+        // ставится как страховка: тот, кто создаёт окно (UI), обязан вызвать
+        // `prepare_process()` ещё раньше — до первого окна.
+        crate::prepare_process();
         let workdir = workdir.into();
         let capabilities = PlatformCapabilities::detect();
         let os = current_os();
