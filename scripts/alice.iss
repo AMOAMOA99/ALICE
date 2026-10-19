@@ -1,9 +1,9 @@
-; ALICE — установщик (Inno Setup 6)
+﻿; ALICE — установщик (Inno Setup 6)
 ; Собирается после `cargo build --release` и чистки проекта.
 ; Пользовательская установка, без обязательных прав администратора.
 
 #define AppName "ALICE"
-#define AppVersion "0.5.0"
+#define AppVersion "0.5.1"
 #define AppPublisher "ALICE project"
 #define AppExe "alice-ui.exe"
 
@@ -21,6 +21,11 @@ OutputBaseFilename=ALICE-Setup-{#AppVersion}
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile=..\assets\alice.ico
+VersionInfoVersion={#AppVersion}
+VersionInfoProductName={#AppName}
+VersionInfoCompany={#AppPublisher}
+VersionInfoDescription=Установщик ALICE
 UninstallDisplayIcon={app}\{#AppExe}
 ArchitecturesInstallIn64BitMode=x64compatible
 
@@ -34,6 +39,8 @@ Name: "aimodels"; Description: "Скачать компоненты ИИ (мод
 [Files]
 Source: "..\target\release\alice-ui.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\target\release\alice-cli.exe"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion isreadme
+Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\config\alice.example.toml"; DestDir: "{app}\config"; DestName: "alice.toml"; Flags: ignoreversion onlyifdoesntexist
 Source: "..\docs\*"; DestDir: "{app}\docs"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 Source: "..\services\*"; DestDir: "{app}\services"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
@@ -54,6 +61,9 @@ Filename: "{app}\{#AppExe}"; Description: "Запустить {#AppName}"; Flags
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\docs"
 Type: filesandordirs; Name: "{app}\services"
+// Журнал создаётся при работе, а не установщиком: без этой строки он остаётся
+// после удаления и каталог программы не исчезает.
+Type: filesandordirs; Name: "{app}\logs"
 
 [Code]
 // Приложение ставится в Programs\ALICE, а модели и runtime живут в

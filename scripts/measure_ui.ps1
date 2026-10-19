@@ -1,4 +1,4 @@
-# ALICE — реальные замеры интерфейса.
+﻿# ALICE — реальные замеры интерфейса.
 #
 # Запуск: powershell -ExecutionPolicy Bypass -File scripts\measure_ui.ps1
 # Требует собранный target\release\alice-ui.exe.

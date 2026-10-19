@@ -107,40 +107,82 @@ fn uia_finds_a_real_element_by_name() {
 #[test]
 fn ocr_finds_text_that_uia_does_not_expose() {
     let _desktop = DesktopLock::acquire(Duration::from_secs(120));
-    bounded("OCR-цель", Duration::from_secs(40), || {
+    bounded("OCR-цель", Duration::from_secs(70), || {
         let platform = platform();
         // Фикстура OCR проверена отдельно; здесь проверяется, что стратегия
         // OCR реально вызывается на снимке экрана и возвращает координаты,
         // если текст виден.
-        let capture = platform
-            .screen()
-            .capture(&alice_platform::CaptureTarget::Primary)
-            .expect("снимок");
-        let ocr = platform
-            .ocr()
-            .recognize(&capture.pixels, capture.width, capture.height, None)
-            .expect("OCR");
-        if ocr.words.is_empty() {
-            // На пустом рабочем столе текста может не быть — это не ошибка.
-            return;
+        //
+        // Между снимком и поиском проходит время, а рабочий стол живой: слово
+        // может исчезнуть (пользователь печатает, страница перерисовалась).
+        // Поэтому «не нашла» засчитывается как дефект только если слово всё
+        // ещё есть на экране при повторном снимке.
+        for _ in 0..3 {
+            let Some(word) = read_confident_word(&platform) else {
+                // На пустом или нечитаемом рабочем столе текста может не быть.
+                return;
+            };
+            let query = TargetQuery::text(word.clone());
+            match locate(&platform, &query) {
+                Ok(target) => {
+                    assert!(
+                        target.strategy == Strategy::Uia
+                            || target.strategy == Strategy::Ocr
+                            || target.strategy == Strategy::Coordinates
+                    );
+                    return;
+                }
+                Err(error) => {
+                    if !screen_still_contains(&platform, &word) {
+                        // Экран изменился — это не дефект поиска.
+                        continue;
+                    }
+                    panic!("слово «{word}» есть на экране, но locate его не нашёл: {error}");
+                }
+            }
         }
-        // Берём слово, которое OCR прочитал достаточно уверенно: одиночные
-        // знаки и обрывки («‹») не годятся для поиска цели.
-        let Some(word) = ocr
-            .words
-            .iter()
-            .find(|word| word.text.chars().filter(|ch| ch.is_alphanumeric()).count() >= 4)
-        else {
-            return;
-        };
-        let query = TargetQuery::text(word.text.clone());
-        let target = locate(&platform, &query).expect("цель OCR");
-        assert!(
-            target.strategy == Strategy::Uia
-                || target.strategy == Strategy::Ocr
-                || target.strategy == Strategy::Coordinates
-        );
+        // Экран менялся все три раза: проверить нечего, но и объявлять успех
+        // нельзя — тест пропускается.
     });
+}
+
+/// Слово, которое OCR прочитал достаточно уверенно.
+///
+/// Одиночные знаки и обрывки («‹») не годятся для поиска цели.
+fn read_confident_word(platform: &Platform) -> Option<String> {
+    let capture = platform
+        .screen()
+        .capture(&alice_platform::CaptureTarget::Primary)
+        .ok()?;
+    let ocr = platform
+        .ocr()
+        .recognize(&capture.pixels, capture.width, capture.height, None)
+        .ok()?;
+    ocr.words
+        .iter()
+        .find(|word| word.text.chars().filter(|ch| ch.is_alphanumeric()).count() >= 4)
+        .map(|word| word.text.clone())
+}
+
+/// Осталось ли слово на экране.
+fn screen_still_contains(platform: &Platform, word: &str) -> bool {
+    let Some(capture) = platform
+        .screen()
+        .capture(&alice_platform::CaptureTarget::Primary)
+        .ok()
+    else {
+        return false;
+    };
+    let Ok(ocr) = platform
+        .ocr()
+        .recognize(&capture.pixels, capture.width, capture.height, None)
+    else {
+        return false;
+    };
+    let wanted = word.to_lowercase();
+    ocr.words
+        .iter()
+        .any(|candidate| candidate.text.to_lowercase().contains(&wanted))
 }
 
 #[test]

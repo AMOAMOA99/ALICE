@@ -66,10 +66,11 @@ $cargo = [regex]::Replace(
 )
 [IO.File]::WriteAllText("$root\Cargo.toml", $cargo, (New-Object Text.UTF8Encoding($false)))
 
-# 2. Установщик.
+# 2. Установщик. Файл обязан оставаться в UTF-8 **с BOM**: Inno Setup читает
+#    .iss без BOM как ANSI, и русские строки мастера превращаются в кракозябры.
 $iss = Get-Content "scripts\alice.iss" -Raw -Encoding utf8
 $iss = [regex]::Replace($iss, '(?m)^#define AppVersion "[^"]+"', "#define AppVersion `"$Version`"")
-[IO.File]::WriteAllText("$root\scripts\alice.iss", $iss, (New-Object Text.UTF8Encoding($false)))
+[IO.File]::WriteAllText("$root\scripts\alice.iss", $iss, (New-Object Text.UTF8Encoding($true)))
 
 # 3. Cargo.lock обновится при сборке, но зафиксируем сразу.
 #    cargo пишет прогресс в stderr, поэтому `$ErrorActionPreference = Stop`

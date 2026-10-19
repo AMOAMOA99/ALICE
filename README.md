@@ -101,6 +101,17 @@ powershell -ExecutionPolicy Bypass -File scripts\build.ps1
 Нужен [Inno Setup 6](https://jrsoftware.org/isinfo.php). Результат —
 `dist\ALICE-Setup-<версия>.exe`.
 
+### Проверка установщика
+
+Установщик проверяется одной командой: она ставит его во временный каталог,
+проверяет состав, запускает установленное окно и `--self-check`, убеждается,
+что повторная установка не затирает `config\alice.toml`, и удаляет всё за
+собой. Компоненты ИИ (4 ГБ) при этом не скачиваются.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\verify_install.ps1
+```
+
 ## Требования
 
 | Что | Объём |

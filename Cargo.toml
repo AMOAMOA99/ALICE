@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/alice-core", "crates/alice-cli", "crates/alice-events", "crates/alice-modules", "crates/alice-services", "crates/alice-tasks", "crates/alice-tools", "crates/alice-resources", "crates/alice-fault", "crates/alice-memory", "crates/alice-intent", "crates/alice-plugins", "crates/alice-platform", "crates/alice-ai", "crates/alice-voice", "crates/alice-autonomy", "crates/alice-security", "crates/alice-runtime", "crates/alice-ui"]
 
 [workspace.package]
-version = "0.5.0"
+version = "0.5.1"
 edition = "2021"
 rust-version = "1.75"
 license = "MIT"

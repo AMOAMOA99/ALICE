@@ -1,4 +1,4 @@
-# ALICE — чистая сборка и установщик.
+﻿# ALICE — чистая сборка и установщик.
 #
 # Запуск: powershell -ExecutionPolicy Bypass -File scripts\build.ps1
 # Требования: Rust, Inno Setup 6 (ISCC.exe) — только для установщика.
@@ -16,7 +16,9 @@ cargo clippy --workspace --all-targets -- -D warnings
 if ($LASTEXITCODE -ne 0) { throw "clippy" }
 
 Write-Host "3/5 тесты"
-cargo test --workspace
+# Живые проверки двигают настоящий рабочий стол: параллельный запуск ломает
+# фокус и OCR, поэтому тесты идут по одному.
+cargo test --workspace -- --test-threads=1
 if ($LASTEXITCODE -ne 0) { throw "tests" }
 
 Write-Host "4/5 release"
@@ -38,4 +40,7 @@ if (-not $iscc) {
 
 & $iscc "scripts\alice.iss"
 if ($LASTEXITCODE -ne 0) { throw "iscc" }
-Write-Host "Готово: dist\ALICE-Setup-0.1.0.exe"
+$version = ([regex]::Match((Get-Content "Cargo.toml" -Raw), '(?m)^\[workspace\.package\][\s\S]*?^version\s*=\s*"([^"]+)"')).Groups[1].Value
+$setup = "dist\ALICE-Setup-$version.exe"
+if (-not (Test-Path $setup)) { throw "установщик не появился: $setup" }
+Write-Host "Готово: $setup"
