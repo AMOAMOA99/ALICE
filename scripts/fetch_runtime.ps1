@@ -3,7 +3,7 @@
 # Что скачивается:
 #   llama.cpp (CPU + Vulkan)  - движок локальной модели
 #   Qwen3 GGUF                - сама модель
-#   Vosk + русская модель     - распознавание речи
+#   Vosk + русская модель     - распознавание речи (см. -VoskModel)
 #   Silero                    - синтез речи (xenia/kseniya/baya)
 #   Piper                     - резервный синтез речи
 #   Tesseract                 - OCR (rus+eng)
@@ -15,10 +15,14 @@
 #   powershell -ExecutionPolicy Bypass -File scripts\fetch_runtime.ps1
 #   powershell -ExecutionPolicy Bypass -File scripts\fetch_runtime.ps1 -Model qwen3-1.7b
 #   powershell -ExecutionPolicy Bypass -File scripts\fetch_runtime.ps1 -SkipOptional
+#   powershell -ExecutionPolicy Bypass -File scripts\fetch_runtime.ps1 -VoskModel ru-0.42
 
 param(
     [ValidateSet("qwen3-4b", "qwen3-1.7b", "qwen2.5-1.5b")]
     [string]$Model = "qwen3-4b",
+    # Русская модель Vosk: крупные точнее, но весят больше (см. $voskModels).
+    [ValidateSet("small-ru-0.22", "ru-0.22", "ru-0.42")]
+    [string]$VoskModel = "small-ru-0.22",
     # Пропустить необязательное (Piper, Tesseract).
     [switch]$SkipOptional,
     # Только проверить, что уже лежит на месте.
@@ -51,6 +55,26 @@ $models = @{
         Size = 0
     }
 }
+
+# Русские модели Vosk: small — 46 МБ, но на живой речи ошибается заметно чаще.
+# ru-0.22 и ru-0.42 — 1.5–1.8 ГБ и точнее. Приложение само берёт самую
+# крупную из установленных, поэтому достаточно перезапустить скрипт с
+# -VoskModel, чтобы распознавание стало лучше.
+$voskModels = @{
+    "small-ru-0.22" = @{
+        Dir = "vosk-model-small-ru-0.22"
+        Url = "https://alphacephei.com/vosk/models/vosk-model-small-ru-0.22.zip"
+    }
+    "ru-0.22"       = @{
+        Dir = "vosk-model-ru-0.22"
+        Url = "https://alphacephei.com/vosk/models/vosk-model-ru-0.22.zip"
+    }
+    "ru-0.42"       = @{
+        Dir = "vosk-model-ru-0.42"
+        Url = "https://alphacephei.com/vosk/models/vosk-model-ru-0.42.zip"
+    }
+}
+$voskModel = $voskModels[$VoskModel]
 
 function Write-Step($text) {
     Write-Host ""
@@ -91,7 +115,7 @@ $checks = [ordered]@{}
 $checks["llama-server"] = Test-Path (Join-Path $Root "cpu\llama-server.exe")
 $checks["модель $Model"] = Test-Path (Join-Path $Root "models\$($models[$Model].File)")
 $checks["Vosk libvosk"] = Test-Path (Join-Path $Root "vosk\wheel\vosk\libvosk.dll")
-$checks["Vosk модель"] = Test-Path (Join-Path $Root "vosk\vosk-model-small-ru-0.22")
+$checks["Vosk модель $VoskModel"] = Test-Path (Join-Path $Root "vosk\$($voskModel.Dir)")
 $checks["Silero"] = Test-Path (Join-Path $Root "silero\v5_ru.pt")
 $checks["Piper"] = Test-Path (Join-Path $Root "piper\piper\piper.exe")
 # Tesseract обычно ставится системно, а tessdata лежит в runtime.
@@ -165,9 +189,17 @@ if (-not $checks["Vosk libvosk"]) {
     if (Test-Path (Join-Path $vosk "vosk.whl")) {
         Expand-Archive -Path (Join-Path $vosk "vosk.whl") -DestinationPath (Join-Path $vosk "wheel") -Force
     }
-    if (-not (Test-Path (Join-Path $vosk "vosk-model-small-ru-0.22"))) {
-        $modelZip = Join-Path $vosk "model.zip"
-        Get-Remote "https://alphacephei.com/vosk/models/vosk-model-small-ru-0.22.zip" $modelZip 0 | Out-Null
+}
+
+if (-not $checks["Vosk модель $VoskModel"]) {
+    Write-Step "Русская модель Vosk ($VoskModel)"
+    $vosk = Join-Path $Root "vosk"
+    New-Item -ItemType Directory -Force -Path $vosk | Out-Null
+    if (-not (Test-Path (Join-Path $vosk $voskModel.Dir))) {
+        # Имя архива своё для каждой модели, чтобы смена модели не подхватила
+        # уже скачанный архив другой модели.
+        $modelZip = Join-Path $vosk "$($voskModel.Dir).zip"
+        Get-Remote $voskModel.Url $modelZip 0 | Out-Null
         if (Test-Path $modelZip) {
             Expand-Archive -Path $modelZip -DestinationPath $vosk -Force
         }
@@ -210,6 +242,7 @@ $ok = (Test-Path (Join-Path $Root "cpu\llama-server.exe")) -and
 
 if ($ok) {
     Write-Host "Готово. Модель: $($models[$Model].File)" -ForegroundColor Green
+    Write-Host "Распознавание речи: $($voskModel.Dir)"
     Write-Host "Каталог: $Root"
     exit 0
 }

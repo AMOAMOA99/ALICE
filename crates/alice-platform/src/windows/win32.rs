@@ -48,7 +48,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetForegroundWindow, GetMessageW, GetWindowRect, GetWindowTextLengthW,
     GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
     PeekMessageW, PostThreadMessageW, SetForegroundWindow, ShowWindow, MONITORINFOF_PRIMARY, MSG,
-    PM_NOREMOVE, PW_RENDERFULLCONTENT, SW_RESTORE, WM_HOTKEY, WM_QUIT,
+    PM_NOREMOVE, PW_RENDERFULLCONTENT, SW_MAXIMIZE, WM_HOTKEY, WM_QUIT,
 };
 
 use crate::error::{PlatformError, Result};
@@ -59,6 +59,14 @@ use crate::traits::{
 
 /// Сколько окон просматривать не больше (защита от бесконечного перебора).
 const MAX_WINDOWS: usize = 4096;
+
+/// Сколько попыток и с каким шагом ждать, что окно стало передним.
+///
+/// Тяжёлое приложение (браузер) может выходить на передний план больше
+/// полусекунды, и слишком короткое ожидание давало ложный отказ: окно
+/// поднималось уже после проверки.
+const FOCUS_ATTEMPTS: u32 = 30;
+const FOCUS_STEP: Duration = Duration::from_millis(60);
 
 /// Окно верхнего уровня в терминах Win32.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -205,21 +213,40 @@ pub fn window_state(id: u64) -> WindowState {
     WindowState::Normal
 }
 
-/// Вывести окно на передний план.
+/// Вывести окно на передний план и дождаться, что оно действительно стало передним.
+///
+/// `SetForegroundWindow` может вернуть успех, пока система ещё переводит фокус:
+/// окно в этот момент ещё позади. Возвращать успех сразу нельзя — следующий шаг
+/// это нажатия и текст, и они ушли бы в прежнее окно (живой случай: ALICE
+/// «ввела» адрес в чужое окно и отрапортовала, что ютуб открыт). Поэтому фокус
+/// проверяется, а вызов ждёт подтверждения.
 pub fn focus_window(id: u64) -> Result<()> {
     if !window_exists(id) {
         return Err(PlatformError::not_found(format!("окно {id}")));
     }
     let window = HWND(id as usize as *mut core::ffi::c_void);
     unsafe {
-        let _ = ShowWindow(window, SW_RESTORE);
-        if !SetForegroundWindow(window).as_bool() {
-            return Err(PlatformError::denied(format!(
-                "система не разрешила вывести окно {id} на передний план"
-            )));
-        }
+        // Развёрнутое окно нужно и для работы, и для зрения: на весь экран
+        // влезает больше, а распознавание мелкого текста работает точнее.
+        let _ = ShowWindow(window, SW_MAXIMIZE);
+        let _ = SetForegroundWindow(window);
     }
-    Ok(())
+    for attempt in 0..FOCUS_ATTEMPTS {
+        if foreground_window() == Some(id) {
+            return Ok(());
+        }
+        // Повтор помогает, если первый вызов пришёлся на момент, когда система
+        // ещё завершала предыдущий перевод фокуса.
+        if attempt % 2 == 1 {
+            unsafe {
+                let _ = SetForegroundWindow(window);
+            }
+        }
+        thread::sleep(FOCUS_STEP);
+    }
+    Err(PlatformError::denied(format!(
+        "окно {id} не вышло на передний план: система оставила впереди другое окно"
+    )))
 }
 
 /// Включить DPI-aware режим для процесса (идемпотентно).

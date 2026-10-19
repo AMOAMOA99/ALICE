@@ -1,0 +1,1139 @@
+//! Инструменты зрения и управления для модели (Этап 18).
+//!
+//! До этого этапа модель умела только открывать программы и ссылки: она не
+//! видела экран и не могла работать в уже открытом чужом приложении. Здесь
+//! добавляется недостающая «последняя миля» — обёртки-инструменты над уже
+//! готовыми адаптерами платформы: захват экрана, OCR, дерево UI Automation,
+//! мышь и клавиатура, окна.
+//!
+//! Инструменты не обходят Permission Engine: каждый объявляет разрешения
+//! (`screen.capture`, `uia.read`, `input.control`, `window.control`,
+//! `system.observe`), а исполняет вызов ядро — `alice_ai::tools::ToolBridge`.
+//! Поиск цели переиспользует [`crate::target::locate`] — ту же реализацию,
+//! что и OPAV-цикл, поэтому «что видит модель» и «по чему кликает цикл» —
+//! это один и тот же поиск, а не две разные эвристики.
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::{Map, Value};
+use tokio_util::sync::CancellationToken;
+
+use alice_core::result::OperationResult;
+use alice_platform::{CaptureTarget, InputAction, MouseButton, Platform, UiQuery};
+use alice_tasks::executor::ToolExecutor;
+use alice_tasks::plan::RiskLevel;
+use alice_tools::contract::{ContractedTool, InputSchema, ResourceNeeds, ToolContract};
+use alice_tools::parse_args;
+
+use crate::target::{locate, TargetQuery};
+
+/// Разрешения, которые нужны инструментам зрения и управления.
+///
+/// Выдаются мостом явно: без них `ToolBridge` отклонит вызов, даже если
+/// модель его предложила.
+pub const VISION_PERMISSIONS: [&str; 5] = [
+    "screen.capture",
+    "uia.read",
+    "input.control",
+    "window.control",
+    "system.observe",
+];
+
+/// Предел распознанного текста, который отдаётся модели (в символах).
+const MAX_SCREEN_TEXT: usize = 2000;
+
+/// Сколько окон перечислять в ответе на осмотр экрана.
+const MAX_WINDOWS: usize = 15;
+
+// ─── общие помощники ────────────────────────────────────────────────────────
+
+/// Упаковка будущего: тело инструмента коротко и с `?`;
+/// `boxed` снимает двойную обёртку в единый `OperationResult`.
+fn boxed<F>(fut: F) -> Pin<Box<dyn Future<Output = OperationResult<String>> + Send>>
+where
+    F: Future<Output = Result<OperationResult<String>, OperationResult<String>>> + Send + 'static,
+{
+    Box::pin(async move {
+        match fut.await {
+            Ok(value) => value,
+            Err(failure) => failure,
+        }
+    })
+}
+
+/// Парсинг аргументов с уже подготовленным отказом.
+#[allow(clippy::result_large_err)]
+fn args_or_fail(args: &str) -> Result<Map<String, Value>, OperationResult<String>> {
+    parse_args(args).map_err(|error| OperationResult::failure("аргументы повреждены", error))
+}
+
+/// Непустое строковое поле (пробелы по краям отбрасываются).
+fn text_field<'a>(args: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+}
+
+/// Необязательное строковое поле, но без заглушек.
+///
+/// Схема инструментов отдаёт все поля строками, и модель нередко «включает»
+/// необязательный параметр, повторяя его имя или подставляя `true`:
+/// `"into": "into"`, `"role": "role"`. Это значит «цель не названа», а не
+/// «ищи поле с именем into»: без такой проверки ввод проваливался на поиске
+/// поля, которого нет.
+fn optional_text<'a>(args: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
+    let value = text_field(args, key)?;
+    let placeholder = value.eq_ignore_ascii_case(key)
+        || matches!(
+            value.to_ascii_lowercase().as_str(),
+            "true" | "да" | "yes" | "none" | "null" | "-"
+        );
+    (!placeholder).then_some(value)
+}
+
+/// Целое поле: модель может прислать и число, и строку «100».
+fn number_field(args: &Map<String, Value>, key: &str) -> Option<i32> {
+    match args.get(key) {
+        Some(Value::Number(number)) => number.as_i64().map(|value| value as i32),
+        Some(Value::String(text)) => text.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+/// Заголовок без служебных пометок перечня окон.
+///
+/// Модель копирует строку из `window.list` целиком — с «id | » впереди. Такая
+/// строка — не заголовок, и поиск по ней окно не находит. Цифры с вертикальной
+/// чертой отбрасываются; остальной текст (в том числе «|» внутри настоящего
+/// заголовка, как в «файл.txt - Блокнот») сохраняется.
+fn clean_window_query(raw: &str) -> String {
+    let text = raw.trim();
+    // Строку могли скопировать вместе с подписью «впереди всех: …».
+    let text = text
+        .strip_prefix("впереди всех:")
+        .map(str::trim)
+        .unwrap_or(text);
+    match text.split_once('|') {
+        Some((head, tail))
+            if !head.trim().is_empty()
+                && head.trim().chars().all(|symbol| symbol.is_ascii_digit()) =>
+        {
+            tail.trim().to_string()
+        }
+        _ => text.to_string(),
+    }
+}
+
+/// Булево поле: принимаем `true`, «true», «да», «1».
+///
+/// Имя самого поля тоже считается «да»: модель включает флаг, повторяя его
+/// (`"double": "double"`), а не выдумывает значение.
+fn truthy(args: &Map<String, Value>, key: &str) -> bool {
+    match args.get(key) {
+        Some(Value::Bool(value)) => *value,
+        Some(Value::String(text)) => {
+            let value = text.trim().to_ascii_lowercase();
+            value == key.to_ascii_lowercase()
+                || matches!(value.as_str(), "true" | "да" | "1" | "yes")
+        }
+        Some(Value::Number(number)) => number.as_i64().unwrap_or(0) != 0,
+        _ => false,
+    }
+}
+
+/// Сжатие текста: пробельные серии — в один пробел, длинное — с «…».
+fn shorten(text: &str, limit: usize) -> String {
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.chars().count() <= limit {
+        return collapsed;
+    }
+    let mut truncated: String = collapsed.chars().take(limit).collect();
+    truncated.push('…');
+    truncated
+}
+
+/// Единообразный контракт инструмента зрения/управления.
+fn contract(
+    name: &'static str,
+    description: &str,
+    output: &str,
+    fields: &[(&str, bool)],
+    permissions: &[&str],
+    risk: RiskLevel,
+) -> ToolContract {
+    ToolContract {
+        name: name.to_string(),
+        version: 1,
+        description: description.to_string(),
+        input: InputSchema::new(fields),
+        output_schema: output.to_string(),
+        permissions: permissions.iter().map(|item| (*item).to_string()).collect(),
+        risk,
+        resources: ResourceNeeds { lightweight: true },
+        timeout: Duration::from_secs(30),
+        cancellable: true,
+        max_retries: 0,
+    }
+}
+
+/// Открыть платформу или честно отказать.
+#[allow(clippy::result_large_err)]
+fn platform_or_fail() -> Result<Platform, OperationResult<String>> {
+    Platform::current().map_err(|error| {
+        OperationResult::unavailable(
+            "платформа недоступна, работать мышью и клавиатурой нельзя",
+            error.to_string(),
+        )
+    })
+}
+
+/// Виртуальный код клавиши по имени (как в документации Windows).
+fn virtual_key(name: &str) -> Option<u16> {
+    let key = name.trim().to_ascii_lowercase();
+    if let Some(code) = named_key(&key) {
+        return Some(code);
+    }
+    let mut chars = key.chars();
+    match (chars.next(), chars.next()) {
+        (Some(letter), None) if letter.is_ascii_lowercase() => {
+            Some(u16::from(letter.to_ascii_uppercase() as u8))
+        }
+        (Some(digit), None) if digit.is_ascii_digit() => Some(u16::from(digit as u8)),
+        _ => None,
+    }
+}
+
+/// Виртуальный код для клавиш с именем (всё, кроме букв и цифр).
+fn named_key(key: &str) -> Option<u16> {
+    let code = match key {
+        "enter" | "return" | "ввод" => 0x0D,
+        "tab" | "таб" => 0x09,
+        "esc" | "escape" | "выход" => 0x1B,
+        "space" | "пробел" => 0x20,
+        "backspace" | "бэкспейс" => 0x08,
+        "delete" | "del" => 0x2E,
+        "insert" | "ins" => 0x2D,
+        "up" | "вверх" => 0x26,
+        "down" | "вниз" => 0x28,
+        "left" | "влево" => 0x25,
+        "right" | "вправо" => 0x27,
+        "home" => 0x24,
+        "end" => 0x23,
+        "pageup" | "pgup" => 0x21,
+        "pagedown" | "pgdn" => 0x22,
+        "ctrl" | "control" => 0x11,
+        "shift" => 0x10,
+        "alt" => 0x12,
+        "win" | "windows" | "meta" => 0x5B,
+        "f1" => 0x70,
+        "f2" => 0x71,
+        "f3" => 0x72,
+        "f4" => 0x73,
+        "f5" => 0x74,
+        "f6" => 0x75,
+        "f7" => 0x76,
+        "f8" => 0x77,
+        "f9" => 0x78,
+        "f10" => 0x79,
+        "f11" => 0x7A,
+        "f12" => 0x7B,
+        _ => return None,
+    };
+    Some(code)
+}
+
+/// Разобрать строку «ctrl+l enter» в список комбинаций из виртуальных кодов.
+///
+/// Комбинации разделяются пробелами, запятыми или `;`, клавиши внутри
+/// комбинации — знаком `+`. Разбор чистый: ни одно системное действие здесь
+/// ещё не выполняется, поэтому его можно проверять тестом.
+fn parse_chords(text: &str) -> Result<Vec<Vec<u16>>, String> {
+    let mut chords = Vec::new();
+    for chunk in text.split(|symbol: char| symbol.is_whitespace() || symbol == ',' || symbol == ';')
+    {
+        if chunk.trim().is_empty() {
+            continue;
+        }
+        let mut codes = Vec::new();
+        for part in chunk.split('+') {
+            match virtual_key(part) {
+                Some(code) => codes.push(code),
+                None => return Err(format!("неизвестная клавиша '{part}'")),
+            }
+        }
+        if !codes.is_empty() {
+            chords.push(codes);
+        }
+    }
+    if chords.is_empty() {
+        return Err("не указана ни одна клавиша".to_string());
+    }
+    Ok(chords)
+}
+
+/// Нажать комбинации: модификаторы вниз, клавишу вниз/вверх, модификаторы вверх.
+fn press_chords(platform: &Platform, chords: &[Vec<u16>]) -> Result<(), String> {
+    for chord in chords {
+        for code in chord {
+            platform
+                .input()
+                .perform(&InputAction::KeyDown { key: *code })
+                .map_err(|error| error.to_string())?;
+        }
+        for code in chord.iter().rev() {
+            platform
+                .input()
+                .perform(&InputAction::KeyUp { key: *code })
+                .map_err(|error| error.to_string())?;
+        }
+    }
+    platform
+        .input()
+        .release_all()
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+/// Клик левой кнопкой по точке.
+fn click_at(platform: &Platform, x: i32, y: i32, count: u8) -> Result<(), String> {
+    platform
+        .input()
+        .perform(&InputAction::MoveTo { x, y })
+        .map_err(|error| error.to_string())?;
+    platform
+        .input()
+        .perform(&InputAction::Click {
+            button: MouseButton::Left,
+            count,
+        })
+        .map_err(|error| error.to_string())?;
+    platform
+        .input()
+        .release_all()
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+/// Найти точку по тексту (UIA → OCR) или по явным координатам.
+fn resolve_point(
+    platform: &Platform,
+    map: &Map<String, Value>,
+) -> Result<(i32, i32, String), String> {
+    if let (Some(x), Some(y)) = (number_field(map, "x"), number_field(map, "y")) {
+        return Ok((x, y, format!("координаты ({x}, {y})")));
+    }
+    let Some(text) = text_field(map, "text") else {
+        return Err("нужен либо 'text' (что найти), либо 'x' и 'y'".to_string());
+    };
+    let mut query = TargetQuery::text(text);
+    if let Some(role) = text_field(map, "role") {
+        query = query.with_role(role);
+    }
+    let target = locate(platform, &query).map_err(|error| error.to_string())?;
+    Ok((target.x, target.y, target.description))
+}
+
+/// Отчёт «что сейчас на экране»: распознанный текст и список окон.
+fn screen_report(platform: &Platform) -> String {
+    let mut lines = Vec::new();
+    match platform.screen().capture(&CaptureTarget::Primary) {
+        Ok(capture) => {
+            match platform.ocr().recognize(
+                &capture.pixels,
+                capture.width,
+                capture.height,
+                Some("ru"),
+            ) {
+                Ok(text) => lines.push(format!(
+                    "Текст на экране: {}",
+                    shorten(&text.text, MAX_SCREEN_TEXT)
+                )),
+                Err(error) => {
+                    lines.push(format!(
+                        "Текст на экране: распознавание недоступно ({error})"
+                    ));
+                }
+            }
+        }
+        Err(error) => lines.push(format!("Текст на экране: снять экран не удалось ({error})")),
+    }
+
+    lines.push("Окна:".to_string());
+    match platform.windows().list() {
+        Ok(windows) => {
+            let mut shown = 0;
+            for window in windows
+                .iter()
+                .filter(|window| window.visible && !window.title.trim().is_empty())
+            {
+                if shown == MAX_WINDOWS {
+                    break;
+                }
+                let mark = if window.active {
+                    " [активно]"
+                } else {
+                    ""
+                };
+                lines.push(format!("{} | {}{mark}", window.id, window.title));
+                shown += 1;
+            }
+            if shown == 0 {
+                lines.push("(видимых окон с заголовком нет)".to_string());
+            }
+        }
+        Err(error) => lines.push(format!("список окон недоступен ({error})")),
+    }
+    lines.join("\n")
+}
+
+// ─── 1. осмотр экрана ──────────────────────────────────────────────────────
+
+/// Инструмент «посмотреть, что на экране».
+pub struct ScreenSeeTool;
+
+impl ScreenSeeTool {
+    const NAME: &'static str = "screen.see";
+}
+
+impl ToolExecutor for ScreenSeeTool {
+    fn name(&self) -> &str {
+        Self::NAME
+    }
+
+    fn execute(
+        &self,
+        args: &str,
+        cancel: &CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = OperationResult<String>> + Send>> {
+        let args = args.to_string();
+        let cancel = cancel.clone();
+        boxed(async move {
+            args_or_fail(&args)?;
+            if cancel.is_cancelled() {
+                return Err(OperationResult::cancelled("осмотр экрана отменён"));
+            }
+            let platform = platform_or_fail()?;
+            Ok(OperationResult::success(screen_report(&platform)))
+        })
+    }
+}
+
+impl ContractedTool for ScreenSeeTool {
+    fn contract(&self) -> ToolContract {
+        contract(
+            Self::NAME,
+            "посмотреть, что сейчас на экране: распознанный текст и список открытых окон",
+            "распознанный текст экрана и перечень окон (id | заголовок)",
+            &[],
+            &["screen.capture"],
+            RiskLevel::Low,
+        )
+    }
+
+    fn describe_action(&self, _args: &str) -> String {
+        "БУДЕТ снят экран и распознан текст".to_string()
+    }
+}
+
+// ─── 2. поиск элемента на экране ───────────────────────────────────────────
+
+/// Инструмент «найти элемент или текст на экране».
+pub struct UiFindTool;
+
+impl UiFindTool {
+    const NAME: &'static str = "ui.find";
+}
+
+impl ToolExecutor for UiFindTool {
+    fn name(&self) -> &str {
+        Self::NAME
+    }
+
+    fn execute(
+        &self,
+        args: &str,
+        cancel: &CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = OperationResult<String>> + Send>> {
+        let args = args.to_string();
+        let cancel = cancel.clone();
+        boxed(async move {
+            let map = args_or_fail(&args)?;
+            let Some(text) = text_field(&map, "text") else {
+                return Err(OperationResult::failure(
+                    "не указано, что искать на экране",
+                    "нет поля 'text'",
+                ));
+            };
+            if cancel.is_cancelled() {
+                return Err(OperationResult::cancelled("поиск элемента отменён"));
+            }
+            let platform = platform_or_fail()?;
+            let role = optional_text(&map, "role").map(str::to_string);
+
+            let mut found: Vec<String> = Vec::new();
+            let query = UiQuery {
+                name: Some(text.to_string()),
+                role: role.clone(),
+                automation_id: None,
+                max_results: 10,
+            };
+            if let Ok(nodes) = platform.uia().find(&query) {
+                for node in nodes.iter().filter(|node| {
+                    !node.offscreen && node.bounds.width > 0 && node.bounds.height > 0
+                }) {
+                    if found.len() == 5 {
+                        break;
+                    }
+                    let x = node.bounds.x + node.bounds.width / 2;
+                    let y = node.bounds.y + node.bounds.height / 2;
+                    found.push(format!(
+                        "UIA: роль={} имя=«{}» центр=({x}, {y})",
+                        node.role, node.name
+                    ));
+                }
+            }
+
+            if found.is_empty() {
+                let mut target_query = TargetQuery::text(text);
+                if let Some(role) = role {
+                    target_query = target_query.with_role(role);
+                }
+                match locate(&platform, &target_query) {
+                    Ok(target) => found.push(format!(
+                        "{} центр=({}, {})",
+                        target.description, target.x, target.y
+                    )),
+                    Err(error) => {
+                        return Err(OperationResult::failure(
+                            format!("«{text}» не найдено на экране"),
+                            error.to_string(),
+                        ));
+                    }
+                }
+            }
+
+            Ok(OperationResult::success(found.join("\n")))
+        })
+    }
+}
+
+impl ContractedTool for UiFindTool {
+    fn contract(&self) -> ToolContract {
+        contract(
+            Self::NAME,
+            "найти на экране элемент/текст и вернуть его координаты (UIA, при неудаче OCR)",
+            "список найденных элементов с координатами центра",
+            &[("text", true), ("role", false)],
+            &["uia.read"],
+            RiskLevel::Low,
+        )
+    }
+
+    fn describe_action(&self, args: &str) -> String {
+        match args_or_fail(args) {
+            Ok(map) => match text_field(&map, "text") {
+                Some(text) => format!("БУДЕТ найдено на экране «{text}»"),
+                None => "БУДЕТ поиск на экране (текст не указан)".to_string(),
+            },
+            Err(_) => "БУДЕТ поиск на экране (аргументы повреждены)".to_string(),
+        }
+    }
+}
+
+// ─── 3. клик ───────────────────────────────────────────────────────────────
+
+/// Инструмент «кликнуть по элементу или координатам».
+pub struct UiClickTool;
+
+impl UiClickTool {
+    const NAME: &'static str = "ui.click";
+}
+
+impl ToolExecutor for UiClickTool {
+    fn name(&self) -> &str {
+        Self::NAME
+    }
+
+    fn execute(
+        &self,
+        args: &str,
+        cancel: &CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = OperationResult<String>> + Send>> {
+        let args = args.to_string();
+        let cancel = cancel.clone();
+        boxed(async move {
+            let map = args_or_fail(&args)?;
+            if cancel.is_cancelled() {
+                return Err(OperationResult::cancelled("клик отменён до выполнения"));
+            }
+            let platform = platform_or_fail()?;
+            let (x, y, description) = resolve_point(&platform, &map)
+                .map_err(|reason| OperationResult::failure("не нашла, по чему кликнуть", reason))?;
+            let count = if truthy(&map, "double") { 2 } else { 1 };
+            click_at(&platform, x, y, count)
+                .map_err(|reason| OperationResult::failure("не удалось выполнить клик", reason))?;
+            Ok(OperationResult::success(format!(
+                "клик по ({x}, {y}): {description}"
+            )))
+        })
+    }
+}
+
+impl ContractedTool for UiClickTool {
+    fn contract(&self) -> ToolContract {
+        contract(
+            Self::NAME,
+            "кликнуть по элементу на экране: по тексту ('text') или по координатам ('x','y')",
+            "координаты и описание выполненного клика",
+            &[
+                ("text", false),
+                ("role", false),
+                ("x", false),
+                ("y", false),
+                ("double", false),
+            ],
+            &["input.control"],
+            RiskLevel::Medium,
+        )
+    }
+
+    fn describe_action(&self, args: &str) -> String {
+        match args_or_fail(args) {
+            Ok(map) => match (text_field(&map, "text"), number_field(&map, "x")) {
+                (Some(text), _) => format!("БУДЕТ клик по «{text}»"),
+                (None, Some(x)) => format!("БУДЕТ клик по координатам ({x}, ?)"),
+                _ => "БУДЕТ клик (цель не указана)".to_string(),
+            },
+            Err(_) => "БУДЕТ клик (аргументы повреждены)".to_string(),
+        }
+    }
+}
+
+// ─── 4. ввод текста ────────────────────────────────────────────────────────
+
+/// Инструмент «ввести текст».
+pub struct UiTypeTool;
+
+impl UiTypeTool {
+    const NAME: &'static str = "ui.type";
+}
+
+impl ToolExecutor for UiTypeTool {
+    fn name(&self) -> &str {
+        Self::NAME
+    }
+
+    fn execute(
+        &self,
+        args: &str,
+        cancel: &CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = OperationResult<String>> + Send>> {
+        let args = args.to_string();
+        let cancel = cancel.clone();
+        boxed(async move {
+            let map = args_or_fail(&args)?;
+            let Some(text) = text_field(&map, "text") else {
+                return Err(OperationResult::failure(
+                    "не указан текст для ввода",
+                    "нет поля 'text'",
+                ));
+            };
+            if cancel.is_cancelled() {
+                return Err(OperationResult::cancelled("ввод текста отменён"));
+            }
+            let platform = platform_or_fail()?;
+
+            if let Some(into) = optional_text(&map, "into") {
+                let mut query = TargetQuery::text(into);
+                if let Some(role) = optional_text(&map, "role") {
+                    query = query.with_role(role);
+                }
+                let target = locate(&platform, &query).map_err(|error| {
+                    OperationResult::failure(
+                        format!("не нашла поле «{into}», чтобы ввести текст"),
+                        error.to_string(),
+                    )
+                })?;
+                click_at(&platform, target.x, target.y, 1).map_err(|reason| {
+                    OperationResult::failure("не удалось войти в поле ввода", reason)
+                })?;
+            }
+
+            if truthy(&map, "clear") {
+                // Ctrl+A — выделить всё, Delete — стереть.
+                press_chords(&platform, &[vec![0x11, 0x41], vec![0x2E]]).map_err(|reason| {
+                    OperationResult::failure("не удалось очистить поле", reason)
+                })?;
+            }
+
+            platform
+                .input()
+                .perform(&InputAction::TypeText {
+                    text: text.to_string(),
+                })
+                .map_err(|reason| {
+                    OperationResult::failure("не удалось ввести текст", reason.to_string())
+                })?;
+            Ok(OperationResult::success(format!("введено: {text}")))
+        })
+    }
+}
+
+impl ContractedTool for UiTypeTool {
+    fn contract(&self) -> ToolContract {
+        contract(
+            Self::NAME,
+            "ввести текст в активное поле; 'into' — необязательное название поля, которое надо сначала найти и щёлкнуть; 'clear' — очистить поле перед вводом",
+            "подтверждение введённого текста",
+            &[("text", true), ("into", false), ("role", false), ("clear", false)],
+            &["input.control"],
+            RiskLevel::Medium,
+        )
+    }
+
+    fn describe_action(&self, args: &str) -> String {
+        match args_or_fail(args) {
+            Ok(map) => match text_field(&map, "text") {
+                Some(text) => format!("БУДЕТ введён текст «{text}»"),
+                None => "БУДЕТ ввод текста (текст не указан)".to_string(),
+            },
+            Err(_) => "БУДЕТ ввод текста (аргументы повреждены)".to_string(),
+        }
+    }
+}
+
+// ─── 5. нажатия клавиш ─────────────────────────────────────────────────────
+
+/// Инструмент «нажать клавиши».
+pub struct UiKeysTool;
+
+impl UiKeysTool {
+    const NAME: &'static str = "ui.keys";
+}
+
+impl ToolExecutor for UiKeysTool {
+    fn name(&self) -> &str {
+        Self::NAME
+    }
+
+    fn execute(
+        &self,
+        args: &str,
+        cancel: &CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = OperationResult<String>> + Send>> {
+        let args = args.to_string();
+        let cancel = cancel.clone();
+        boxed(async move {
+            let map = args_or_fail(&args)?;
+            let Some(keys) = text_field(&map, "keys") else {
+                return Err(OperationResult::failure(
+                    "не указаны клавиши",
+                    "нет поля 'keys'",
+                ));
+            };
+            // Разбор до системного вызова: неизвестная клавиша — отказ,
+            // а не «нажала что попало».
+            let chords = parse_chords(keys).map_err(|reason| {
+                OperationResult::failure("непонятная комбинация клавиш", reason)
+            })?;
+            if cancel.is_cancelled() {
+                return Err(OperationResult::cancelled("нажатия клавиш отменены"));
+            }
+            let platform = platform_or_fail()?;
+            press_chords(&platform, &chords)
+                .map_err(|reason| OperationResult::failure("не удалось нажать клавиши", reason))?;
+            Ok(OperationResult::success(format!("нажато: {keys}")))
+        })
+    }
+}
+
+impl ContractedTool for UiKeysTool {
+    fn contract(&self) -> ToolContract {
+        contract(
+            Self::NAME,
+            "нажать клавиши или комбинации: 'enter', 'tab', 'esc', 'ctrl+l', 'ctrl+a', 'f5'",
+            "подтверждение нажатия",
+            &[("keys", true)],
+            &["input.control"],
+            RiskLevel::Medium,
+        )
+    }
+
+    fn describe_action(&self, args: &str) -> String {
+        match args_or_fail(args) {
+            Ok(map) => match text_field(&map, "keys") {
+                Some(keys) => format!("БУДУТ нажаты клавиши «{keys}»"),
+                None => "БУДУТ нажаты клавиши (не указаны)".to_string(),
+            },
+            Err(_) => "БУДУТ нажаты клавиши (аргументы повреждены)".to_string(),
+        }
+    }
+}
+
+// ─── 6. список окон ────────────────────────────────────────────────────────
+
+/// Инструмент «список открытых окон».
+pub struct WindowListTool;
+
+impl WindowListTool {
+    const NAME: &'static str = "window.list";
+}
+
+impl ToolExecutor for WindowListTool {
+    fn name(&self) -> &str {
+        Self::NAME
+    }
+
+    fn execute(
+        &self,
+        args: &str,
+        cancel: &CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = OperationResult<String>> + Send>> {
+        let args = args.to_string();
+        let cancel = cancel.clone();
+        boxed(async move {
+            args_or_fail(&args)?;
+            if cancel.is_cancelled() {
+                return Err(OperationResult::cancelled("перечень окон отменён"));
+            }
+            let platform = platform_or_fail()?;
+            let windows = platform.windows().list().map_err(|error| {
+                OperationResult::failure("не удалось перечислить окна", error.to_string())
+            })?;
+            let windows: Vec<_> = windows
+                .iter()
+                .filter(|window| window.visible && !window.title.trim().is_empty())
+                .take(MAX_WINDOWS)
+                .collect();
+            if windows.is_empty() {
+                return Ok(OperationResult::success(
+                    "видимых окон с заголовком нет".to_string(),
+                ));
+            }
+            // Пометка активного окна стоит отдельной строкой, а не дописана к
+            // заголовку: модель копирует строку целиком и передаёт её в
+            // window.focus, а «Заголовок [активно]» окна уже не находит —
+            // живой прогон на этом и срывался.
+            let mut lines = Vec::new();
+            if let Some(active) = windows.iter().find(|window| window.active) {
+                lines.push(format!("впереди всех: {} | {}", active.id, active.title));
+            }
+            lines.push("окна:".to_string());
+            for window in &windows {
+                lines.push(format!("{} | {}", window.id, window.title));
+            }
+            Ok(OperationResult::success(lines.join("\n")))
+        })
+    }
+}
+
+impl ContractedTool for WindowListTool {
+    fn contract(&self) -> ToolContract {
+        contract(
+            Self::NAME,
+            "перечислить открытые окна с их идентификаторами, чтобы выбрать нужное",
+            "строка «впереди всех: id | заголовок», затем строка «окна:» и строки «id | заголовок»",
+            &[],
+            &["system.observe"],
+            RiskLevel::Low,
+        )
+    }
+
+    fn describe_action(&self, _args: &str) -> String {
+        "БУДЕТ получен список окон".to_string()
+    }
+}
+
+// ─── 7. вывод окна на передний план ────────────────────────────────────────
+
+/// Инструмент «поднять окно на передний план».
+pub struct WindowFocusTool;
+
+impl WindowFocusTool {
+    const NAME: &'static str = "window.focus";
+}
+
+impl ToolExecutor for WindowFocusTool {
+    fn name(&self) -> &str {
+        Self::NAME
+    }
+
+    fn execute(
+        &self,
+        args: &str,
+        cancel: &CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = OperationResult<String>> + Send>> {
+        let args = args.to_string();
+        let cancel = cancel.clone();
+        boxed(async move {
+            let map = args_or_fail(&args)?;
+            let title = optional_text(&map, "title").map(clean_window_query);
+            let id = number_field(&map, "id").map(|value| value as u64);
+            if title.is_none() && id.is_none() {
+                return Err(OperationResult::failure(
+                    "не указано окно: нужен 'title' или 'id'",
+                    "нет ни 'title', ни 'id'",
+                ));
+            }
+            if cancel.is_cancelled() {
+                return Err(OperationResult::cancelled("подъём окна отменён"));
+            }
+            let platform = platform_or_fail()?;
+
+            let (window_id, window_title) = match id {
+                Some(id) => (id, format!("окно {id}")),
+                None => {
+                    let wanted = title.unwrap_or_default().to_lowercase();
+                    let windows = platform.windows().list().map_err(|error| {
+                        OperationResult::failure("не удалось перечислить окна", error.to_string())
+                    })?;
+                    let found = windows
+                        .iter()
+                        .filter(|window| window.visible && !window.title.trim().is_empty())
+                        .find(|window| window.title.to_lowercase().contains(&wanted))
+                        .ok_or_else(|| {
+                            OperationResult::failure(
+                                format!("окно с заголовком «{wanted}» не найдено"),
+                                "window title not found",
+                            )
+                        })?;
+                    (found.id, found.title.clone())
+                }
+            };
+
+            platform.windows().focus(window_id).map_err(|error| {
+                OperationResult::failure("не удалось поднять окно", error.to_string())
+            })?;
+            Ok(OperationResult::success(format!(
+                "окно на переднем плане: {window_title}"
+            )))
+        })
+    }
+}
+
+impl ContractedTool for WindowFocusTool {
+    fn contract(&self) -> ToolContract {
+        contract(
+            Self::NAME,
+            "вывести окно на передний план во весь экран, чтобы дальше работать в нём: по 'title' (часть заголовка) или 'id'",
+            "заголовок окна, выведенного на передний план",
+            &[("title", false), ("id", false)],
+            &["window.control"],
+            RiskLevel::Medium,
+        )
+    }
+
+    fn describe_action(&self, args: &str) -> String {
+        match args_or_fail(args) {
+            Ok(map) => match (text_field(&map, "title"), number_field(&map, "id")) {
+                (Some(title), _) => format!("БУДЕТ выведено на передний план окно «{title}»"),
+                (None, Some(id)) => format!("БУДЕТ выведено на передний план окно {id}"),
+                _ => "БУДЕТ выведено окно на передний план (окно не указано)".to_string(),
+            },
+            Err(_) => "БУДЕТ выведено окно на передний план (аргументы повреждены)".to_string(),
+        }
+    }
+}
+
+// ─── сборка ────────────────────────────────────────────────────────────────
+
+/// Инструменты зрения и управления для модели: то, чем ALICE «видит» экран
+/// и делает что-то в уже открытом чужом приложении.
+pub fn vision_contracted_tools() -> Vec<Arc<dyn ContractedTool>> {
+    vec![
+        Arc::new(ScreenSeeTool),
+        Arc::new(UiFindTool),
+        Arc::new(UiClickTool),
+        Arc::new(UiTypeTool),
+        Arc::new(UiKeysTool),
+        Arc::new(WindowListTool),
+        Arc::new(WindowFocusTool),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    #![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used))]
+
+    use super::*;
+    use alice_core::result::OperationStatus;
+    use std::time::Instant;
+
+    /// Верхняя граница времени на одну проверку.
+    const LIMIT: Duration = Duration::from_secs(5);
+
+    #[test]
+    fn vision_tools_have_unique_names_and_declare_permissions() {
+        let started = Instant::now();
+        let tools = vision_contracted_tools();
+        let mut names: Vec<String> = tools.iter().map(|tool| tool.contract().name).collect();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), tools.len());
+        assert_eq!(vision_contracted_tools().len(), 7);
+        for tool in &tools {
+            let contract = tool.contract();
+            assert!(
+                !contract.permissions.is_empty(),
+                "{} без разрешений",
+                contract.name
+            );
+            assert!(
+                contract
+                    .permissions
+                    .iter()
+                    .all(|permission| VISION_PERMISSIONS.contains(&permission.as_str())),
+                "{} требует разрешение вне списка",
+                contract.name
+            );
+        }
+        assert!(started.elapsed() < LIMIT);
+    }
+
+    #[test]
+    fn chords_are_parsed_or_rejected_before_touching_the_system() {
+        let started = Instant::now();
+        assert_eq!(parse_chords("enter").unwrap(), vec![vec![0x0D]]);
+        assert_eq!(parse_chords("ctrl+l").unwrap(), vec![vec![0x11, 0x4C]]);
+        assert_eq!(
+            parse_chords("ctrl+a, enter").unwrap(),
+            vec![vec![0x11, 0x41], vec![0x0D]]
+        );
+        assert!(parse_chords("кнопка-которой-нет").is_err());
+        assert!(parse_chords("   ").is_err());
+        assert!(started.elapsed() < LIMIT);
+    }
+
+    #[test]
+    fn named_keys_cover_navigation_and_function_rows() {
+        let started = Instant::now();
+        assert_eq!(virtual_key("Esc"), Some(0x1B));
+        assert_eq!(virtual_key("F5"), Some(0x74));
+        assert_eq!(virtual_key("a"), Some(0x41));
+        assert_eq!(virtual_key("7"), Some(0x37));
+        assert_eq!(virtual_key("не-клавиша"), None);
+        assert!(started.elapsed() < LIMIT);
+    }
+
+    #[test]
+    fn screen_text_is_collapsed_and_bounded() {
+        let started = Instant::now();
+        let text = "Новая\n\nстрока\t\tи   пробелы";
+        assert_eq!(shorten(text, 100), "Новая строка и пробелы");
+        let long = "я".repeat(50);
+        let bounded = shorten(&long, 10);
+        assert_eq!(bounded.chars().count(), 11);
+        assert!(bounded.ends_with('…'));
+        assert!(started.elapsed() < LIMIT);
+    }
+
+    #[test]
+    fn optional_arguments_accept_numbers_and_russian_booleans() {
+        let started = Instant::now();
+        let map: Map<String, Value> =
+            parse_args(r#"{"x":"640","y":480,"clear":"да","double":true}"#).expect("аргументы");
+        assert_eq!(number_field(&map, "x"), Some(640));
+        assert_eq!(number_field(&map, "y"), Some(480));
+        assert!(truthy(&map, "clear"));
+        assert!(truthy(&map, "double"));
+        assert!(!truthy(&map, "missing"));
+        assert!(started.elapsed() < LIMIT);
+    }
+
+    #[test]
+    fn window_lines_from_the_list_are_cleaned_to_a_title() {
+        let started = Instant::now();
+        // Строку из window.list модель передаёт в window.focus целиком.
+        assert_eq!(
+            clean_window_query("1312750 | GitHub - Google Chrome"),
+            "GitHub - Google Chrome"
+        );
+        assert_eq!(
+            clean_window_query("впереди всех: 1312750 | GitHub - Google Chrome"),
+            "GitHub - Google Chrome"
+        );
+        // Настоящий заголовок с «|» не портится: впереди не только цифры.
+        assert_eq!(
+            clean_window_query("file.txt | Заметки — Блокнот"),
+            "file.txt | Заметки — Блокнот"
+        );
+        assert_eq!(clean_window_query("  OpenCode  "), "OpenCode");
+        assert!(started.elapsed() < LIMIT);
+    }
+
+    #[test]
+    fn placeholder_values_do_not_become_targets() {
+        let started = Instant::now();
+        // Живой прогон: модель «включала» необязательное поле, повторяя его имя
+        // (`"into": "into"`), и ввод проваливался на поиске поля, которого нет.
+        let map: Map<String, Value> =
+            parse_args(r#"{"text":"адрес","into":"into","role":"role","clear":"clear"}"#)
+                .expect("аргументы");
+        assert_eq!(text_field(&map, "text"), Some("адрес"));
+        assert_eq!(
+            optional_text(&map, "into"),
+            None,
+            "«into» — заглушка, а не цель"
+        );
+        assert_eq!(
+            optional_text(&map, "role"),
+            None,
+            "«role» — заглушка, а не роль"
+        );
+        assert!(truthy(&map, "clear"), "«clear» включает флаг");
+        // Настоящее значение остаётся целью, а не отбрасывается вместе с заглушками.
+        let real: Map<String, Value> = parse_args(r#"{"into":"Поиск"}"#).expect("аргументы");
+        assert_eq!(optional_text(&real, "into"), Some("Поиск"));
+        assert!(!truthy(&real, "clear"));
+        assert!(started.elapsed() < LIMIT);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn unknown_key_is_rejected_without_performing_input() {
+        let started = Instant::now();
+        let bounded = tokio::time::timeout(LIMIT, async {
+            let outcome = UiKeysTool
+                .execute(r#"{"keys":"такой-клавиши-нет"}"#, &CancellationToken::new())
+                .await;
+            assert_eq!(outcome.status, OperationStatus::Fail);
+            assert!(outcome
+                .user_message
+                .as_deref()
+                .unwrap_or_default()
+                .contains("непонятная комбинация"));
+        })
+        .await;
+        bounded.expect("верхняя граница времени");
+        assert!(started.elapsed() < LIMIT);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn click_without_a_target_is_rejected_before_input() {
+        let started = Instant::now();
+        let bounded = tokio::time::timeout(LIMIT, async {
+            let outcome = UiClickTool.execute("{}", &CancellationToken::new()).await;
+            assert_eq!(outcome.status, OperationStatus::Fail);
+        })
+        .await;
+        bounded.expect("верхняя граница времени");
+        assert!(started.elapsed() < LIMIT);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancelled_call_reports_cancellation_without_action() {
+        let started = Instant::now();
+        let bounded = tokio::time::timeout(LIMIT, async {
+            let cancel = CancellationToken::new();
+            cancel.cancel();
+            let outcome = UiTypeTool.execute(r#"{"text":"проверка"}"#, &cancel).await;
+            assert_eq!(outcome.status, OperationStatus::Cancelled);
+        })
+        .await;
+        bounded.expect("верхняя граница времени");
+        assert!(started.elapsed() < LIMIT);
+    }
+}

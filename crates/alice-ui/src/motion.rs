@@ -147,6 +147,25 @@ impl Quality {
             Self::Eco => Duration::from_millis(120),
         }
     }
+
+    /// Ключ для файла настроек (не зависит от языка интерфейса).
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::High => "high",
+            Self::Balanced => "balanced",
+            Self::Eco => "eco",
+        }
+    }
+
+    /// Прочитать ключ из файла настроек.
+    pub fn from_key(value: &str) -> Option<Self> {
+        match value.trim() {
+            "high" => Some(Self::High),
+            "balanced" => Some(Self::Balanced),
+            "eco" => Some(Self::Eco),
+            _ => None,
+        }
+    }
 }
 
 /// Параметры движения.

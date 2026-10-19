@@ -50,8 +50,12 @@ fn foreground_window_tree_contains_real_elements() {
         assert!(tree.nodes.len() <= 1_200);
         let root = tree.nodes.first().expect("корень");
         assert_eq!(root.depth, 0);
+        // У панели задач (`Shell_SecondaryTrayWnd`) и других служебных окон
+        // имя пустое, а роль - `PaneControl`. Это по-прежнему настоящее окно,
+        // поэтому принимаем и «Pane», а не только «Window»: иначе тест падает
+        // от того, что в фокусе оказалась панель задач.
         assert!(
-            root.role.contains("Window") || !root.name.is_empty(),
+            root.role.contains("Window") || root.role.contains("Pane") || !root.name.is_empty(),
             "корень не похож на окно: {root:?}"
         );
         // В реальном окне должны быть дети (кнопки/текст/панели).

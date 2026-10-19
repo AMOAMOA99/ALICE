@@ -25,6 +25,15 @@ const FRAME: usize = 320;
 /// Порог, ниже которого сигнал считается тишиной (в отсчётах i16).
 const SILENCE: f32 = 2.0;
 
+/// Целевой уровень фона после усиления (в отсчётах i16).
+const TARGET_NOISE: f32 = 20.0;
+
+/// Нижняя рамка усиления: ниже — тихую речь не слышно.
+const MIN_GAIN: f32 = 8.0;
+
+/// Верхняя рамка усиления: выше — вместе с речью растёт и шум.
+const MAX_GAIN: f32 = 32.0;
+
 /// Что микрофон сообщает интерфейсу.
 #[derive(Clone, Debug)]
 pub enum MicEvent {
@@ -261,8 +270,9 @@ fn run(
                     continue;
                 }
 
-                // 2. Усиление: встроенные микрофоны дают RMS 10–30.
-                let gain = 12.0_f32;
+                // 2. Усиление под уровень фона: тихий микрофон — сильнее,
+                //    шумный — слабее. Фиксированное ×12 не подходило обоим.
+                let gain = noise_gain(noise);
                 let amplified: Vec<i16> = chunk
                     .samples
                     .iter()
@@ -341,6 +351,22 @@ fn report(error: &Arc<Mutex<Option<String>>>, sender: &Sender<MicEvent>, message
     let _ = sender.send(MicEvent::Unavailable(message));
 }
 
+/// Усиление под уровень фона: тихий микрофон усиливается сильнее, шумный —
+/// слабее.
+///
+/// Раньше усиление было постоянным (×12). Из-за этого тихий встроенный
+/// микрофон (RMS 10–30) распознавался плохо, а на шумном вместе с речью
+/// усиливался и сам шум. Коэффициент берётся от уровня фона, а не от
+/// мгновенной громкости, поэтому он меняется плавно и не «дёргает» порог
+/// VAD на каждом кадре.
+fn noise_gain(noise_level: f32) -> f32 {
+    if noise_level <= 0.0 {
+        // Фон не измерим: микрофон молчит или выключен — усиливать нечего.
+        return MIN_GAIN;
+    }
+    (TARGET_NOISE / noise_level).clamp(MIN_GAIN, MAX_GAIN)
+}
+
 /// Среднеквадратичная громкость кадра в отсчётах i16 (0..32768).
 ///
 /// Именно абсолютная амплитуда, а не доля от максимума: у встроенных
@@ -374,6 +400,22 @@ fn normalise(amplitude: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn gain_follows_the_noise_floor_and_stays_bounded() {
+        let started = Instant::now();
+        assert_eq!(noise_gain(0.0), MIN_GAIN);
+        // Шумный микрофон: фон 20 — усиливать нечем, иначе растёт шум.
+        assert_eq!(noise_gain(20.0), MIN_GAIN);
+        // Слабый фон: рамка сверху, но не бесконечно.
+        assert_eq!(noise_gain(0.5), MAX_GAIN);
+        // Промежуточный случай: усиление — ровно до целевого фона.
+        assert!((noise_gain(1.0) - TARGET_NOISE).abs() < f32::EPSILON);
+        // Монотонность: чем тише фон, тем больше усиление.
+        assert!(noise_gain(0.8) >= noise_gain(1.6));
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
 
     #[test]
     fn rms_of_silence_is_zero_and_loud_signal_is_visible() {

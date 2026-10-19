@@ -23,6 +23,7 @@
 pub mod catalog;
 pub mod context;
 pub mod error;
+mod job;
 pub mod local;
 pub mod message;
 pub mod openai;
@@ -34,7 +35,9 @@ pub mod tools;
 pub use catalog::{builtin_catalog, find as find_model, ModelSpec, Rating};
 pub use context::{fit, ContextBudget, Fitted};
 pub use error::{AiError, Result};
-pub use local::{default_root, LlamaServer, LocalRuntime, MODELS_ENV, SERVER_ENV};
+pub use local::{
+    default_root, stop_stale_servers, LlamaServer, LocalRuntime, MODELS_ENV, SERVER_ENV,
+};
 pub use message::{
     ChatRequest, ChatResponse, FinishReason, Message, Role, ToolCall, ToolSpec, Usage,
 };

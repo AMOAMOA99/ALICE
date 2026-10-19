@@ -7,6 +7,7 @@
 
 use crate::catalog::ModelSpec;
 use crate::error::{AiError, Result};
+use crate::job::ModelJob;
 use crate::openai::OpenAiCompatProvider;
 use crate::provider::AiProvider;
 use alice_resources::{ComponentBudget, LaunchPlan, Precision, ResourceManager, SystemSnapshot};
@@ -15,8 +16,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// Имя переменной с путём к `llama-server`.
 /// Скрыть окно консоли у дочернего процесса.
+///
+/// Без `CREATE_NO_WINDOW` рядом с ALICE вспыхивает чёрное окно: для
+/// пользователя это выглядит как сбой, хотя модель работает штатно.
 #[cfg(windows)]
 fn hide_console(command: &mut std::process::Command) {
     use std::os::windows::process::CommandExt;
@@ -26,7 +29,7 @@ fn hide_console(command: &mut std::process::Command) {
 #[cfg(not(windows))]
 fn hide_console(_command: &mut std::process::Command) {}
 
-/// Скрыть окно консоли у дочернего процесса.
+/// Имя переменной с путём к `llama-server`.
 pub const SERVER_ENV: &str = "ALICE_LLAMA_SERVER";
 /// Имя переменной с каталогом моделей.
 pub const MODELS_ENV: &str = "ALICE_MODEL_DIR";
@@ -198,12 +201,45 @@ pub fn fits_vram(spec: &ModelSpec, snapshot: &SystemSnapshot) -> bool {
         .is_some_and(|vram| spec.vram_bytes <= vram.saturating_sub(vram / 10))
 }
 
+/// Завершить `llama-server`, оставшиеся от прошлых запусков.
+///
+/// Убиваем только те процессы, чей родитель уже мёртв: живой родитель - это
+/// работающая ALICE (или идущий тест), и её сервер трогать нельзя. Возвращает
+/// число завершённых процессов.
+pub fn stop_stale_servers(runtime: &LocalRuntime) -> usize {
+    let server = runtime.server();
+    if !server.is_file() {
+        return 0;
+    }
+    let mut system = sysinfo::System::new();
+    system.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+    let mut killed = 0;
+    for process in system.processes().values() {
+        let Some(exe) = process.exe() else {
+            continue;
+        };
+        if exe != server {
+            continue;
+        }
+        let orphan = process
+            .parent()
+            .map(|parent| system.process(parent).is_none())
+            .unwrap_or(false);
+        if orphan && process.kill() {
+            killed += 1;
+        }
+    }
+    killed
+}
+
 /// Запущенный `llama-server`.
 pub struct LlamaServer {
     child: Child,
     port: u16,
     provider: OpenAiCompatProvider,
     model: String,
+    /// Задание, которое завершит сервер вместе с процессом ALICE.
+    _job: Option<ModelJob>,
 }
 
 impl LlamaServer {
@@ -279,7 +315,11 @@ impl LlamaServer {
             port,
             provider,
             model: spec.id.to_string(),
+            _job: None,
         };
+        // Ставим сервер в задание до ожидания готовности: если ALICE закроют,
+        // ожидающий процесс тоже умрёт.
+        server._job = ModelJob::attach(&server.child);
         server.wait_ready(startup_timeout)?;
         Ok(server)
     }

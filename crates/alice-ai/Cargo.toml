@@ -21,6 +21,17 @@ tokio-util = { workspace = true }
 # Блокирующий HTTP-клиент без скрытого runtime: провайдер вызывается и из
 # синхронного ядра, и из async-цикла инструментов (см. ADR-0009).
 ureq = { version = "2", features = ["json", "tls"] }
+# Перечисление процессов нужно, чтобы подчистить осиротевшие `llama-server`
+# от прошлых запусков (см. `local::stop_stale_servers`).
+sysinfo = "0.39"
+
+[target.'cfg(windows)'.dependencies]
+# Задание `KILL_ON_JOB_CLOSE`: сервер модели умирает вместе с ALICE, даже если
+# её закрыли через «Снять задачу».
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_System_JobObjects",
+] }
 
 [dev-dependencies]
 tempfile = "3"

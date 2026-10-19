@@ -181,6 +181,11 @@ pub struct ToolLoopOutcome {
     pub rounds: u8,
     /// Выполненные вызовы.
     pub tool_results: Vec<ToolOutcome>,
+    /// Модель не остановилась сама: цикл прерван по пределу раундов.
+    ///
+    /// Это не ошибка исполнения: действия уже выполнены, и вызывающий обязан
+    /// показать их и честно сказать, что результат не подтверждён.
+    pub exhausted: bool,
 }
 
 /// Выполнить запрос, исполняя вызовы инструментов, пока модель не ответит текстом.
@@ -189,7 +194,11 @@ pub struct ToolLoopOutcome {
 /// выполняется через `block_in_place`, чтобы не останавливать остальные задачи.
 ///
 /// # Errors
-/// Ошибка провайдера, отмена, превышение числа раундов.
+/// Ошибка провайдера, отмена.
+///
+/// Если модель израсходовала все раунды и не ответила текстом, возвращается
+/// итог с `exhausted = true`: предел раундов сообщается вызывающему, а не
+/// прячется за ошибкой — иначе выполненное теряется.
 pub async fn run_tool_loop(
     provider: &dyn AiProvider,
     bridge: &ToolBridge,
@@ -208,6 +217,7 @@ pub async fn run_tool_loop(
     let mut messages = request.messages.clone();
     let mut tool_results = Vec::new();
     let token = cancel.token();
+    let mut response = ChatResponse::empty(provider.id(), &request.model);
 
     for round in 1..=max_rounds {
         if cancel.is_cancelled() {
@@ -217,13 +227,14 @@ pub async fn run_tool_loop(
         call_request.messages = messages.clone();
         call_request.tools = tools.clone();
 
-        let response = tokio::task::block_in_place(|| provider.generate(&call_request, cancel))?;
+        response = tokio::task::block_in_place(|| provider.generate(&call_request, cancel))?;
 
         if response.tool_calls.is_empty() {
             return Ok(ToolLoopOutcome {
                 response,
                 rounds: round,
                 tool_results,
+                exhausted: false,
             });
         }
 
@@ -235,9 +246,12 @@ pub async fn run_tool_loop(
         }
     }
 
-    Err(AiError::Invalid(format!(
-        "модель не завершила работу за {max_rounds} раундов вызова инструментов"
-    )))
+    Ok(ToolLoopOutcome {
+        response,
+        rounds: max_rounds,
+        tool_results,
+        exhausted: true,
+    })
 }
 
 #[cfg(test)]
@@ -479,10 +493,12 @@ mod tests {
             let provider = AlwaysToolProvider {
                 calls: Arc::new(AtomicUsize::new(0)),
             };
-            let error = run_tool_loop(&provider, &bridge, request(), &CancelScope::new(), 2)
+            let outcome = run_tool_loop(&provider, &bridge, request(), &CancelScope::new(), 2)
                 .await
-                .expect_err("предел раундов");
-            assert!(error.to_string().contains("2 раундов"));
+                .expect("цикл ограничен, а не падает");
+            assert!(outcome.exhausted, "предел раундов должен быть виден");
+            assert_eq!(outcome.rounds, 2);
+            assert_eq!(outcome.tool_results.len(), 2);
             assert_eq!(tool_calls.load(Ordering::SeqCst), 2);
         })
         .await;

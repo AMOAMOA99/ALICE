@@ -14,6 +14,7 @@ pub mod experience;
 pub mod r#loop;
 pub mod recovery;
 pub mod target;
+pub mod tools;
 pub mod verify;
 pub mod web;
 
@@ -27,5 +28,6 @@ pub use recovery::{
     version_changed, Backup, CoreVersion, FailureCheck, RecoveryManager,
 };
 pub use target::{locate, Strategy, Target, TargetError, TargetQuery};
+pub use tools::{vision_contracted_tools, VISION_PERMISSIONS};
 pub use verify::{wait_for_change, Changes, Observation, Verification};
 pub use web::{search, Browser, DocumentPage, Documents, WebError};

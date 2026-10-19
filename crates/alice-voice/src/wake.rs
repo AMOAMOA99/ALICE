@@ -90,8 +90,43 @@ impl WakeWord {
         }
     }
 
-    /// Может ли частичная транскрипция уже указывать на обращение?
+    /// Убрать имя активации из начала фразы, сохранив остальные слова как есть.
     ///
+    /// [`Self::detect`] возвращает нормализованную команду: нижний регистр,
+    /// без пунктуации. Для запуска команд этого хватало, но живой путь
+    /// (микрофон → чат) раньше вообще не срезал имя, поэтому «Алиса, открой
+    /// блокнот» не совпадало с быстрыми командами и уходило в модель.
+    ///
+    /// Здесь текст не нормализуется: возвращается `None`, если имя не найдено,
+    /// иначе — исходные слова после имени («запиши Купить Чай» сохранит
+    /// заглавные буквы).
+    pub fn strip(&self, text: &str) -> Option<String> {
+        if !self.detect(text).activated {
+            return None;
+        }
+        let words: Vec<&str> = text.split_whitespace().collect();
+        let mut index = 0;
+        if index < words.len() && is_interjection(&normalize(words[index])) {
+            index += 1;
+        }
+        for name in &self.names {
+            if index + name.len() > words.len() {
+                continue;
+            }
+            let matches = name
+                .iter()
+                .zip(words[index..].iter())
+                .all(|(expected, actual)| normalize(actual) == *expected);
+            if matches {
+                return Some(words[index + name.len()..].join(" "));
+            }
+        }
+        // Разбиение на слова не совпало с нормализацией (например,
+        // «Алиса-открой»): отдаём нормализованную команду из `detect`.
+        Some(self.detect(text).command)
+    }
+
+    /// Может ли частичная транскрипция уже указывать на обращение?    ///
     /// Используется для раннего отклика: полное имя в начале или незаконченное
     /// имя (не короче трёх символов) в первом слове.
     pub fn partial_hint(&self, text: &str) -> bool {
@@ -190,6 +225,28 @@ mod tests {
         assert!(!wake.partial_hint("алисалиса"));
         assert!(!wake.partial_hint("открой"));
         assert!(!wake.partial_hint(""));
+    }
+
+    #[test]
+    fn name_is_stripped_from_the_phrase_keeping_other_words() {
+        let started = std::time::Instant::now();
+        let wake = WakeWord::alice();
+        assert_eq!(
+            wake.strip("Алиса, открой блокнот!").as_deref(),
+            Some("открой блокнот!")
+        );
+        assert_eq!(
+            wake.strip("Эй, Алиса! который час?").as_deref(),
+            Some("который час?")
+        );
+        // Регистр и пунктуация остальных слов не портятся.
+        assert_eq!(
+            wake.strip("Алиса, запиши Купить Чай").as_deref(),
+            Some("запиши Купить Чай")
+        );
+        // Без имени — ничего не срезаем.
+        assert_eq!(wake.strip("открой блокнот"), None);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
     }
 
     #[test]

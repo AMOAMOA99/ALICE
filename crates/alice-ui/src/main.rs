@@ -15,10 +15,11 @@
 
 mod metrics;
 
-use alice_ui::{audio, motion, theme};
+use alice_ui::{audio, motion, theme, vision};
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
@@ -38,6 +39,7 @@ static SPEECH_ACTIVE: AtomicBool = AtomicBool::new(false);
 enum Tab {
     Home,
     Chat,
+    Vision,
     Memory,
     Files,
     Projects,
@@ -49,7 +51,14 @@ enum Tab {
 }
 
 impl Tab {
-    const ALICE: [Tab; 5] = [Tab::Home, Tab::Chat, Tab::Memory, Tab::Files, Tab::Projects];
+    const ALICE: [Tab; 6] = [
+        Tab::Home,
+        Tab::Chat,
+        Tab::Vision,
+        Tab::Memory,
+        Tab::Files,
+        Tab::Projects,
+    ];
     const ACTIONS: [Tab; 2] = [Tab::Skills, Tab::Scenarios];
     const SETUP: [Tab; 3] = [Tab::Abilities, Tab::Settings, Tab::Journal];
 
@@ -57,6 +66,7 @@ impl Tab {
         match self {
             Self::Home => "Центр",
             Self::Chat => "Диалог",
+            Self::Vision => "Зрение",
             Self::Memory => "Память",
             Self::Files => "Файлы",
             Self::Projects => "Проекты",
@@ -156,6 +166,16 @@ struct AliceApp {
     memory_error: Option<String>,
     file_view: Option<(String, String)>,
     project_status: Option<String>,
+    /// Активные напоминания: (когда сработать, что сказать).
+    reminders: Vec<(Instant, String)>,
+    /// Последний записанный снимок настроек: чтобы не писать файл каждый кадр.
+    settings_saved: String,
+    /// «Как ALICE видит экран»: снимок, текст и окна; обновляется в фоне.
+    vision: Arc<Mutex<vision::ScreenView>>,
+    /// Текстура последнего показанного снимка (пересоздаётся при новом снимке).
+    vision_texture: Option<egui::TextureHandle>,
+    /// Когда снимок был переведён в текстуру.
+    vision_shown_at: Option<Instant>,
 }
 
 /// Проверить компоненты в фоне: окно не должно замирать.
@@ -254,7 +274,17 @@ impl AliceApp {
             memory_error: None,
             file_view: None,
             project_status: None,
+            reminders: Vec::new(),
+            settings_saved: String::new(),
+            vision: Arc::new(Mutex::new(vision::ScreenView::default())),
+            vision_texture: None,
+            vision_shown_at: None,
         };
+        // Настройки переживают перезапуск: голос, профиль, качество, вкладка.
+        if let Some(saved) = SavedSettings::load() {
+            app.apply_saved(saved);
+        }
+        app.settings_saved = app.settings_snapshot();
         app.refresh_status();
         // Греем модель и синтез речи параллельно с окном: первый ответ и
         // первая озвучка не ждут загрузку.
@@ -356,6 +386,44 @@ impl AliceApp {
         });
         self.tab = Tab::Chat;
         self.log(format!("запрос: {text}"));
+        // Напоминание - это таймер, модель тут не нужна.
+        if let Some((delay, what)) = parse_reminder(&text) {
+            let minutes = delay.as_secs() as f32 / 60.0;
+            let when = if minutes >= 1.0 {
+                format!("через {minutes:.0} мин")
+            } else {
+                format!("через {} с", delay.as_secs())
+            };
+            self.reminders.push((Instant::now() + delay, what.clone()));
+            self.messages.push(Message {
+                role: Role::Alice,
+                text: format!("Напомню {when}: {what}"),
+                at: Instant::now(),
+            });
+            self.log(format!("Напоминание поставлено: {what}"));
+            self.state = CoreState::Success;
+            return;
+        }
+        // Погода: открываем браузер и читаем экран зрением, в фоне.
+        if is_weather_command(&text) {
+            self.messages.push(Message {
+                role: Role::System,
+                text: "Открываю погоду в браузере и смотрю на экран.".into(),
+                at: Instant::now(),
+            });
+            self.log("Погода: смотрю экран браузера".into());
+            let (tx, rx) = mpsc::channel();
+            std::thread::Builder::new()
+                .name("alice-weather".into())
+                .spawn(move || {
+                    let _ = tx.send(weather_answer());
+                })
+                .ok();
+            self.busy = true;
+            self.state = CoreState::Thinking;
+            self.answer_rx = Some(rx);
+            return;
+        }
         // Простые команды выполняем сразу: языковая модель на них тратит
         // 10-15 секунд, хотя действие известно заранее.
         if let Some(reply) = fast_command(&text) {
@@ -1377,6 +1445,143 @@ impl AliceApp {
         }
     }
 
+    /// «Как ALICE видит экран»: то же, что инструменты зрения отдают модели.
+    ///
+    /// Снимок, распознанный текст и список окон. Захват и OCR идут в фоне:
+    /// в кадре они бы останавливали отрисовку.
+    fn vision(&mut self, ui: &mut egui::Ui) {
+        header(ui, "Зрение", "то, что ALICE видит и по чему ищет элементы");
+        let (busy, error, at) = {
+            let view = self
+                .vision
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            (view.busy, view.error.clone(), view.at)
+        };
+        // Первый взгляд — сразу при открытии вкладки, без лишней кнопки.
+        if at.is_none() && !busy {
+            vision::refresh(&self.vision);
+            ui.ctx().request_repaint();
+        }
+
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(!busy, egui::Button::new("Посмотреть на экран"))
+                .clicked()
+            {
+                vision::refresh(&self.vision);
+            }
+            if busy {
+                ui.spinner();
+                ui.label(
+                    egui::RichText::new("смотрю на экран…")
+                        .size(12.0)
+                        .color(MUTED),
+                );
+                ui.ctx().request_repaint();
+            } else if let Some(at) = at {
+                ui.label(
+                    egui::RichText::new(format!("снято {:.0} с назад", at.elapsed().as_secs_f32()))
+                        .size(12.0)
+                        .color(MUTED),
+                );
+            }
+        });
+        ui.add_space(6.0);
+        if let Some(error) = error {
+            ui.label(egui::RichText::new(error).size(12.0).color(WARN));
+            ui.add_space(4.0);
+        }
+
+        // Снимок переводится в текстуру только когда пришёл новый кадр.
+        if self.vision_shown_at != at {
+            self.vision_shown_at = at;
+            self.vision_texture = None;
+            let image = {
+                let view = self
+                    .vision
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner());
+                view.image.clone()
+            };
+            if let Some(image) = image {
+                let color = egui::ColorImage::from_rgba_unmultiplied(
+                    [image.width, image.height],
+                    &image.rgba,
+                );
+                self.vision_texture = Some(ui.ctx().load_texture(
+                    "alice-vision",
+                    color,
+                    egui::TextureOptions::LINEAR,
+                ));
+            }
+        }
+        if let Some(texture) = &self.vision_texture {
+            let source = egui::load::SizedTexture::from_handle(texture);
+            let scale = (ui.available_width() / source.size.x.max(1.0)).min(1.0);
+            let size = egui::vec2(source.size.x * scale, source.size.y * scale);
+            let response = ui.add(
+                egui::Image::from_texture(source)
+                    .fit_to_exact_size(size)
+                    .corner_radius(10.0),
+            );
+            response.on_hover_text("так ALICE видит основной экран");
+            ui.add_space(6.0);
+        }
+
+        let (text, windows) = {
+            let view = self
+                .vision
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            (view.text.clone(), view.windows.clone())
+        };
+        egui::ScrollArea::vertical()
+            .max_height(260.0)
+            .show(ui, |ui| {
+                card(ui, |ui| {
+                    ui.label(
+                        egui::RichText::new("Прочитанный текст")
+                            .size(13.0)
+                            .color(VIOLET),
+                    );
+                    if text.is_empty() {
+                        ui.label(
+                            egui::RichText::new("текст не распознан")
+                                .size(12.0)
+                                .color(MUTED),
+                        );
+                    } else {
+                        ui.label(egui::RichText::new(&text).size(12.0).color(TEXT));
+                    }
+                });
+                ui.add_space(6.0);
+                card(ui, |ui| {
+                    ui.label(egui::RichText::new("Окна").size(13.0).color(VIOLET));
+                    if windows.is_empty() {
+                        ui.label(
+                            egui::RichText::new("видимых окон нет")
+                                .size(12.0)
+                                .color(MUTED),
+                        );
+                    }
+                    for window in &windows {
+                        let title = if window.active {
+                            format!("{}   ← впереди всех", window.title)
+                        } else {
+                            window.title.clone()
+                        };
+                        let color = if window.active { OK } else { TEXT };
+                        ui.label(
+                            egui::RichText::new(format!("{}  {title}", window.id))
+                                .size(12.0)
+                                .color(color),
+                        );
+                    }
+                });
+            });
+    }
+
     fn skills(&mut self, ui: &mut egui::Ui) {
         header(ui, "Навыки", "Инструменты, доступные ядру");
         for (name, description) in [
@@ -1389,6 +1594,13 @@ impl AliceApp {
             ("note.create", "создание заметки"),
             ("volume.set", "громкость"),
             ("proc.list", "список процессов"),
+            ("screen.see", "взгляд на экран: текст и окна"),
+            ("ui.find", "поиск элемента на экране"),
+            ("ui.click", "клик по элементу или координатам"),
+            ("ui.type", "ввод текста"),
+            ("ui.keys", "нажатия клавиш"),
+            ("window.list", "список окон"),
+            ("window.focus", "окно на передний план"),
         ] {
             egui::Frame::new()
                 .fill(CARD)
@@ -1857,8 +2069,16 @@ impl AliceApp {
                     self.log(format!("распознано: {text}"));
                     self.voice_hint.clear();
                     if self.listening {
-                        self.draft = text;
-                        self.send();
+                        // Имя обращения не должно попадать в команду: без
+                        // этого «Алиса, открой блокнот» не совпадало с
+                        // быстрыми командами и уходило в модель.
+                        let command = alice_voice::WakeWord::alice().strip(&text).unwrap_or(text);
+                        if command.trim().is_empty() {
+                            self.log("услышала только имя — жду команду".into());
+                        } else {
+                            self.draft = command;
+                            self.send();
+                        }
                     }
                     ctx.request_repaint();
                 }
@@ -1896,6 +2116,7 @@ impl AliceApp {
         match self.tab {
             Tab::Home => self.home(ui),
             Tab::Chat => self.chat(ui),
+            Tab::Vision => self.vision(ui),
             Tab::Memory => self.memory(ui),
             Tab::Files => self.files(ui),
             Tab::Projects => self.projects(ui),
@@ -1927,6 +2148,7 @@ impl AliceApp {
                 for (label, tab) in [
                     ("Центр", Tab::Home),
                     ("Диалог", Tab::Chat),
+                    ("Зрение", Tab::Vision),
                     ("Память", Tab::Memory),
                     ("Файлы", Tab::Files),
                     ("Способности", Tab::Abilities),
@@ -1978,6 +2200,8 @@ impl eframe::App for AliceApp {
             self.status_at = Instant::now();
             self.refresh_status();
         }
+        self.fire_reminders();
+        self.persist_settings();
         // Озвучка закончилась - возвращаем честное состояние.
         if self.state == CoreState::Speaking && !SPEECH_ACTIVE.load(Ordering::SeqCst) {
             self.state = if self.listening {
@@ -2435,6 +2659,11 @@ fn draw_nav_icon(painter: &egui::Painter, rect: egui::Rect, tab: Tab, color: egu
             painter.circle_stroke(c - egui::vec2(0.0, 1.0), 4.6, stroke);
             painter.line_segment([c + egui::vec2(2.0, 3.0), c + egui::vec2(5.0, 6.0)], stroke);
         }
+        Tab::Vision => {
+            // Глаз: круг и зрачок — «что ALICE видит».
+            painter.circle_stroke(c, 4.8, stroke);
+            painter.circle_filled(c, 1.7, color);
+        }
         Tab::Memory => {
             painter.line_segment([r.center_top(), r.right_center()], stroke);
             painter.line_segment([r.right_center(), r.center_bottom()], stroke);
@@ -2691,6 +2920,9 @@ fn prepare_model(profile: &'static str) -> Result<PreparedServer, String> {
             alice_ai::default_root().display()
         )
     })?;
+    // Подчищаем серверы, оставшиеся от прошлых запусков: они держат VRAM, а
+    // иногда и каналы вывода родителя. Живые (у кого родитель жив) не трогаем.
+    alice_ai::stop_stale_servers(&runtime);
     // Отдельно проверяем, что модели действительно скачаны: без них
     // llama-server запустится, но работать не сможет.
     let installed = alice_ai::builtin_catalog()
@@ -2716,78 +2948,14 @@ fn prepare_model(profile: &'static str) -> Result<PreparedServer, String> {
     Ok(PreparedServer { prepared, profile })
 }
 
-/// Системная инструкция: когда действовать, а когда отвечать словами.
-const SYSTEM_PROMPT: &str = "Ты ALICE, локальный ассистент на Windows. \
-Отвечай кратко, по-русски, без лишних пояснений. \
-У тебя есть инструменты: app.open (открыть программу по имени: chrome, \
-notepad, calc, explorer), url.open (открыть ссылку), file.find (найти \
-файл), note.create (записать заметку). \
-Если пользователь просит открыть программу или ссылку — обязательно \
-вызови инструмент, не отвечай, что не можешь. \
-После вызова коротко подтверди, что сделано.";
-
 /// Сгенерировать ответ на уже загруженной модели.
 ///
 /// Модель получает инструменты и может их вызвать: открыть программу,
-/// открыть ссылку, найти файл. Действие выполняется до ответа, поэтому
-/// ALICE действительно делает, а не говорит «не могу».
+/// открыть ссылку, найти файл, посмотреть на экран и поработать в уже
+/// открытом приложении. Действие выполняется до ответа, поэтому ALICE
+/// действительно делает, а не говорит «не могу».
 fn generate(server: &PreparedServer, text: &str) -> Result<(String, Vec<String>), String> {
-    let request = alice_ai::ChatRequest::new(
-        "local",
-        vec![
-            alice_ai::Message::system(SYSTEM_PROMPT),
-            alice_ai::Message::user(text),
-        ],
-    )
-    .with_max_tokens(400);
-    let cancel = alice_core::cancel::CancelScope::new();
-
-    let bridge = build_tool_bridge()?;
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .map_err(|error| format!("runtime: {error}"))?;
-    let outcome = runtime
-        .block_on(alice_ai::tools::run_tool_loop(
-            server.prepared.server.provider(),
-            &bridge,
-            request,
-            &cancel,
-            3,
-        ))
-        .map_err(|error| format!("модель: {error}"))?;
-
-    let actions: Vec<String> = outcome
-        .tool_results
-        .iter()
-        .filter(|result| result.is_success())
-        .map(|result| format!("{}: {}", result.name, result.content))
-        .collect();
-    let answer = outcome.response.text.trim().to_string();
-    if answer.is_empty() && !actions.is_empty() {
-        return Ok(("Готово.".to_string(), actions));
-    }
-    Ok((answer, actions))
-}
-
-/// Собрать инструменты, доступные ассистенту.
-fn build_tool_bridge() -> Result<alice_ai::tools::ToolBridge, String> {
-    let permissions = vec![
-        "app.launch".to_string(),
-        "url.open".to_string(),
-        "filesystem.read".to_string(),
-        "filesystem.write".to_string(),
-    ];
-    let mut bridge = alice_ai::tools::ToolBridge::new(permissions.clone());
-    let tools =
-        alice_tools::base_contracted_tools(vec![std::env::temp_dir()], std::env::temp_dir());
-    for tool in tools {
-        bridge
-            .register(tool)
-            .map_err(|error| format!("инструмент: {error}"))?;
-    }
-    Ok(bridge)
+    alice_ui::agent::run_agent(server.prepared.server.provider(), text)
 }
 
 /// Прогреть синтез речи в фоне.
@@ -2900,6 +3068,13 @@ fn fast_command(text: &str) -> Option<String> {
                 fast_clock("%DATE%", |text| text.to_string())
             ));
         }
+        "что в буфере" | "что скопировано" | "что в буфере обмена" | "clipboard" =>
+        {
+            return Some(clipboard_reply());
+        }
+        "сделай скриншот" | "скриншот" | "скрин" | "screenshot" => {
+            return Some(screenshot_reply());
+        }
         _ => {}
     }
 
@@ -2922,6 +3097,12 @@ fn fast_command(text: &str) -> Option<String> {
         if url.contains('.') && !url.contains(' ') {
             return Some(fast_url(url));
         }
+        if let Some(site) = known_site(url) {
+            return Some(match fast_launch(site) {
+                Ok(()) => format!("Открываю {url}."),
+                Err(reason) => format!("Не удалось открыть {url}: {reason}"),
+            });
+        }
     }
 
     // «открой калькулятор» / «запусти блокнот»
@@ -2933,13 +3114,46 @@ fn fast_command(text: &str) -> Option<String> {
     if rest.contains('.') && !rest.contains(' ') && !rest.contains('\\') {
         return Some(fast_url(rest));
     }
+    if let Some(site) = known_site(rest) {
+        return Some(match fast_launch(site) {
+            Ok(()) => format!("Открываю {rest}."),
+            Err(reason) => format!("Не удалось открыть {rest}: {reason}"),
+        });
+    }
     if is_known_app(rest) {
         return Some(fast_app(rest));
     }
     if let Some(folder) = known_folder(rest) {
         return Some(fast_folder(rest, folder));
     }
+    if let Some(name) = rest
+        .strip_prefix("файл ")
+        .or_else(|| rest.strip_prefix("file "))
+    {
+        return Some(open_file_reply(name.trim()));
+    }
     None
+}
+
+/// Известные сайты по разговорному названию.
+///
+/// Без этой таблицы «открой ютуб» уходило в модель, а та не знала адреса.
+/// Здесь только открытие страницы: браузер выбирает сама Windows, поэтому
+/// сайт открывается вкладкой в уже открытом браузере, а не вторым окном.
+fn known_site(name: &str) -> Option<&'static str> {
+    Some(match name.trim() {
+        "ютуб" | "ю тубе" | "youtube" => "https://www.youtube.com",
+        "вк" | "вконтакте" | "vk" => "https://vk.com",
+        "гугл" | "google" => "https://www.google.com",
+        "яндекс" | "yandex" => "https://ya.ru",
+        "почта" | "gmail" | "джимейл" => "https://mail.google.com",
+        "телеграм" | "телеграмм" | "telegram" => "https://web.telegram.org",
+        "википедия" | "wikipedia" => "https://ru.wikipedia.org",
+        "кинопоиск" => "https://www.kinopoisk.ru",
+        "озон" | "ozon" => "https://www.ozon.ru",
+        "вайлдберриз" | "wildberries" => "https://www.wildberries.ru",
+        _ => return None,
+    })
 }
 
 /// Программы, которые можно запустить без модели.
@@ -3116,6 +3330,401 @@ fn press_keys(key: u16, times: usize, action: &str) -> String {
     format!("{action}: готово.")
 }
 
+/// Настройки интерфейса, которые переживают перезапуск.
+struct SavedSettings {
+    voice_on: Option<bool>,
+    profile: Option<String>,
+    quality: Option<Quality>,
+    tab: Option<Tab>,
+}
+
+impl SavedSettings {
+    fn load() -> Option<Self> {
+        let text = std::fs::read_to_string(settings_path()).ok()?;
+        let mut saved = Self {
+            voice_on: None,
+            profile: None,
+            quality: None,
+            tab: None,
+        };
+        for line in text.lines() {
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            let value = value.trim();
+            match key.trim() {
+                "voice" => {
+                    saved.voice_on = Some(value == "1" || value.eq_ignore_ascii_case("true"))
+                }
+                "profile" if !value.is_empty() => saved.profile = Some(value.to_string()),
+                "quality" => saved.quality = Quality::from_key(value),
+                "tab" => saved.tab = tab_from_key(value),
+                _ => {}
+            }
+        }
+        Some(saved)
+    }
+}
+
+/// Где лежат настройки интерфейса.
+fn settings_path() -> std::path::PathBuf {
+    if let Some(dir) = std::env::var_os("LOCALAPPDATA") {
+        std::path::Path::new(&dir)
+            .join("ALICE")
+            .join("ui-state.txt")
+    } else {
+        std::env::temp_dir().join("alice-ui-state.txt")
+    }
+}
+
+fn tab_from_key(value: &str) -> Option<Tab> {
+    Some(match value.trim() {
+        "Home" => Tab::Home,
+        "Chat" => Tab::Chat,
+        "Vision" => Tab::Vision,
+        "Memory" => Tab::Memory,
+        "Files" => Tab::Files,
+        "Projects" => Tab::Projects,
+        "Skills" => Tab::Skills,
+        "Scenarios" => Tab::Scenarios,
+        "Abilities" => Tab::Abilities,
+        "Settings" => Tab::Settings,
+        "Journal" => Tab::Journal,
+        _ => return None,
+    })
+}
+
+impl AliceApp {
+    fn apply_saved(&mut self, saved: SavedSettings) {
+        if let Some(voice) = saved.voice_on {
+            self.voice_on = voice;
+        }
+        if let Some(profile) = saved.profile {
+            self.profile = match profile.as_str() {
+                "Eco" => "Eco",
+                "Performance" => "Performance",
+                "Balanced" => "Balanced",
+                _ => self.profile,
+            };
+        }
+        if let Some(quality) = saved.quality {
+            self.motion.quality = quality;
+        }
+        if let Some(tab) = saved.tab {
+            self.tab = tab;
+        }
+    }
+
+    fn settings_snapshot(&self) -> String {
+        format!(
+            "voice={}\nprofile={}\nquality={}\ntab={:?}\n",
+            if self.voice_on { 1 } else { 0 },
+            self.profile,
+            self.motion.quality.key(),
+            self.tab
+        )
+    }
+
+    /// Записать настройки, если они изменились.
+    fn persist_settings(&mut self) {
+        let snapshot = self.settings_snapshot();
+        if snapshot == self.settings_saved {
+            return;
+        }
+        self.settings_saved = snapshot.clone();
+        let path = settings_path();
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(path, snapshot);
+    }
+
+    /// Сработавшие напоминания: показать и озвучить.
+    fn fire_reminders(&mut self) {
+        let now = Instant::now();
+        let mut due = Vec::new();
+        self.reminders.retain(|(at, text)| {
+            if *at <= now {
+                due.push(text.clone());
+                false
+            } else {
+                true
+            }
+        });
+        for text in due {
+            self.messages.push(Message {
+                role: Role::Alice,
+                text: format!("Напоминание: {text}"),
+                at: Instant::now(),
+            });
+            self.log(format!("Напоминание: {text}"));
+            self.state = if self.voice_on {
+                CoreState::Speaking
+            } else {
+                CoreState::Success
+            };
+            if self.voice_on {
+                speak_async(format!("Напоминание. {text}"));
+            }
+        }
+    }
+}
+
+/// Разобрать «напомни через 5 минут позвонить маме».
+fn parse_reminder(text: &str) -> Option<(Duration, String)> {
+    const PREFIXES: [&str; 5] = [
+        "напомни мне через ",
+        "напомни через ",
+        "напомни мне ",
+        "напомни ",
+        "remind me in ",
+    ];
+    let lower = text.trim().to_lowercase();
+    let prefix = PREFIXES.iter().find(|prefix| lower.starts_with(**prefix))?;
+    let skip = prefix.chars().count();
+    let body: String = text.trim().chars().skip(skip).collect();
+    let mut parts = body.split_whitespace();
+    let count: u64 = parts.next()?.parse().ok()?;
+    let unit = parts.next()?.to_lowercase();
+    let what = parts.collect::<Vec<_>>().join(" ");
+    let seconds = match unit.as_str() {
+        "секунду" | "секунды" | "секунд" | "сек" | "second" | "seconds" | "s" => {
+            count
+        }
+        "минуту" | "минуты" | "минут" | "мин" | "minute" | "minutes" | "m" => {
+            count * 60
+        }
+        "час" | "часа" | "часов" | "hour" | "hours" | "h" => count * 3600,
+        _ => return None,
+    };
+    if seconds == 0 || seconds > 24 * 3600 {
+        return None;
+    }
+    let what = if what.is_empty() {
+        "время вышло".to_string()
+    } else {
+        what
+    };
+    Some((Duration::from_secs(seconds), what))
+}
+
+/// Просьба показать погоду.
+fn is_weather_command(text: &str) -> bool {
+    let lower = text.trim().to_lowercase();
+    let lower = lower.trim_end_matches(['.', '!', '?']).trim();
+    matches!(
+        lower,
+        "какая погода"
+            | "погода"
+            | "погода сегодня"
+            | "какая сегодня погода"
+            | "what's the weather"
+            | "what is the weather"
+            | "weather"
+    )
+}
+
+/// Погода через браузер и зрение: открыть страницу, дождаться, прочитать экран.
+fn weather_answer() -> Answer {
+    const PAGE: &str = "https://yandex.ru/pogoda";
+    let action = format!("url.open: {PAGE}");
+    if let Err(reason) = fast_launch(PAGE) {
+        return Answer::Failed(format!("Не удалось открыть браузер: {reason}"));
+    }
+    // Браузеру нужно время на запуск и отрисовку, поэтому пробуем несколько
+    // раз: сначала после 10 с, потом ещё дважды с паузой 4 с.
+    let mut last_error = None;
+    for attempt in 0..3 {
+        let pause = if attempt == 0 { 10 } else { 4 };
+        std::thread::sleep(Duration::from_secs(pause));
+        match read_screen_temperature() {
+            Ok(Some(temperature)) => {
+                return Answer::Reply {
+                    text: format!("На экране погода: {temperature}."),
+                    actions: vec![action, "vision: прочитал текст с экрана".to_string()],
+                }
+            }
+            Ok(None) => last_error = None,
+            Err(error) => last_error = Some(error),
+        }
+    }
+    match last_error {
+        Some(error) => Answer::Failed(format!("Зрение не сработало: {error}")),
+        None => Answer::Reply {
+            text: "Открыл погоду, но температуру на экране не разобрал.".to_string(),
+            actions: vec![
+                action,
+                "vision: текст распознан, температура не найдена".to_string(),
+            ],
+        },
+    }
+}
+
+/// Снять основной экран и попробовать прочитать с него температуру.
+fn read_screen_temperature() -> Result<Option<String>, String> {
+    let platform = alice_platform::Platform::current().map_err(|error| error.to_string())?;
+    let capture = platform
+        .screen()
+        .capture(&alice_platform::CaptureTarget::Primary)
+        .map_err(|error| error.to_string())?;
+    let ocr = platform
+        .ocr()
+        .recognize(&capture.pixels, capture.width, capture.height, Some("ru"))
+        .map_err(|error| error.to_string())?;
+    Ok(alice_platform::ocr::find_temperature(&ocr.text))
+}
+
+/// Скриншот всего экрана в «Изображения\ALICE».
+fn screenshot_reply() -> String {
+    let Ok(platform) = alice_platform::Platform::current() else {
+        return "Платформа недоступна".to_string();
+    };
+    let Ok(capture) = platform
+        .screen()
+        .capture(&alice_platform::CaptureTarget::Primary)
+    else {
+        return "Не удалось снять экран".to_string();
+    };
+    let Some(profile) = std::env::var_os("USERPROFILE") else {
+        return "Не нашёл папку пользователя".to_string();
+    };
+    let dir = std::path::Path::new(&profile)
+        .join("Pictures")
+        .join("ALICE");
+    if let Err(error) = std::fs::create_dir_all(&dir) {
+        return format!("Не удалось создать папку: {error}");
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|value| value.as_secs())
+        .unwrap_or(0);
+    let path = dir.join(format!("screenshot-{stamp}.png"));
+    match write_png_bgra(&path, &capture.pixels, capture.width, capture.height) {
+        Ok(()) => format!("Скриншот сохранён: {}", path.display()),
+        Err(error) => format!("Не удалось сохранить скриншот: {error}"),
+    }
+}
+
+/// Записать снимок экрана (BGRA) в PNG.
+fn write_png_bgra(
+    path: &std::path::Path,
+    pixels: &[u8],
+    width: u32,
+    height: u32,
+) -> Result<(), String> {
+    let mut rgba = pixels.to_vec();
+    for pixel in rgba.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
+    let file = std::fs::File::create(path).map_err(|error| error.to_string())?;
+    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().map_err(|error| error.to_string())?;
+    writer
+        .write_image_data(&rgba)
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+/// Что лежит в буфере обмена.
+fn clipboard_reply() -> String {
+    let Ok(platform) = alice_platform::Platform::current() else {
+        return "Платформа недоступна".to_string();
+    };
+    match platform.clipboard().get_text() {
+        Ok(text) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                return "Буфер обмена пуст.".to_string();
+            }
+            let short: String = trimmed.chars().take(400).collect();
+            if trimmed.chars().count() > 400 {
+                format!("В буфере обмена: {short}…")
+            } else {
+                format!("В буфере обмена: {short}")
+            }
+        }
+        Err(error) => format!("Не удалось прочитать буфер: {error}"),
+    }
+}
+
+/// Открыть файл по имени: поиск по папкам пользователя.
+fn open_file_reply(query: &str) -> String {
+    let query = query.trim();
+    if query.is_empty() {
+        return "Какой файл открыть?".to_string();
+    }
+    match find_file(query) {
+        Some(path) => {
+            let name = path
+                .file_name()
+                .map(|value| value.to_string_lossy().into_owned())
+                .unwrap_or_else(|| query.to_string());
+            match fast_launch(&path.to_string_lossy()) {
+                Ok(()) => format!("Открываю файл «{name}»."),
+                Err(reason) => format!("Не удалось открыть «{name}»: {reason}"),
+            }
+        }
+        None => format!("Не нашёл файл «{query}» в папках пользователя."),
+    }
+}
+
+/// Поиск файла в привычных папках пользователя.
+fn find_file(query: &str) -> Option<std::path::PathBuf> {
+    let profile = std::env::var_os("USERPROFILE")?;
+    let wanted = query.to_lowercase();
+    for folder in [
+        "Desktop",
+        "Documents",
+        "Downloads",
+        "Pictures",
+        "Videos",
+        "Music",
+    ] {
+        let base = std::path::Path::new(&profile).join(folder);
+        if let Some(found) = search_dir(&base, &wanted, 0) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn search_dir(dir: &std::path::Path, wanted: &str, depth: usize) -> Option<std::path::PathBuf> {
+    if depth > 3 {
+        return None;
+    }
+    let entries = std::fs::read_dir(dir).ok()?;
+    let mut subdirs = Vec::new();
+    let mut partial = None;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_lowercase();
+        if entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
+            if !name.starts_with('.') {
+                subdirs.push(path);
+            }
+            continue;
+        }
+        let stem = path
+            .file_stem()
+            .map(|value| value.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        if stem == wanted || name == wanted {
+            return Some(path);
+        }
+        if partial.is_none() && (stem.contains(wanted) || name.contains(wanted)) {
+            partial = Some(path);
+        }
+    }
+    for subdir in subdirs {
+        if let Some(found) = search_dir(&subdir, wanted, depth + 1) {
+            return Some(found);
+        }
+    }
+    partial
+}
+
 fn stop_speech() {
     if let Ok(platform) = alice_platform::Platform::current() {
         let _ = platform.speech().stop();
@@ -3162,6 +3771,11 @@ fn load_icon(bytes: &[u8]) -> Option<egui::IconData> {
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
+            // Окно открывается развёрнутым на весь экран: при 1360×860 на
+            // большом мониторе интерфейс занимал угол, а глазам приходилось
+            // искать элементы. Размер 1360×860 остаётся запасным на случай,
+            // если окно вернут в обычное состояние.
+            .with_maximized(true)
             .with_inner_size([1360.0, 860.0])
             .with_min_inner_size([1100.0, 700.0])
             .with_title("ALICE")
@@ -3230,7 +3844,7 @@ mod fast_command_tests {
     #[test]
     fn unknown_command_is_not_hijacked() {
         assert!(fast_command("расскажи про чёрные дыры").is_none());
-        assert!(fast_command("открой файл отчёт.docx").is_none());
+        assert!(fast_command("сколько будет два плюс два").is_none());
     }
 
     #[test]
@@ -3266,5 +3880,60 @@ mod fast_extra_tests {
         assert!(media_command("расскажи анекдот").is_none());
         assert!(volume_command("громкость 50").is_none());
         assert!(known_folder("фотошоп").is_none());
+    }
+
+    #[test]
+    fn reminder_is_parsed_without_model() {
+        let (delay, what) =
+            parse_reminder("напомни через 5 минут позвонить маме").expect("напоминание");
+        assert_eq!(delay.as_secs(), 300);
+        assert_eq!(what, "позвонить маме");
+        assert_eq!(
+            parse_reminder("напомни через 2 часа чай")
+                .expect("напоминание")
+                .0
+                .as_secs(),
+            7200
+        );
+        assert_eq!(
+            parse_reminder("remind me in 30 seconds check the oven")
+                .expect("напоминание")
+                .1,
+            "check the oven"
+        );
+        assert!(parse_reminder("напомни мне что-нибудь").is_none());
+        assert_eq!(
+            parse_reminder("напомни мне через 10 минут выключить плиту")
+                .expect("напоминание")
+                .0
+                .as_secs(),
+            600
+        );
+    }
+
+    #[test]
+    fn weather_commands_are_recognized() {
+        assert!(is_weather_command("какая погода?"));
+        assert!(is_weather_command("weather"));
+        assert!(!is_weather_command("расскажи про погоду на Марсе"));
+    }
+
+    #[test]
+    fn quality_and_tab_keys_round_trip() {
+        for quality in [Quality::High, Quality::Balanced, Quality::Eco] {
+            assert_eq!(Quality::from_key(quality.key()), Some(quality));
+        }
+        for tab in Tab::ALICE
+            .iter()
+            .chain(Tab::ACTIONS.iter())
+            .chain(Tab::SETUP.iter())
+        {
+            assert_eq!(tab_from_key(&format!("{tab:?}")), Some(*tab));
+        }
+    }
+
+    #[test]
+    fn empty_file_query_asks_back_without_touching_the_disk() {
+        assert_eq!(open_file_reply("  "), "Какой файл открыть?");
     }
 }
