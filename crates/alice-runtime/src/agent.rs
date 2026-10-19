@@ -6,6 +6,7 @@
 //! (`crates/alice-ui/examples/agent_probe.rs`).
 
 use alice_ai::{ChatRequest, Message};
+use std::sync::Arc;
 
 /// Системная инструкция: когда действовать, а когда отвечать словами.
 ///
@@ -76,7 +77,20 @@ pub fn granted_permissions() -> Vec<String> {
 /// (`alice_autonomy::vision_contracted_tools`): без них модель не может
 /// работать в уже открытом чужом приложении.
 pub fn build_tool_bridge() -> Result<alice_ai::tools::ToolBridge, String> {
+    build_tool_bridge_with(None)
+}
+
+/// Собрать инструменты с подтверждением рискованных действий.
+///
+/// Без `confirmer` мост вернёт `ConfirmRequired` и ничего не выполнит: молча
+/// рисковать он не имеет права.
+pub fn build_tool_bridge_with(
+    confirmer: Option<Arc<dyn alice_ai::tools::Confirmer>>,
+) -> Result<alice_ai::tools::ToolBridge, String> {
     let mut bridge = alice_ai::tools::ToolBridge::new(granted_permissions());
+    if let Some(confirmer) = confirmer {
+        bridge = bridge.with_confirmer(confirmer);
+    }
     let base = alice_tools::base_contracted_tools(vec![std::env::temp_dir()], std::env::temp_dir());
     for tool in base {
         bridge
@@ -110,8 +124,17 @@ pub fn run_agent(
     provider: &dyn alice_ai::AiProvider,
     text: &str,
 ) -> Result<(String, Vec<String>), String> {
+    run_agent_with(provider, text, None)
+}
+
+/// То же, но с подтверждением рискованных действий у пользователя.
+pub fn run_agent_with(
+    provider: &dyn alice_ai::AiProvider,
+    text: &str,
+    confirmer: Option<Arc<dyn alice_ai::tools::Confirmer>>,
+) -> Result<(String, Vec<String>), String> {
     let cancel = alice_core::cancel::CancelScope::new();
-    let bridge = build_tool_bridge()?;
+    let bridge = build_tool_bridge_with(confirmer)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()

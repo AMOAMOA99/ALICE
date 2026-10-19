@@ -20,6 +20,7 @@ use alice_ui::{audio, motion, theme, vision};
 // реализация для окна и CLI (ADR-0015).
 use alice_runtime::{memory_path, resources_profile};
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -163,6 +164,10 @@ struct AliceApp {
     mic_device: String,
     /// Держатель тёплой модели: сервер не перезапускается на каждый вопрос.
     model: ModelHost,
+    /// Вопросы о подтверждении рискованных действий из потока модели.
+    confirm_rx: Receiver<ConfirmationAsk>,
+    /// Очередь вопросов: пользователь отвечает по одному.
+    confirmations: VecDeque<ConfirmationAsk>,
     memory_category: String,
     memory_key: String,
     memory_value: String,
@@ -236,6 +241,7 @@ fn detect_status() -> (Status, Vec<String>) {
 impl AliceApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         theme::apply(&cc.egui_ctx);
+        let (model, confirm_rx) = ModelHost::start();
         let mut app = Self {
             tab: Tab::Home,
             messages: Vec::new(),
@@ -270,7 +276,9 @@ impl AliceApp {
             barged_in: false,
             voice_hint: String::new(),
             mic_device: String::new(),
-            model: ModelHost::start(),
+            model,
+            confirm_rx,
+            confirmations: VecDeque::new(),
             memory_category: "preferences".to_string(),
             memory_key: String::new(),
             memory_value: String::new(),
@@ -443,6 +451,52 @@ impl AliceApp {
         self.state = CoreState::Thinking;
         // Модель уже загружена в фоновом потоке: ждём только генерацию.
         self.answer_rx = self.model.ask(text, self.profile);
+    }
+
+    /// Спросить пользователя о рискованном действии, если модель его ждёт.
+    ///
+    /// Решение о подтверждении принимает ядро (`alice_security`), а не модель:
+    /// модель не может ни подтвердить действие за пользователя, ни обойти
+    /// вопрос. Пока окно показывает вопрос, поток модели ждёт ответа и не
+    /// выполняет действие.
+    fn poll_confirmation(&mut self, ctx: &egui::Context) {
+        while let Ok(ask) = self.confirm_rx.try_recv() {
+            self.confirmations.push_back(ask);
+        }
+        let Some(ask) = self.confirmations.front() else {
+            return;
+        };
+        let (description, action) = (ask.description.clone(), ask.action.clone());
+        let mut answer = None;
+        egui::Window::new("Нужно подтверждение")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.label(description);
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(format!("действие: {action}"))
+                        .small()
+                        .weak(),
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Выполнить").clicked() {
+                        answer = Some(true);
+                    }
+                    if ui.button("Отмена").clicked() {
+                        answer = Some(false);
+                    }
+                });
+            });
+        if let Some(answer) = answer {
+            if let Some(ask) = self.confirmations.pop_front() {
+                let _ = ask.answer.send(answer);
+            }
+        }
+        // Пока вопрос не решён, кадры идут дальше: окно не должно мертветь.
+        ctx.request_repaint_after(Duration::from_millis(100));
     }
 
     fn poll_answer(&mut self, ctx: &egui::Context) {
@@ -2198,6 +2252,7 @@ impl eframe::App for AliceApp {
             self.fps_since = Instant::now();
         }
         self.poll_answer(&ctx);
+        self.poll_confirmation(&ctx);
         self.poll_status(&ctx);
         if self.status_rx.is_none() && self.status_at.elapsed() >= Duration::from_secs(30) {
             self.status_at = Instant::now();
@@ -2796,6 +2851,42 @@ struct Ask {
     text: String,
     profile: &'static str,
     reply: Sender<Answer>,
+    /// Кто спросит пользователя о рискованном действии.
+    confirm: Option<Arc<dyn alice_ai::tools::Confirmer>>,
+}
+
+/// Сколько ждать ответа пользователя на вопрос о подтверждении.
+///
+/// Поток модели блокируется на это время: бесконечное ожидание повесило бы
+/// очередь запросов, поэтому по истечении — отказ.
+const CONFIRM_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Вопрос о рискованном действии, отправленный из потока модели в окно.
+struct ConfirmationAsk {
+    action: String,
+    description: String,
+    answer: Sender<bool>,
+}
+
+/// Подтверждение через окно: поток модели ждёт, пользователь решает.
+struct UiConfirmer {
+    requests: Sender<ConfirmationAsk>,
+}
+
+impl alice_ai::tools::Confirmer for UiConfirmer {
+    fn confirm(&self, request: &alice_security::PermissionRequest, description: &str) -> bool {
+        let (answer, wait) = mpsc::channel();
+        let ask = ConfirmationAsk {
+            action: request.action.clone(),
+            description: description.to_string(),
+            answer,
+        };
+        if self.requests.send(ask).is_err() {
+            // Окна уже нет — подтверждать некому.
+            return false;
+        }
+        wait.recv_timeout(CONFIRM_TIMEOUT).unwrap_or(false)
+    }
 }
 
 /// Держатель модели: один поток, один llama-server на всё приложение.
@@ -2806,12 +2897,18 @@ struct Ask {
 /// за время генерации, а не за время загрузки.
 struct ModelHost {
     requests: Sender<Ask>,
+    /// Кто спросит пользователя о рискованном действии: один на всё приложение.
+    confirmer: Arc<UiConfirmer>,
 }
 
 impl ModelHost {
     /// Запустить фоновый поток с моделью.
-    fn start() -> Self {
+    ///
+    /// Возвращает и канал вопросов о подтверждении: окно должно их видеть.
+    fn start() -> (Self, Receiver<ConfirmationAsk>) {
         let (requests, inbox) = mpsc::channel::<Ask>();
+        let (confirm, questions) = mpsc::channel::<ConfirmationAsk>();
+        let confirmer = Arc::new(UiConfirmer { requests: confirm });
         std::thread::Builder::new()
             .name("alice-model".into())
             .spawn(move || {
@@ -2846,7 +2943,7 @@ impl ModelHost {
                         });
                         continue;
                     }
-                    match generate(server, &ask.text) {
+                    match generate(server, &ask.text, ask.confirm) {
                         Ok((text, actions)) => {
                             let _ = ask.reply.send(Answer::Reply { text, actions });
                         }
@@ -2859,7 +2956,13 @@ impl ModelHost {
                 }
             })
             .ok();
-        Self { requests }
+        (
+            Self {
+                requests,
+                confirmer,
+            },
+            questions,
+        )
     }
 
     /// Прогреть модель в фоне, не дожидаясь вопроса.
@@ -2872,6 +2975,7 @@ impl ModelHost {
             text: String::new(),
             profile,
             reply: sender,
+            confirm: None,
         });
     }
 
@@ -2883,6 +2987,7 @@ impl ModelHost {
                 text,
                 profile,
                 reply: sender,
+                confirm: Some(Arc::clone(&self.confirmer) as Arc<dyn alice_ai::tools::Confirmer>),
             })
             .ok()?;
         Some(receiver)
@@ -2942,8 +3047,12 @@ fn prepare_model(profile: &'static str) -> Result<PreparedServer, String> {
 /// открыть ссылку, найти файл, посмотреть на экран и поработать в уже
 /// открытом приложении. Действие выполняется до ответа, поэтому ALICE
 /// действительно делает, а не говорит «не могу».
-fn generate(server: &PreparedServer, text: &str) -> Result<(String, Vec<String>), String> {
-    alice_runtime::agent::run_agent(server.prepared.server.provider(), text)
+fn generate(
+    server: &PreparedServer,
+    text: &str,
+    confirm: Option<Arc<dyn alice_ai::tools::Confirmer>>,
+) -> Result<(String, Vec<String>), String> {
+    alice_runtime::agent::run_agent_with(server.prepared.server.provider(), text, confirm)
 }
 
 /// Прогреть синтез речи в фоне.
@@ -3785,6 +3894,9 @@ fn main() -> eframe::Result<()> {
 mod tests {
     use super::*;
 
+    use alice_ai::tools::Confirmer as _;
+    use std::time::Duration;
+
     #[test]
     fn short_text_stays_one_phrase() {
         let phrases = split_for_speech("Привет!");
@@ -3810,6 +3922,50 @@ mod tests {
         for phrase in &phrases {
             assert!(phrase.chars().count() <= 400);
         }
+    }
+
+    /// Подтверждение из окна: поток модели ждёт, пока пользователь не ответит.
+    #[test]
+    fn ui_confirmer_waits_for_the_user_answer() {
+        let started = Instant::now();
+        let (requests, questions) = mpsc::channel();
+        let confirmer = Arc::new(UiConfirmer { requests });
+        let request = alice_security::PermissionRequest {
+            action: "ui.click".to_string(),
+            required: vec!["input.control".to_string()],
+            risk: alice_security::RiskClass::Significant,
+            confirmed: false,
+            dry_run: false,
+        };
+        let waiting = {
+            let confirmer = Arc::clone(&confirmer);
+            let request = request.clone();
+            std::thread::spawn(move || confirmer.confirm(&request, "БУДЕТ клик по «OK»"))
+        };
+        let ask = questions
+            .recv_timeout(Duration::from_secs(5))
+            .expect("вопрос должен прийти в окно");
+        assert_eq!(ask.action, "ui.click");
+        assert_eq!(ask.description, "БУДЕТ клик по «OK»");
+        ask.answer.send(true).expect("ответ доставлен");
+        assert!(
+            waiting.join().expect("поток подтверждения"),
+            "согласие пользователя должно вернуться как true"
+        );
+        assert!(started.elapsed() < Duration::from_secs(5));
+
+        // Отказ: второй вопрос и ответ «нет».
+        let waiting = {
+            let confirmer = Arc::clone(&confirmer);
+            let request = request.clone();
+            std::thread::spawn(move || confirmer.confirm(&request, "БУДЕТ клик"))
+        };
+        let ask = questions
+            .recv_timeout(Duration::from_secs(5))
+            .expect("вопрос");
+        ask.answer.send(false).expect("ответ доставлен");
+        assert!(!waiting.join().expect("поток подтверждения"));
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 }
 

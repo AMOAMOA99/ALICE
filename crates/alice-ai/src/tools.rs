@@ -1,19 +1,22 @@
 //! Вызов инструментов моделью (Шаг 12.1, «вызов инструментов»).
 //!
 //! Модель предлагает вызов, но исполняет его ядро — через общие контракты
-//! [`alice_tools`] и права доступа [`ToolBridge::allowed_permissions`]. Модель
-//! не получает новых прав: нет разрешения — нет выполнения, даже если вызов
-//! выглядит безопасным.
+//! [`alice_tools`] и матрицу разрешений [`alice_security::PermissionPolicy`]
+//! ([`ToolBridge::policy`]). Модель не получает новых прав: нет разрешения —
+//! нет выполнения, даже если вызов выглядит безопасным. Рискованные действия
+//! требуют подтверждения пользователя ([`Confirmer`]); без подтверждения
+//! вызов возвращает `ConfirmRequired` и ничего не выполняет.
 
 use crate::error::{AiError, Result};
 use crate::message::{ChatRequest, ChatResponse, Message, ToolCall, ToolSpec};
 use crate::provider::AiProvider;
 use alice_core::cancel::CancelScope;
 use alice_core::result::OperationStatus;
+use alice_security::{Decision, PermissionPolicy, PermissionRequest};
 use alice_tools::contract::{ContractedTool, ToolContract};
 use alice_tools::safety::check_schema;
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
@@ -49,16 +52,43 @@ impl ToolOutcome {
 /// Мост между вызовами модели и инструментами ядра.
 pub struct ToolBridge {
     tools: BTreeMap<String, Arc<dyn ContractedTool>>,
-    allowed_permissions: BTreeSet<String>,
+    policy: PermissionPolicy,
+    confirmer: Option<Arc<dyn Confirmer>>,
+}
+
+/// Подтверждение рискованного действия у пользователя.
+///
+/// Мост сам не решает, рискнуть ли: он спрашивает того, кто отвечает перед
+/// человеком (окно интерфейса). Нет подтверждения — нет действия.
+pub trait Confirmer: Send + Sync {
+    /// `true` — пользователь разрешил, `false` — отказал или не ответил.
+    fn confirm(&self, request: &PermissionRequest, description: &str) -> bool;
 }
 
 impl ToolBridge {
     /// Мост с явно выданными разрешениями.
     pub fn new(allowed_permissions: impl IntoIterator<Item = String>) -> Self {
+        Self::with_policy(PermissionPolicy::new(allowed_permissions))
+    }
+
+    /// Мост с готовой политикой: одна матрица решений на весь проект.
+    pub fn with_policy(policy: PermissionPolicy) -> Self {
         Self {
             tools: BTreeMap::new(),
-            allowed_permissions: allowed_permissions.into_iter().collect(),
+            policy,
+            confirmer: None,
         }
+    }
+
+    /// Кто спросит пользователя о рискованном действии.
+    pub fn with_confirmer(mut self, confirmer: Arc<dyn Confirmer>) -> Self {
+        self.confirmer = Some(confirmer);
+        self
+    }
+
+    /// Политика моста (для диагностики и отчётов).
+    pub fn policy(&self) -> &PermissionPolicy {
+        &self.policy
     }
 
     /// Зарегистрировать инструмент (дубликат имени — ошибка).
@@ -130,22 +160,20 @@ impl ToolBridge {
         };
 
         let contract = tool.contract();
-        let missing = contract
-            .permissions
-            .iter()
-            .filter(|permission| !self.allowed_permissions.contains(*permission))
-            .cloned()
-            .collect::<Vec<_>>();
-        if !missing.is_empty() {
-            return fail(
-                OperationStatus::Fail,
-                format!(
-                    "нет разрешения на инструмент '{}': требуется {}",
-                    call.name,
-                    missing.join(", ")
-                ),
-            );
-        }
+        // Одно правило на все пути: та же матрица, что у OPAV-цикла, а не
+        // отдельная проверка «подмножество разрешений» без класса риска.
+        let request = PermissionRequest::new(
+            call.name.clone(),
+            contract.permissions.clone(),
+            contract.risk,
+            false,
+            false,
+        );
+        let pending = match self.policy.decide(&request) {
+            Decision::Deny { reason } => return fail(OperationStatus::Fail, reason),
+            Decision::Allow => None,
+            Decision::Confirm { reason } => Some(reason),
+        };
 
         let Some(arguments) = call.arguments.as_object() else {
             return fail(
@@ -155,6 +183,27 @@ impl ToolBridge {
         };
         if let Err(violations) = check_schema(arguments, &contract) {
             return fail(OperationStatus::Fail, violations.join("; "));
+        }
+
+        // Спрашиваем пользователя только после проверки аргументов: незачем
+        // показывать подтверждение для вызова, который и так не выполнится.
+        if let Some(reason) = pending {
+            let description = tool.describe_action(&call.arguments.to_string());
+            let allowed = match &self.confirmer {
+                Some(confirmer) => confirmer.confirm(&request, &description),
+                None => {
+                    return fail(
+                        OperationStatus::ConfirmRequired,
+                        format!("{reason}. {description}"),
+                    )
+                }
+            };
+            if !allowed {
+                return fail(
+                    OperationStatus::Cancelled,
+                    format!("пользователь не подтвердил: {description}"),
+                );
+            }
         }
 
         let args = call.arguments.to_string();
@@ -269,7 +318,7 @@ mod tests {
 
     const LIMIT: Duration = Duration::from_secs(20);
 
-    fn contract(permissions: &[&str]) -> ToolContract {
+    fn contract(permissions: &[&str], risk: RiskLevel) -> ToolContract {
         ToolContract {
             name: "echo".into(),
             version: 1,
@@ -277,7 +326,7 @@ mod tests {
             input: InputSchema::new(&[("text", true)]),
             output_schema: "string".into(),
             permissions: permissions.iter().map(|item| (*item).to_string()).collect(),
-            risk: RiskLevel::Low,
+            risk,
             resources: ResourceNeeds { lightweight: true },
             timeout: Duration::from_secs(1),
             cancellable: true,
@@ -288,6 +337,7 @@ mod tests {
     struct EchoTool {
         calls: Arc<AtomicUsize>,
         permissions: Vec<String>,
+        risk: RiskLevel,
     }
 
     impl ToolExecutor for EchoTool {
@@ -314,6 +364,7 @@ mod tests {
                     .iter()
                     .map(String::as_str)
                     .collect::<Vec<_>>(),
+                self.risk,
             )
         }
 
@@ -322,16 +373,41 @@ mod tests {
         }
     }
 
-    fn bridge(permissions: &[&str]) -> (ToolBridge, Arc<AtomicUsize>) {
+    /// Подтверждающий, который запоминает вопрос и отвечает заданным образом.
+    struct TestConfirmer {
+        answer: bool,
+        asked: Arc<AtomicUsize>,
+    }
+
+    impl Confirmer for TestConfirmer {
+        fn confirm(&self, _request: &PermissionRequest, _description: &str) -> bool {
+            self.asked.fetch_add(1, Ordering::SeqCst);
+            self.answer
+        }
+    }
+
+    fn bridge_with(
+        granted: &[&str],
+        risk: RiskLevel,
+        confirmer: Option<Arc<dyn Confirmer>>,
+    ) -> (ToolBridge, Arc<AtomicUsize>) {
         let calls = Arc::new(AtomicUsize::new(0));
-        let mut bridge = ToolBridge::new(permissions.iter().map(|item| (*item).to_string()));
+        let mut bridge = ToolBridge::new(granted.iter().map(|item| (*item).to_string()));
+        if let Some(confirmer) = confirmer {
+            bridge = bridge.with_confirmer(confirmer);
+        }
         bridge
             .register(Arc::new(EchoTool {
                 calls: Arc::clone(&calls),
                 permissions: vec!["filesystem.read".into()],
+                risk,
             }))
             .expect("регистрация");
         (bridge, calls)
+    }
+
+    fn bridge(permissions: &[&str]) -> (ToolBridge, Arc<AtomicUsize>) {
+        bridge_with(permissions, RiskLevel::Low, None)
     }
 
     fn call(text: &str) -> ToolCall {
@@ -356,7 +432,12 @@ mod tests {
                 .execute(&call("привет"), &CancellationToken::new())
                 .await;
             assert_eq!(outcome.status, OperationStatus::Fail);
-            assert!(outcome.content.contains("нет разрешения"));
+            assert!(
+                outcome.content.contains("не выданы разрешения")
+                    && outcome.content.contains("filesystem.read"),
+                "причина должна называть недостающее разрешение: {}",
+                outcome.content
+            );
             assert_eq!(calls.load(Ordering::SeqCst), 0);
         })
         .await;
@@ -391,6 +472,111 @@ mod tests {
             let message = outcome.to_message();
             assert_eq!(message.role, crate::message::Role::Tool);
             assert_eq!(message.tool_call_id.as_deref(), Some("call-1"));
+        })
+        .await;
+        result.expect("верхняя граница времени");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn risky_tool_without_confirmer_returns_confirm_required() {
+        let result = tokio::time::timeout(LIMIT, async {
+            let (bridge, calls) = bridge_with(&["filesystem.read"], RiskLevel::Medium, None);
+            let outcome = bridge
+                .execute(&call("привет"), &CancellationToken::new())
+                .await;
+            assert_eq!(
+                outcome.status,
+                OperationStatus::ConfirmRequired,
+                "{outcome:?}"
+            );
+            assert!(
+                outcome.content.contains("вернуть аргументы"),
+                "нет описания действия: {}",
+                outcome.content
+            );
+            assert_eq!(
+                calls.load(Ordering::SeqCst),
+                0,
+                "без подтверждения действие не выполняется"
+            );
+        })
+        .await;
+        result.expect("верхняя граница времени");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn risky_tool_runs_only_after_the_user_confirms() {
+        let result = tokio::time::timeout(LIMIT, async {
+            let asked = Arc::new(AtomicUsize::new(0));
+            let confirmer = Arc::new(TestConfirmer {
+                answer: true,
+                asked: Arc::clone(&asked),
+            });
+            let (bridge, calls) =
+                bridge_with(&["filesystem.read"], RiskLevel::Medium, Some(confirmer));
+            let outcome = bridge
+                .execute(&call("привет"), &CancellationToken::new())
+                .await;
+            assert!(outcome.is_success(), "{outcome:?}");
+            assert_eq!(
+                asked.load(Ordering::SeqCst),
+                1,
+                "пользователя спросили один раз"
+            );
+            assert_eq!(
+                calls.load(Ordering::SeqCst),
+                1,
+                "после согласия действие выполнено"
+            );
+        })
+        .await;
+        result.expect("верхняя граница времени");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn declined_confirmation_cancels_without_execution() {
+        let result = tokio::time::timeout(LIMIT, async {
+            let asked = Arc::new(AtomicUsize::new(0));
+            let confirmer = Arc::new(TestConfirmer {
+                answer: false,
+                asked: Arc::clone(&asked),
+            });
+            let (bridge, calls) =
+                bridge_with(&["filesystem.read"], RiskLevel::High, Some(confirmer));
+            let outcome = bridge
+                .execute(&call("привет"), &CancellationToken::new())
+                .await;
+            assert_eq!(outcome.status, OperationStatus::Cancelled, "{outcome:?}");
+            assert_eq!(asked.load(Ordering::SeqCst), 1);
+            assert_eq!(
+                calls.load(Ordering::SeqCst),
+                0,
+                "отказ — действие не выполнено"
+            );
+        })
+        .await;
+        result.expect("верхняя граница времени");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn missing_permission_is_denied_before_asking_the_user() {
+        let result = tokio::time::timeout(LIMIT, async {
+            let asked = Arc::new(AtomicUsize::new(0));
+            let confirmer = Arc::new(TestConfirmer {
+                answer: true,
+                asked: Arc::clone(&asked),
+            });
+            let (bridge, calls) = bridge_with(&[], RiskLevel::Medium, Some(confirmer));
+            let outcome = bridge
+                .execute(&call("привет"), &CancellationToken::new())
+                .await;
+            assert_eq!(outcome.status, OperationStatus::Fail);
+            assert_eq!(
+                asked.load(Ordering::SeqCst),
+                0,
+                "нет разрешения — спрашивать пользователя не о чем"
+            );
+            assert_eq!(calls.load(Ordering::SeqCst), 0);
         })
         .await;
         result.expect("верхняя граница времени");

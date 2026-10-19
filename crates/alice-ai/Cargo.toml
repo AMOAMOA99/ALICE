@@ -13,6 +13,7 @@ alice-fault = { path = "../alice-fault" }
 alice-resources = { path = "../alice-resources" }
 alice-tasks = { path = "../alice-tasks" }
 alice-tools = { path = "../alice-tools" }
+alice-security = { path = "../alice-security" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
