@@ -1,11 +1,15 @@
 //! Фоновый сбор телеметрии.
 //!
 //! Все системные вызовы (`sysinfo`, `nvidia-smi`, SMTC, перечисление окон)
-//! выполняются в отдельном потоке и приходят в UI готовым снимком. Это
-//! главное условие плавной анимации: кадр не ждёт ни одного системного
+//! выполняются в отдельном потоке и приходят в интерфейс готовым снимком.
+//! Это главное условие плавной анимации: кадр не ждёт ни одного системного
 //! запроса.
+//!
+//! Крейт общий для egui-интерфейса и Command Center: второй сборщик
+//! телеметрии не создаётся.
 
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::mpsc::{self, Receiver};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use alice_platform::windows::now_playing::NowPlaying;
@@ -13,25 +17,31 @@ use alice_platform::windows::now_playing::NowPlaying;
 /// Снимок телеметрии для интерфейса.
 #[derive(Clone, Debug, Default)]
 pub struct Metrics {
-    /// Занятая и общая RAM в ГиБ.
+    /// Занятая RAM в ГиБ.
     pub ram_used_gib: f64,
+    /// Общая RAM в ГиБ.
     pub ram_total_gib: f64,
     /// Ядер CPU.
     pub cpu_cores: usize,
     /// Текущая загрузка CPU, 0..1.
     pub cpu_ratio: f32,
-    /// Занятое и общее место на дисках, ГиБ.
+    /// Занятое место на дисках, ГиБ.
     pub disk_used_gib: f64,
+    /// Общее место на дисках, ГиБ.
     pub disk_total_gib: f64,
-    /// Число процессов, окон и приложений.
+    /// Число процессов.
     pub processes: usize,
+    /// Число окон.
     pub windows: usize,
+    /// Число приложений.
     pub apps: usize,
-    /// Домены и записи памяти.
+    /// Число доменов памяти.
     pub memory_domains: usize,
+    /// Число записей памяти.
     pub memory_entries: i64,
-    /// GPU и объём VRAM.
+    /// Название GPU.
     pub gpu: Option<String>,
+    /// Объём VRAM, ГиБ.
     pub vram_gib: Option<f64>,
     /// Занятая VRAM, ГиБ.
     pub vram_used_gib: Option<f64>,
@@ -39,6 +49,8 @@ pub struct Metrics {
     pub gpu_ratio: f32,
     /// Текущий медиасеанс.
     pub now_playing: Option<NowPlaying>,
+    /// Время снимка (мс Unix).
+    pub captured_at_ms: u64,
 }
 
 impl Metrics {
@@ -88,6 +100,7 @@ impl Metrics {
 /// Фоновый сэмплер.
 pub struct Sampler {
     receiver: Receiver<Metrics>,
+    last: Mutex<Option<Metrics>>,
     _handle: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -110,32 +123,44 @@ impl Sampler {
         if let Some(handle) = handle {
             Self {
                 receiver,
+                last: Mutex::new(None),
                 _handle: Some(handle),
             }
         } else {
             Self {
                 receiver,
+                last: Mutex::new(None),
                 _handle: None,
             }
         }
     }
 
-    /// Забрать самый свежий снимок, если он есть.
+    /// Забрать самый свежий снимок.
     ///
-    /// Догоняем до последнего: если UI отставал, старые кадры не нужны.
+    /// Догоняем до последнего: если интерфейс отставал, старые кадры не нужны.
+    /// Последний снимок сохраняется между опросами: окно, которое опрашивает
+    /// чаще фонового потока, не должно на кадр показывать «данных нет».
     pub fn latest(&self) -> Option<Metrics> {
-        let mut latest = None;
+        let mut last = self
+            .last
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
         while let Ok(snapshot) = self.receiver.try_recv() {
-            latest = Some(snapshot);
+            *last = Some(snapshot);
         }
-        let _ = TryRecvError::Empty;
-        latest
+        last.clone()
     }
 }
 
 /// Собрать один снимок. Вызывается только из фонового потока.
 fn collect(memory_path: &std::path::Path) -> Metrics {
-    let mut metrics = Metrics::default();
+    let mut metrics = Metrics {
+        captured_at_ms: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0),
+        ..Metrics::default()
+    };
     let started = Instant::now();
     let Ok(platform) = alice_platform::Platform::current() else {
         return metrics;
@@ -172,8 +197,8 @@ fn collect(memory_path: &std::path::Path) -> Metrics {
         }
     }
 
-    // GPU опрашиваем реже: `nvidia-smi` — отдельный процесс.
-    // `nvidia-smi` — отдельный процесс, поэтому кэшируем на 3 секунды: загрузка GPU меняется быстро.
+    // GPU опрашиваем реже: `nvidia-smi` — отдельный процесс, поэтому кэшируем
+    // на 3 секунды: загрузка GPU меняется быстро.
     if started.elapsed() < Duration::from_millis(400) {
         if let Some((name, total, used, ratio)) = cached_gpu() {
             metrics.gpu = Some(name);
@@ -228,6 +253,37 @@ mod tests {
         assert_eq!(empty.gpu_text(), "недоступен");
         assert_eq!(empty.vram_text(), "н/д");
         assert_eq!(empty.ram_text(), "0.0 / 0.0 ГиБ");
+    }
+
+    #[test]
+    fn latest_keeps_the_last_snapshot_between_polls() {
+        let started = Instant::now();
+        let (sender, receiver) = mpsc::channel();
+        assert!(
+            sender
+                .send(Metrics {
+                    cpu_cores: 7,
+                    ..Default::default()
+                })
+                .is_ok(),
+            "тестовый канал должен принимать снимок"
+        );
+        let sampler = Sampler {
+            receiver,
+            last: Mutex::new(None),
+            _handle: None,
+        };
+
+        assert!(sampler.latest().is_some());
+        // Повторный опрос чаще фонового потока не должен «мигать» пустотой.
+        let Some(cached) = sampler.latest() else {
+            panic!("последний снимок должен сохраняться");
+        };
+        assert_eq!(cached.cpu_cores, 7);
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "кэш не должен требовать ожидания"
+        );
     }
 
     #[test]

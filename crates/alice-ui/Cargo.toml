@@ -28,6 +28,7 @@ eframe = { version = "0.37", default-features = false, features = [
 alice-core = { path = "../alice-core" }
 alice-ai = { path = "../alice-ai" }
 alice-resources = { path = "../alice-resources" }
+alice-telemetry = { path = "../alice-telemetry" }
 alice-platform = { path = "../alice-platform" }
 alice-memory = { path = "../alice-memory" }
 alice-autonomy = { path = "../alice-autonomy" }

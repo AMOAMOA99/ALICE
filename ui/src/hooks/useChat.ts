@@ -1,0 +1,109 @@
+import { useCallback, useState } from "react";
+import { bridge, isTauri } from "../lib/bridge";
+import type { CommandResult } from "../lib/types";
+
+export interface ChatMessage {
+  id: number;
+  role: "user" | "alice" | "system";
+  text: string;
+  actions: string[];
+  error: boolean;
+  at: number;
+}
+
+export interface ChatState {
+  messages: ChatMessage[];
+  busy: boolean;
+  pendingText: string | null;
+  startedAt: number | null;
+  lastResult: CommandResult | null;
+  send: (text: string) => Promise<void>;
+}
+
+let nextId = 1;
+
+// Состояние диалога живёт в App: переход между разделами не должен стирать
+// текущий запрос и его ответ.
+export function useChat(onAnswer?: (text: string) => void): ChatState {
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [pendingText, setPendingText] = useState<string | null>(null);
+  const [startedAt, setStartedAt] = useState<number | null>(null);
+  const [lastResult, setLastResult] = useState<CommandResult | null>(null);
+
+  const push = useCallback((message: Omit<ChatMessage, "id">) => {
+    setMessages((current) => [...current.slice(-199), { ...message, id: nextId++ }]);
+  }, []);
+
+  const send = useCallback(
+    async (text: string) => {
+      const clean = text.trim();
+      if (!clean || busy) {
+        return;
+      }
+
+      push({
+        role: "user",
+        text: clean,
+        actions: [],
+        error: false,
+        at: Date.now(),
+      });
+
+      if (!isTauri()) {
+        push({
+          role: "system",
+          text: "Ядро недоступно: интерфейс открыт вне оболочки Tauri.",
+          actions: [],
+          error: true,
+          at: Date.now(),
+        });
+        return;
+      }
+
+      setBusy(true);
+      setPendingText(clean);
+      setStartedAt(Date.now());
+      const began = Date.now();
+      try {
+        const result = await bridge.sendCommand(clean);
+        setLastResult(result);
+        push({
+          role: result.ok ? "alice" : "system",
+          text: result.ok ? result.text : (result.error ?? "Команда не выполнена"),
+          actions: result.actions,
+          error: !result.ok,
+          at: Date.now(),
+        });
+        if (result.ok && result.text.trim()) {
+          // Озвучка идёт через реальный Silero в Rust; ошибка синтеза
+          // показывается в эквалайзере и не отменяет текстовый ответ.
+          onAnswer?.(result.text);
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "Ошибка команды";
+        setLastResult({
+          ok: false,
+          text: "",
+          actions: [],
+          error: message,
+          durationMs: Date.now() - began,
+        });
+        push({
+          role: "system",
+          text: message,
+          actions: [],
+          error: true,
+          at: Date.now(),
+        });
+      } finally {
+        setBusy(false);
+        setPendingText(null);
+        setStartedAt(null);
+      }
+    },
+    [busy, push, onAnswer],
+  );
+
+  return { messages, busy, pendingText, startedAt, lastResult, send };
+}

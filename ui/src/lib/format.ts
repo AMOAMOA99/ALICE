@@ -1,0 +1,102 @@
+import type { Status } from "./types";
+
+export const STATUS_LABEL: Record<Status, string> = {
+  ready: "Готово",
+  degraded: "Ограничено",
+  initializing: "Запуск",
+  paused: "Пауза",
+  unavailable: "Недоступно",
+  failed: "Ошибка",
+};
+
+export function statusLabel(status: Status): string {
+  return STATUS_LABEL[status];
+}
+
+export function statusTone(status: Status): "ok" | "warn" | "err" | "idle" {
+  switch (status) {
+    case "ready":
+      return "ok";
+    case "degraded":
+    case "initializing":
+    case "paused":
+      return "warn";
+    case "failed":
+      return "err";
+    case "unavailable":
+      return "idle";
+  }
+}
+
+export function pct(ratio: number | null | undefined): string {
+  if (ratio === null || ratio === undefined || Number.isNaN(ratio)) {
+    return "—";
+  }
+  return `${Math.round(Math.max(0, Math.min(1, ratio)) * 100)} %`;
+}
+
+export function gib(value: number | null | undefined): string {
+  if (value === null || value === undefined || Number.isNaN(value)) {
+    return "—";
+  }
+  return `${value.toFixed(1)} ГиБ`;
+}
+
+export function formatBytes(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) {
+    return "—";
+  }
+  if (value < 1024) {
+    return `${Math.round(value)} Б`;
+  }
+  const units = ["КиБ", "МиБ", "ГиБ"];
+  let size = value / 1024;
+  let index = 0;
+  while (size >= 1024 && index < units.length - 1) {
+    size /= 1024;
+    index += 1;
+  }
+  return `${size.toFixed(size >= 10 ? 0 : 1)} ${units[index]}`;
+}
+
+export function ratio(used: number, total: number): number {
+  if (!Number.isFinite(used) || !Number.isFinite(total) || total <= 0) {
+    return 0;
+  }
+  return Math.max(0, Math.min(1, used / total));
+}
+
+export function uptime(seconds: number): string {
+  const safe = Math.max(0, Math.floor(seconds));
+  const hours = Math.floor(safe / 3600);
+  const minutes = Math.floor((safe % 3600) / 60);
+  const secs = safe % 60;
+  if (hours > 0) {
+    return `${hours} ч ${minutes.toString().padStart(2, "0")} мин`;
+  }
+  if (minutes > 0) {
+    return `${minutes} мин ${secs.toString().padStart(2, "0")} с`;
+  }
+  return `${secs} с`;
+}
+
+export function clockTime(timestampMs: number | null | undefined): string {
+  if (!timestampMs) {
+    return "—";
+  }
+  return new Date(timestampMs).toLocaleTimeString("ru-RU", {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+}
+
+export function shortDate(timestampMs: number | null | undefined): string {
+  if (!timestampMs) {
+    return "—";
+  }
+  return new Date(timestampMs).toLocaleTimeString("ru-RU", {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}

@@ -199,7 +199,9 @@ fn dev_agent_runs_only_allowlisted_commands() {
         let agent = DevAgent::new(env!("CARGO_MANIFEST_DIR")).expect("агент");
         let status = agent.run(DevCommand::GitStatus).expect("git status");
         assert_eq!(status.command, "git status");
-        assert!(!status.output.contains("token"));
+        // «tokens.css» — легитимное имя файла, а не секрет. Проверяем
+        // именно присваивание токена, чтобы не ловить ложное срабатывание.
+        assert!(!status.output.to_lowercase().contains("token="));
         let files = agent.files();
         assert!(!files.is_empty());
         assert!(files.iter().any(|file| file.ends_with("Cargo.toml")));

@@ -98,6 +98,14 @@ impl TaskManager {
         Ok(id)
     }
 
+    /// Снимок активных задач для интерфейса.
+    ///
+    /// Возвращает копии: вызывающий не держит guard и не блокирует
+    /// планировщик, пока рисует панель.
+    pub async fn snapshot(&self) -> Vec<Task> {
+        self.lock_active().await.values().cloned().collect()
+    }
+
     /// Следующая задача к исполнению (по приоритету, затем по id).
     pub async fn next_by_priority(&self) -> Option<Task> {
         let active = self.lock_active().await;
@@ -385,5 +393,17 @@ mod tests {
         // Отмена восстанавливает факт: результат зависит от того,
         // успел ли инструмент выполнить работу.
         let _ = mgr.execute(&id, plan, cancel).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn snapshot_copies_active_tasks_with_time_bound() {
+        let mgr = TaskManager::new();
+        let task = Task::new("desktop", "проверка снимка", Priority(2));
+        let id = mgr.submit(task).await.unwrap();
+        let snapshot = tokio::time::timeout(std::time::Duration::from_secs(2), mgr.snapshot())
+            .await
+            .expect("снимок задач не должен зависать");
+        assert_eq!(snapshot.len(), 1);
+        assert_eq!(snapshot[0].id, id);
     }
 }

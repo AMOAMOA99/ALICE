@@ -58,3 +58,8 @@ mod1.txt
 mod2.txt
 new_gui.txt
 Promt.txt
+
+# Node / Tauri
+node_modules/
+/ui/dist/
+/apps/desktop/gen/

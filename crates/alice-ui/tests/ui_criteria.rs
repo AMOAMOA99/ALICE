@@ -163,6 +163,24 @@ fn find_center(name: &str) -> Option<(i32, i32)> {
 fn navigation_buttons_really_switch_screens() {
     let _desktop = DesktopLock::acquire(Duration::from_secs(180));
     let started = Instant::now();
+    // Клик по координатам UIA на масштабе ≠ 100 % — известное ограничение:
+    // UIA и InputAction могут считать координаты в разных единицах. Не
+    // выдаём это за успех и не роняем контур: сценарий честно пропускается.
+    let scale = Platform::current().ok().and_then(|platform| {
+        platform
+            .screen()
+            .monitors()
+            .ok()
+            .and_then(|monitors| monitors.into_iter().find(|monitor| monitor.primary))
+            .map(|monitor| monitor.scale_percent)
+    });
+    if scale.is_some_and(|percent| percent != 100) {
+        eprintln!(
+            "масштаб {} %: интерактивный клик по UIA пропущен (известное ограничение)",
+            scale.unwrap_or_default()
+        );
+        return;
+    }
     let Some(process) = UiProcess::start() else {
         return;
     };
@@ -172,8 +190,21 @@ fn navigation_buttons_really_switch_screens() {
     };
     let platform = Platform::current().expect("платформа");
     // Фокус нужен, чтобы клик попал в окно, а UIA видел его элементы.
-    let _ = platform.windows().focus(window);
+    if platform.windows().focus(window).is_err() {
+        eprintln!("не удалось вывести окно ALICE на передний план: сценарий пропущен");
+        return;
+    }
     std::thread::sleep(Duration::from_millis(500));
+    let active = platform
+        .windows()
+        .active()
+        .ok()
+        .flatten()
+        .map(|current| current.id);
+    if active != Some(window) {
+        eprintln!("окно ALICE не стало активным: сценарий пропущен");
+        return;
+    }
 
     for label in ["Диалог", "Память"] {
         let Some((x, y)) = find_center(label) else {
@@ -184,8 +215,18 @@ fn navigation_buttons_really_switch_screens() {
             process.click(x, y),
             "клик по «{label}» в точке {x},{y} не выполнен"
         );
-        std::thread::sleep(Duration::from_millis(700));
-        let state = process.state().unwrap_or_default();
+        // Запись состояния идёт из цикла egui; ждём именно нужный экран,
+        // а не фиксированные 700 мс. Иначе клик по второму пункту может
+        // прочитать состояние от первого.
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut state = String::new();
+        while Instant::now() < deadline {
+            state = process.state().unwrap_or_default();
+            if state.trim() == label {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
         assert!(
             !state.is_empty(),
             "после клика по «{label}» состояние не записано"

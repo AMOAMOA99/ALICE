@@ -79,28 +79,50 @@ fn uia_finds_a_real_element_by_name() {
     bounded("UIA-цель", Duration::from_secs(30), || {
         let platform = platform();
         let tree = platform.uia().tree(8, 2_000).expect("дерево");
-        // Ищем кнопку/элемент с непустым именем, который есть в дереве.
-        let candidate = tree.nodes.iter().skip(1).find(|node| {
-            !node.name.trim().is_empty()
-                && node.bounds.width > 0
-                && node.bounds.height > 0
-                && !node.offscreen
-        });
-        let Some(candidate) = candidate else {
-            return;
-        };
-        let query = TargetQuery::text(candidate.name.clone());
-        let target = locate(&platform, &query).expect("цель");
-        assert!(
-            matches!(
-                target.strategy,
-                Strategy::Uia | Strategy::Ocr | Strategy::Coordinates
-            ),
-            "{target:?}"
-        );
-        if target.strategy == Strategy::Uia {
-            assert!(!target.description.is_empty());
+        // Ищем видимый элемент с непустым именем. Пути и длинные подписи
+        // проводника не годятся: UIA может отдать их из свёрнутой панели,
+        // а locate честно не найдёт такой цели.
+        let candidates: Vec<_> = tree
+            .nodes
+            .iter()
+            .skip(1)
+            .filter(|node| {
+                !node.name.trim().is_empty()
+                    && node.bounds.width > 0
+                    && node.bounds.height > 0
+                    && !node.offscreen
+                    && !node.name.contains('\\')
+                    && !node.name.contains('/')
+                    && node.name.chars().count() <= 80
+            })
+            .take(8)
+            .collect();
+        let mut last_error = None;
+        for candidate in candidates {
+            let query = TargetQuery::text(candidate.name.clone());
+            match locate(&platform, &query) {
+                Ok(target) => {
+                    assert!(
+                        matches!(
+                            target.strategy,
+                            Strategy::Uia | Strategy::Ocr | Strategy::Coordinates
+                        ),
+                        "{target:?}"
+                    );
+                    if target.strategy == Strategy::Uia {
+                        assert!(!target.description.is_empty());
+                    }
+                    return;
+                }
+                Err(error) => {
+                    last_error = Some(format!("{}: {error}", candidate.name));
+                }
+            }
         }
+        panic!(
+            "ни один видимый элемент не найден: {}",
+            last_error.unwrap_or_else(|| "кандидатов нет".to_string())
+        );
     });
 }
 

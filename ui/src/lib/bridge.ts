@@ -1,0 +1,50 @@
+import { invoke } from "@tauri-apps/api/core";
+import type {
+  AppEvent,
+  CommandResult,
+  SpeechAudio,
+  SystemState,
+  TasksSnapshot,
+  Telemetry,
+} from "./types";
+
+// Оболочка Tauri внедряет __TAURI_INTERNALS__. В обычном браузере (vite dev)
+// его нет: интерфейс должен честно показать, что ядро недоступно, а не
+// подставлять демонстрационные данные.
+export const isTauri = (): boolean =>
+  typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+export class BridgeError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "BridgeError";
+  }
+}
+
+async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  if (!isTauri()) {
+    throw new BridgeError("Оболочка Tauri не запущена: ядро ALICE недоступно");
+  }
+  try {
+    return await invoke<T>(command, args);
+  } catch (error) {
+    const message =
+      typeof error === "string"
+        ? error
+        : error instanceof Error
+          ? error.message
+          : "Неизвестная ошибка IPC";
+    throw new BridgeError(message);
+  }
+}
+
+export const bridge = {
+  systemState: (): Promise<SystemState> => call<SystemState>("system_state"),
+  telemetry: (): Promise<Telemetry | null> => call<Telemetry | null>("telemetry"),
+  events: (limit = 80): Promise<AppEvent[]> => call<AppEvent[]>("events", { limit }),
+  tasks: (): Promise<TasksSnapshot> => call<TasksSnapshot>("tasks"),
+  sendCommand: (text: string): Promise<CommandResult> =>
+    call<CommandResult>("send_command", { text }),
+  synthesizeSpeech: (text: string, voice?: string): Promise<SpeechAudio> =>
+    call<SpeechAudio>("synthesize_speech", voice ? { text, voice } : { text }),
+};

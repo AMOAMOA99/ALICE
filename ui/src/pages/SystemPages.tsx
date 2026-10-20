@@ -1,0 +1,601 @@
+import {
+  Brain,
+  CalendarDays,
+  Check,
+  CircleDashed,
+  Cpu,
+  Database,
+  Eye,
+  GraduationCap,
+  ListChecks,
+  Lock,
+  Mail,
+  Mic,
+  MousePointer2,
+  NotebookPen,
+  Plug,
+  Settings,
+  ShieldCheck,
+  Sparkles,
+  Volume2,
+  X,
+} from "lucide-react";
+import { statusLabel } from "../lib/format";
+import type { SystemState } from "../lib/types";
+import { Panel, StatusPill } from "../components/Panel";
+import { UnavailablePage } from "../components/UnavailableCard";
+
+export function VoicePage({ state }: { state: SystemState | null }) {
+  return (
+    <div className="page-grid">
+      <Panel
+        title="Синтез речи"
+        icon={<Volume2 size={16} />}
+        aside={<StatusPill status={state?.voice.tts ?? "initializing"} compact />}
+      >
+        <ul className="facts">
+          <li>
+            <span>Голос</span>
+            <strong>{state?.voice.speaker ?? "не выбран"}</strong>
+          </li>
+          <li>
+            <span>Движок</span>
+            <strong>{state?.voice.tts === "ready" ? "Silero" : "недоступен"}</strong>
+          </li>
+          <li>
+            <span>Состояние</span>
+            <strong>{statusLabel(state?.voice.tts ?? "initializing")}</strong>
+          </li>
+        </ul>
+        <p className="note">
+          {state?.voice.note ?? "Данные о голосе ещё не получены."}
+        </p>
+      </Panel>
+
+      <Panel
+        title="Распознавание речи"
+        icon={<Mic size={16} />}
+        aside={<StatusPill status={state?.voice.asr ?? "initializing"} compact />}
+      >
+        <ul className="facts">
+          <li>
+            <span>Микрофон</span>
+            <strong>{statusLabel(state?.voice.asr ?? "initializing")}</strong>
+          </li>
+          <li>
+            <span>Модель</span>
+            <strong>Vosk + VAD</strong>
+          </li>
+        </ul>
+        <p className="note">
+          Микрофон включается в эквалайзере командного центра: уровень
+          анализируется реальным Web Audio. Полный контур ASR/VAD остаётся в
+          alice-voice и подключается на этапе 4.
+        </p>
+      </Panel>
+    </div>
+  );
+}
+
+export function VisionPage({ state }: { state: SystemState | null }) {
+  return (
+    <div className="page-grid">
+      <Panel
+        title="Машинное зрение"
+        icon={<Eye size={16} />}
+        aside={<StatusPill status={state?.vision.status ?? "initializing"} compact />}
+      >
+        <ul className="facts">
+          <li>
+            <span>UI Automation</span>
+            <strong>{state?.vision.uia ? "адаптер есть" : "недоступен"}</strong>
+          </li>
+          <li>
+            <span>OCR</span>
+            <strong>{state?.vision.ocr ? "адаптер есть" : "недоступен"}</strong>
+          </li>
+          <li>
+            <span>Захват экрана</span>
+            <strong>{state?.vision.status === "ready" ? "доступен" : "недоступен"}</strong>
+          </li>
+        </ul>
+        <p className="note">{state?.vision.note ?? "Возможности проверяются при первом запросе."}</p>
+      </Panel>
+      <Panel
+        title="Управление компьютером"
+        icon={<MousePointer2 size={16} />}
+        aside={<StatusPill status={state?.pcControl ?? "initializing"} compact />}
+      >
+        <p className="note">
+          Клики, ввод и запуск приложений выполняются существующими инструментами
+          ядра. Опасные действия требуют подтверждения через ToolBridge.
+        </p>
+        <p className="note">
+          Состояние: <strong>{statusLabel(state?.pcControl ?? "initializing")}</strong>.
+        </p>
+      </Panel>
+    </div>
+  );
+}
+
+export function ModelsPage({ state }: { state: SystemState | null }) {
+  return (
+    <div className="stack">
+      <Panel
+        title="Языковая модель"
+        icon={<Cpu size={16} />}
+        aside={<StatusPill status={state?.ai.status ?? "initializing"} compact />}
+      >
+        <ul className="facts">
+          <li>
+            <span>Провайдер</span>
+            <strong>{state?.ai.provider ?? "не сообщён"}</strong>
+          </li>
+          <li>
+            <span>Модель</span>
+            <strong>{state?.ai.model ?? "запускается по запросу"}</strong>
+          </li>
+          <li>
+            <span>Режим</span>
+            <strong>{modeLabel(state?.ai.mode ?? "unavailable")}</strong>
+          </li>
+          <li>
+            <span>Состояние</span>
+            <strong>{statusLabel(state?.ai.status ?? "initializing")}</strong>
+          </li>
+        </ul>
+        <p className="note">{state?.ai.note ?? "Данные о модели ещё не получены."}</p>
+      </Panel>
+      <div className="info-grid">
+        <div className="info">
+          <span className="info__label">Локальный runtime</span>
+          <strong>llama.cpp</strong>
+          <p>Модель поднимается при первом запросе, а не при старте окна.</p>
+        </div>
+        <div className="info">
+          <span className="info__label">Каталог моделей</span>
+          <strong>Этап 4</strong>
+          <p>Выбор и загрузка моделей переносятся после паритета основных экранов.</p>
+        </div>
+        <div className="info">
+          <span className="info__label">Секреты</span>
+          <strong>Только в Rust</strong>
+          <p>Ключи провайдеров не попадают в клиентскую сборку.</p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function IntegrationsPage({ state }: { state: SystemState | null }) {
+  const items = state?.integrations ?? [];
+  return (
+    <div className="stack">
+      <Panel
+        title="Реестр интеграций"
+        icon={<Plug size={16} />}
+        aside={<span className="tag">{items.length}</span>}
+      >
+        {items.length > 0 ? (
+          <ul className="integration-list">
+            {items.map((item) => (
+              <li key={item.id} className="integration">
+                <div>
+                  <strong>{item.name}</strong>
+                  <span>{item.note}</span>
+                </div>
+                <StatusPill status={item.status} compact />
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <div className="empty empty--page">
+            <Plug size={26} />
+            <strong>Интеграции не подключены</strong>
+            <span>В ядре пока нет реестра внешних сервисов.</span>
+          </div>
+        )}
+      </Panel>
+      <p className="note">
+        Почта, календарь и заметки появятся здесь только после реальной
+        реализации в ядре — без демонстрационных записей.
+      </p>
+    </div>
+  );
+}
+
+export function SettingsPage({ state }: { state: SystemState | null }) {
+  return (
+    <div className="page-grid">
+      <Panel
+        title="Оболочка"
+        icon={<Settings size={16} />}
+        aside={<span className="tag">v{state?.version ?? "—"}</span>}
+      >
+        <ul className="facts">
+          <li>
+            <span>Версия</span>
+            <strong>{state?.version ?? "—"}</strong>
+          </li>
+          <li>
+            <span>Схема контрактов</span>
+            <strong>{state?.schemaVersion ?? "—"}</strong>
+          </li>
+          <li>
+            <span>Профиль ресурсов</span>
+            <strong>{state?.profile ?? "—"}</strong>
+          </li>
+          <li>
+            <span>Время работы</span>
+            <strong>{state ? `${Math.floor(state.uptimeSecs / 60)} мин` : "—"}</strong>
+          </li>
+        </ul>
+        <p className="note">
+          Настройки голоса, модели и разрешений пока редактируются в текущем
+          интерфейсе. Перенос без перезапуска — этап 4–5.
+        </p>
+      </Panel>
+      <Panel
+        title="Диагностика ядра"
+        icon={<Cpu size={16} />}
+        className="span-2"
+        aside={<StatusPill status={state?.core.status ?? "initializing"} compact />}
+      >
+        <pre className="diagnostics">{state?.core.diagnostics ?? "Диагностика недоступна."}</pre>
+        {state?.core.message ? <p className="note">Сообщение: {state.core.message}</p> : null}
+      </Panel>
+    </div>
+  );
+}
+
+const DATASET_SOURCES = [
+  {
+    domain: "task_history",
+    title: "История задач",
+    note: "Какие задачи выполнялись и чем закончились",
+  },
+  {
+    domain: "tool_results",
+    title: "Результаты инструментов",
+    note: "Успешные и неуспешные вызовы ToolBridge",
+  },
+  {
+    domain: "rules",
+    title: "Правила и коррекции",
+    note: "Подтверждённые пользователем поправки",
+  },
+  {
+    domain: "statistics",
+    title: "Статистика",
+    note: "Повторяемые сценарии и частота действий",
+  },
+];
+
+const PLANNED_SKILLS = [
+  "Выбор инструмента по контексту задачи",
+  "Повторение безопасных рутинных действий",
+  "Работа с файлами проекта без подсказок",
+  "Уточняющий вопрос вместо догадки",
+];
+
+const STAGES = [
+  {
+    title: "Сбор опыта",
+    note: "Только чтение существующих доменов памяти",
+  },
+  {
+    title: "Оценка качества",
+    note: "Сравнение с эталоном и отбраковка",
+  },
+  {
+    title: "Пробный прогон",
+    note: "Изолированно, без влияния на ответы",
+  },
+  {
+    title: "Закрепление или откат",
+    note: "Изменения принимаются только при выигрыше",
+  },
+];
+
+export function LearningPage({ state }: { state: SystemState | null }) {
+  const memory = state?.memory;
+  const counts = new Map(
+    (memory?.breakdown ?? []).map((item) => [item.domain, item.count]),
+  );
+  const datasetRecords = DATASET_SOURCES.reduce(
+    (sum, source) => sum + (counts.get(source.domain) ?? 0),
+    0,
+  );
+  const memoryReady = memory?.status === "ready";
+  const stateReady = state !== null;
+  const checks = [
+    {
+      title: "Память ядра",
+      ready: memoryReady,
+      note: memoryReady ? "доступна" : "нет",
+    },
+    {
+      title: "Журнал событий",
+      ready: stateReady,
+      note: stateReady ? "доступен" : "нет",
+    },
+    { title: "Оценка и откат", ready: false, note: "не реализованы" },
+    { title: "Политика данных", ready: false, note: "не утверждена" },
+  ];
+  const readyCount = checks.filter((check) => check.ready).length;
+  const learningStatus = state?.learning.status ?? "unavailable";
+
+  return (
+    <div className="stack">
+      <Panel
+        title="Автономное обучение"
+        icon={<GraduationCap size={16} />}
+        aside={<StatusPill status={learningStatus} compact />}
+      >
+        <div className="learning-lead">
+          <div className="learning-lead__icon">
+            <GraduationCap size={26} />
+          </div>
+          <div>
+            <h3>Этап 19 ещё не запущен</h3>
+            <p>
+              {state?.learning.note ??
+                "Контур обучения не реализован: ядро не собирает датасет, не меняет веса и не создаёт навыки."}
+            </p>
+            <div className="learning-lead__actions">
+              <button
+                type="button"
+                className="button button--primary"
+                disabled
+                title="Недоступно до реализации этапа 19"
+              >
+                Запустить обучение
+              </button>
+              <span className="note">
+                Кнопка станет активной только после появления оценки и отката.
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div className="metrics-pair metrics-pair--big">
+          <div>
+            <span className="big">0</span>
+            <span className="muted">навыков</span>
+          </div>
+          <div>
+            <span className="big">0</span>
+            <span className="muted">прогонов</span>
+          </div>
+          <div>
+            <span className="big">{datasetRecords}</span>
+            <span className="muted">записей-кандидатов</span>
+          </div>
+          <div>
+            <span className="big">
+              {readyCount}/{checks.length}
+            </span>
+            <span className="muted">критериев готово</span>
+          </div>
+        </div>
+      </Panel>
+
+      <div className="page-grid">
+        <Panel
+          title="Кандидаты в данные"
+          icon={<Database size={16} />}
+          className="span-2"
+        >
+          <div className="table-wrap">
+            <table className="memory-table">
+              <thead>
+                <tr>
+                  <th scope="col">Источник</th>
+                  <th scope="col">Что даёт</th>
+                  <th scope="col" className="memory-table__num">
+                    Записей сейчас
+                  </th>
+                  <th scope="col">Для обучения</th>
+                </tr>
+              </thead>
+              <tbody>
+                {DATASET_SOURCES.map((source) => (
+                  <tr key={source.domain}>
+                    <td>
+                      <strong>{source.title}</strong>
+                    </td>
+                    <td>
+                      <span className="muted">{source.note}</span>
+                    </td>
+                    <td className="memory-table__num mono">
+                      {counts.get(source.domain) ?? "—"}
+                    </td>
+                    <td>
+                      <span className="domain-state domain-state--off">
+                        не размечено
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="note">
+            Записи уже лежат в памяти, но датасетом не являются: нет разметки,
+            фильтра приватности и проверки качества. Оболочка не выдаёт их за
+            обучающую выборку.
+          </p>
+        </Panel>
+
+        <Panel title="Этапы контура" icon={<CircleDashed size={16} />}>
+          <ol className="learning-stages">
+            {STAGES.map((stage, index) => (
+              <li key={stage.title}>
+                <span className="learning-stages__index mono">
+                  {String(index + 1).padStart(2, "0")}
+                </span>
+                <div>
+                  <strong>{stage.title}</strong>
+                  <span>{stage.note}</span>
+                </div>
+                <span className="learning-stages__state">не начато</span>
+              </li>
+            ))}
+          </ol>
+        </Panel>
+
+        <Panel title="Планируемые навыки" icon={<Sparkles size={16} />}>
+          <ul className="learning-skills">
+            {PLANNED_SKILLS.map((skill) => (
+              <li key={skill}>
+                <CircleDashed size={14} aria-hidden="true" />
+                <span>{skill}</span>
+                <span className="learning-skills__state">0 %</span>
+              </li>
+            ))}
+          </ul>
+          <p className="note">
+            Проценты не нарисованы заранее: каждое значение будет считаться по
+            пройденным проверкам, а не по времени работы.
+          </p>
+        </Panel>
+
+        <Panel title="Критерии запуска" icon={<ListChecks size={16} />}>
+          <ul className="learning-checks">
+            {checks.map((check) => (
+              <li key={check.title}>
+                <span
+                  className={
+                    check.ready
+                      ? "learning-checks__mark learning-checks__mark--ok"
+                      : "learning-checks__mark"
+                  }
+                >
+                  {check.ready ? <Check size={13} /> : <X size={13} />}
+                </span>
+                <span>{check.title}</span>
+                <strong>{check.note}</strong>
+              </li>
+            ))}
+          </ul>
+          <p className="note">
+            Обучение не стартует, пока все четыре критерия не станут ready.
+          </p>
+        </Panel>
+
+        <Panel title="Безопасность" icon={<ShieldCheck size={16} />}>
+          <ul className="facts">
+            <li>
+              <span>Веса модели</span>
+              <strong>не меняются</strong>
+            </li>
+            <li>
+              <span>Сеть</span>
+              <strong>не используется</strong>
+            </li>
+            <li>
+              <span>Изменения</span>
+              <strong>только с откатом</strong>
+            </li>
+            <li>
+              <span>Запуск</span>
+              <strong>подтверждает человек</strong>
+            </li>
+          </ul>
+          <p className="note">
+            Автономность не означает бесконтрольность: обучение не сможет
+            обойти ToolBridge, отключить журнал или изменить собственные
+            разрешения.
+          </p>
+        </Panel>
+
+        <Panel title="Журнал обучения" icon={<Lock size={16} />}>
+          <div className="empty empty--page">
+            <Lock size={24} />
+            <strong>Записей нет</strong>
+            <span>
+              Обучение не запускалось, поэтому журнал пуст. Это фактическое
+              состояние, а не скрытая активность.
+            </span>
+          </div>
+          <p className="note">
+            Состояние контура: {statusLabel(learningStatus)}.
+          </p>
+        </Panel>
+      </div>
+
+      <Panel title="Границы раздела" icon={<Brain size={16} />}>
+        <div className="info-grid">
+          <div className="info">
+            <span className="info__label">Что уже есть</span>
+            <strong>Память и журнал</strong>
+            <p>
+              Домены памяти и события ядра доступны только для чтения — этого
+              достаточно для наблюдения, но не для обучения.
+            </p>
+          </div>
+          <div className="info">
+            <span className="info__label">Чего нет</span>
+            <strong>Датасет, оценка, откат</strong>
+            <p>
+              Без них любой прогон был бы необратимым изменением поведения без
+              доказательства пользы.
+            </p>
+          </div>
+          <div className="info">
+            <span className="info__label">Когда включится</span>
+            <strong>Этап 19</strong>
+            <p>
+              После появления воспроизводимого контура и решения по политике
+              данных. До этого раздел остаётся Unavailable.
+            </p>
+          </div>
+        </div>
+      </Panel>
+    </div>
+  );
+}
+
+export function MailPage() {
+  return (
+    <UnavailablePage
+      icon={<Mail size={28} />}
+      title="Почта не подключена"
+      note="В ядре нет интеграции с почтовым сервисом."
+      detail="Раздел включится после реализации OAuth-подключения, чтения писем и подтверждений отправки. До этого интерфейс не будет показывать демонстрационные письма."
+    />
+  );
+}
+
+export function CalendarPage() {
+  return (
+    <UnavailablePage
+      icon={<CalendarDays size={28} />}
+      title="Календарь не подключён"
+      note="Событий и расписания в ядре нет."
+      detail="Календарь-провайдер, синхронизация и напоминания требуют отдельной интеграции. Пока панель остаётся честно пустой."
+    />
+  );
+}
+
+export function NotesPage() {
+  return (
+    <UnavailablePage
+      icon={<NotebookPen size={28} />}
+      title="Заметки не подключены"
+      note="Отдельного хранилища заметок нет."
+      detail="Заметки нельзя подменять памятью A.L.I.C.E. без модели доменов и прав. Решение будет принято отдельно, без второй базы данных."
+    />
+  );
+}
+
+function modeLabel(mode: NonNullable<SystemState["ai"]["mode"]>): string {
+  switch (mode) {
+    case "local":
+      return "локальный";
+    case "remote":
+      return "удалённый";
+    case "unavailable":
+      return "недоступен";
+  }
+}

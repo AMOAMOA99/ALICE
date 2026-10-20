@@ -13,7 +13,7 @@
 // release, ни в debug. Для отладочного вывода используйте журнал в окне.
 #![windows_subsystem = "windows"]
 
-mod metrics;
+use alice_telemetry as metrics;
 
 use alice_ui::{audio, motion, theme, vision};
 // Путь к памяти и разбор профиля ресурсов — из composition root: одна

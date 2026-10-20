@@ -1,0 +1,16 @@
+[package]
+name = "alice-telemetry"
+description = "ALICE: фоновый сбор телеметрии (CPU, RAM, диски, GPU, память) для интерфейсов"
+version.workspace = true
+edition.workspace = true
+rust-version = "1.75"
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+alice-platform = { path = "../alice-platform" }
+alice-memory = { path = "../alice-memory" }
+alice-resources = { path = "../alice-resources" }
+
+[lints]
+workspace = true

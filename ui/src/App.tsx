@@ -1,0 +1,134 @@
+import { useCallback, useMemo, useState } from "react";
+import { bridge, isTauri } from "./lib/bridge";
+import { usePolled, useNow } from "./hooks/usePolled";
+import { useChat } from "./hooks/useChat";
+import { useVoice } from "./hooks/useVoice";
+import {
+  SECTION_SUBTITLES,
+  SECTION_TITLES,
+  type SectionId,
+} from "./navigation";
+import type { SystemState } from "./lib/types";
+import { Sidebar } from "./components/Sidebar";
+import { TopBar } from "./components/TopBar";
+import { CommandCenter } from "./pages/CommandCenter";
+import { ChatPage } from "./pages/ChatPage";
+import { TasksPage } from "./pages/TasksPage";
+import { MonitoringPage } from "./pages/MonitoringPage";
+import { EventsPage } from "./pages/EventsPage";
+import { MemoryPage } from "./pages/MemoryPage";
+import {
+  CalendarPage,
+  IntegrationsPage,
+  LearningPage,
+  MailPage,
+  ModelsPage,
+  NotesPage,
+  SettingsPage,
+  VisionPage,
+  VoicePage,
+} from "./pages/SystemPages";
+
+export function App() {
+  const [section, setSection] = useState<SectionId>("home");
+  const now = useNow(1000);
+
+  const system = usePolled(() => bridge.systemState(), 5000);
+  const telemetry = usePolled(() => bridge.telemetry(), 1000);
+  const events = usePolled(() => bridge.events(80), 2000);
+  const tasks = usePolled(() => bridge.tasks(), 5000);
+
+  const state = system.data;
+  const voice = useVoice(state?.voice.autoSpeak ?? null);
+  const chat = useChat(voice.speak);
+  const onNavigate = useCallback((next: SectionId) => setSection(next), []);
+
+  const page = useMemo(() => {
+    switch (section) {
+      case "home":
+        return (
+          <CommandCenter
+            state={state}
+            stateError={system.error}
+            telemetry={telemetry.data}
+            telemetryError={telemetry.error}
+            events={events.data ?? []}
+            tasks={tasks.data}
+            chat={chat}
+            voice={voice}
+            now={now}
+            onNavigate={onNavigate}
+          />
+        );
+      case "chat":
+        return <ChatPage chat={chat} voice={voice} />;
+      case "tasks":
+        return <TasksPage tasks={tasks.data} state={state} />;
+      case "monitoring":
+        return (
+          <MonitoringPage telemetry={telemetry.data} state={state} error={telemetry.error} />
+        );
+      case "events":
+        return <EventsPage events={events.data ?? []} />;
+      case "memory":
+        return <MemoryPage state={state} telemetry={telemetry.data} />;
+      case "voice":
+        return <VoicePage state={state} />;
+      case "learning":
+        return <LearningPage state={state} />;
+      case "vision":
+        return <VisionPage state={state} />;
+      case "models":
+        return <ModelsPage state={state} />;
+      case "integrations":
+        return <IntegrationsPage state={state} />;
+      case "settings":
+        return <SettingsPage state={state} />;
+      case "mail":
+        return <MailPage />;
+      case "calendar":
+        return <CalendarPage />;
+      case "notes":
+        return <NotesPage />;
+    }
+  }, [section, state, system.error, telemetry.data, telemetry.error, events.data, tasks.data, chat, voice, now, onNavigate]);
+
+  return (
+    <div className="shell">
+      <Sidebar
+        current={section}
+        onNavigate={onNavigate}
+        coreStatus={statusForSidebar(state, system.error)}
+        version={state?.version ?? null}
+      />
+      <div className="main">
+        <TopBar
+          title={SECTION_TITLES[section]}
+          subtitle={SECTION_SUBTITLES[section]}
+          state={state}
+          now={now}
+        />
+        {!isTauri() ? (
+          <div className="notice notice--warn" role="status">
+            <strong>Предпросмотр интерфейса.</strong> Окно открыто в браузере, а не в
+            оболочке Tauri: живые данные ядра недоступны, панели показывают
+            состояние «нет связи».
+          </div>
+        ) : null}
+        <main className="content" id="content">
+          {page}
+        </main>
+      </div>
+    </div>
+  );
+}
+
+function statusForSidebar(
+  state: SystemState | null,
+  error: string | null,
+): SystemState["core"]["status"] {
+  if (state) {
+    return state.core.status;
+  }
+  return error ? "failed" : "initializing";
+}
