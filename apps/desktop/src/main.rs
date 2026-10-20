@@ -79,6 +79,34 @@ struct MemoryState {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+struct MemoryEntryState {
+    id: i64,
+    category: String,
+    key: String,
+    value: String,
+    source: String,
+    created_at_ms: i64,
+    updated_at_ms: i64,
+    disabled: bool,
+}
+
+impl From<alice_memory::MemoryEntry> for MemoryEntryState {
+    fn from(entry: alice_memory::MemoryEntry) -> Self {
+        Self {
+            id: entry.id,
+            category: entry.category,
+            key: entry.key,
+            value: entry.value,
+            source: entry.source,
+            created_at_ms: entry.created_at_ms,
+            updated_at_ms: entry.updated_at_ms,
+            disabled: entry.disabled,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct VisionState {
     status: &'static str,
     uia: bool,
@@ -804,7 +832,13 @@ fn main() {
             events,
             tasks,
             send_command,
-            synthesize_speech
+            synthesize_speech,
+            memory_entries,
+            memory_remember,
+            memory_forget,
+            memory_set_entry_disabled,
+            memory_set_domain,
+            memory_export_json
         ])
         .run(tauri::generate_context!());
 
@@ -963,6 +997,179 @@ fn find_silero_model() -> Option<PathBuf> {
         .iter()
         .map(|name| dir.join(name))
         .find(|path| path.is_file())
+}
+
+fn memory_entries_from_db(
+    db: &alice_memory::MemoryDb,
+    query: Option<&str>,
+    category: Option<&str>,
+    include_disabled: bool,
+    limit: usize,
+) -> Result<Vec<MemoryEntryState>, String> {
+    let category = category.filter(|value| !value.trim().is_empty());
+    let entries = db
+        .entries(category, include_disabled)
+        .map_err(|error| format!("Записи памяти: {error}"))?;
+    let needle = query.unwrap_or_default().trim().to_lowercase();
+    let mut items: Vec<MemoryEntryState> = entries
+        .into_iter()
+        .filter(|entry| {
+            needle.is_empty()
+                || entry.key.to_lowercase().contains(&needle)
+                || entry.value.to_lowercase().contains(&needle)
+                || entry.source.to_lowercase().contains(&needle)
+        })
+        .map(MemoryEntryState::from)
+        .collect();
+    items.sort_by(|left, right| {
+        right
+            .updated_at_ms
+            .cmp(&left.updated_at_ms)
+            .then_with(|| right.id.cmp(&left.id))
+    });
+    items.truncate(limit.clamp(1, 500));
+    Ok(items)
+}
+
+#[tauri::command]
+fn memory_entries(
+    state: State<'_, Arc<Desktop>>,
+    query: Option<String>,
+    category: Option<String>,
+    include_disabled: Option<bool>,
+    limit: Option<usize>,
+) -> Result<Vec<MemoryEntryState>, String> {
+    let desktop = state.inner();
+    let db = alice_memory::MemoryDb::open(&desktop.memory_path)
+        .map_err(|error| format!("База памяти недоступна: {error}"))?;
+    memory_entries_from_db(
+        &db,
+        query.as_deref(),
+        category.as_deref(),
+        include_disabled.unwrap_or(false),
+        limit.unwrap_or(200),
+    )
+}
+
+#[tauri::command]
+fn memory_remember(
+    state: State<'_, Arc<Desktop>>,
+    category: String,
+    key: String,
+    value: String,
+) -> Result<MemoryEntryState, String> {
+    let desktop = state.inner();
+    let db = alice_memory::MemoryDb::open(&desktop.memory_path)
+        .map_err(|error| format!("База памяти недоступна: {error}"))?;
+    db.remember(&category, &key, &value, "command-center")
+        .map_err(|error| format!("Не удалось сохранить запись: {error}"))?;
+    let entry = db
+        .recall(&category, &key)
+        .map_err(|error| format!("Запись сохранена, но не прочитана: {error}"))?
+        .ok_or_else(|| "Запись исчезла после сохранения".to_string())?;
+    desktop.event(
+        "memory_entry_saved",
+        "memory",
+        format!("Сохранена запись {category}/{key}"),
+        "info",
+    );
+    Ok(entry.into())
+}
+
+#[tauri::command]
+fn memory_forget(state: State<'_, Arc<Desktop>>, id: i64) -> Result<bool, String> {
+    let desktop = state.inner();
+    let db = alice_memory::MemoryDb::open(&desktop.memory_path)
+        .map_err(|error| format!("База памяти недоступна: {error}"))?;
+    let removed = db
+        .forget_entry(id)
+        .map_err(|error| format!("Не удалось удалить запись: {error}"))?;
+    if removed {
+        desktop.event(
+            "memory_entry_forgotten",
+            "memory",
+            format!("Удалена запись памяти id={id}"),
+            "warn",
+        );
+    }
+    Ok(removed)
+}
+
+#[tauri::command]
+fn memory_set_entry_disabled(
+    state: State<'_, Arc<Desktop>>,
+    id: i64,
+    disabled: bool,
+) -> Result<bool, String> {
+    let desktop = state.inner();
+    let db = alice_memory::MemoryDb::open(&desktop.memory_path)
+        .map_err(|error| format!("База памяти недоступна: {error}"))?;
+    let changed = db
+        .set_entry_disabled(id, disabled)
+        .map_err(|error| format!("Не удалось изменить запись: {error}"))?;
+    if changed {
+        desktop.event(
+            "memory_entry_toggled",
+            "memory",
+            format!(
+                "Запись памяти id={id} {}",
+                if disabled {
+                    "отключена"
+                } else {
+                    "включена"
+                }
+            ),
+            "info",
+        );
+    }
+    Ok(changed)
+}
+
+#[tauri::command]
+fn memory_set_domain(
+    state: State<'_, Arc<Desktop>>,
+    domain: String,
+    enabled: bool,
+) -> Result<bool, String> {
+    let domain = alice_memory::Domain::parse(&domain)
+        .map_err(|error| format!("Неизвестный домен памяти: {error}"))?;
+    if domain == alice_memory::Domain::Settings {
+        return Err("Домен settings системный: его нельзя отключать из оболочки".to_string());
+    }
+    let desktop = state.inner();
+    let db = alice_memory::MemoryDb::open(&desktop.memory_path)
+        .map_err(|error| format!("База памяти недоступна: {error}"))?;
+    if enabled {
+        db.enable_domain(domain)
+            .map_err(|error| format!("Не удалось включить домен: {error}"))?;
+    } else {
+        db.disable_domain(domain)
+            .map_err(|error| format!("Не удалось отключить домен: {error}"))?;
+    }
+    desktop.event(
+        "memory_domain_changed",
+        "memory",
+        format!(
+            "Домен {} {}",
+            domain.as_str(),
+            if enabled {
+                "включён"
+            } else {
+                "отключён"
+            }
+        ),
+        "info",
+    );
+    Ok(true)
+}
+
+#[tauri::command]
+fn memory_export_json(state: State<'_, Arc<Desktop>>) -> Result<String, String> {
+    let desktop = state.inner();
+    let db = alice_memory::MemoryDb::open(&desktop.memory_path)
+        .map_err(|error| format!("База памяти недоступна: {error}"))?;
+    db.export_json()
+        .map_err(|error| format!("Не удалось экспортировать память: {error}"))
 }
 
 fn memory_snapshot(path: &std::path::Path) -> MemoryState {
@@ -1145,6 +1352,59 @@ mod tests {
             panic!("домен заметок");
         };
         assert_eq!(notes.count, 1);
+        assert!(started.elapsed() < TEST_TIMEOUT);
+    }
+
+    #[test]
+    fn memory_entries_supports_search_filter_and_limit() {
+        let started = Instant::now();
+        let Ok(dir) = tempfile::tempdir() else {
+            panic!("временный каталог");
+        };
+        let path = dir.path().join("memory.sqlite");
+        let Ok(db) = alice_memory::MemoryDb::open(&path) else {
+            panic!("база памяти");
+        };
+        assert!(db
+            .remember(alice_memory::CATEGORY_PREFERENCES, "theme", "dark", "test")
+            .is_ok());
+        assert!(db
+            .remember(
+                alice_memory::CATEGORY_PREFERENCES,
+                "language",
+                "Russian",
+                "test"
+            )
+            .is_ok());
+        let Ok(browser_id) = db.remember(alice_memory::CATEGORY_APPS, "browser", "firefox", "test")
+        else {
+            panic!("запись приложения");
+        };
+        assert!(db.set_entry_disabled(browser_id, true).is_ok());
+
+        let Ok(visible) = memory_entries_from_db(&db, None, None, false, 10) else {
+            panic!("видимые записи");
+        };
+        assert_eq!(visible.len(), 2);
+
+        let Ok(found) = memory_entries_from_db(&db, Some("RUS"), Some("preferences"), false, 10)
+        else {
+            panic!("поиск по значению");
+        };
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].value, "Russian");
+
+        let Ok(hidden) = memory_entries_from_db(&db, Some("firefox"), Some("apps"), true, 10)
+        else {
+            panic!("поиск отключённой записи");
+        };
+        assert_eq!(hidden.len(), 1);
+        assert!(hidden[0].disabled);
+
+        let Ok(limited) = memory_entries_from_db(&db, None, None, true, 1) else {
+            panic!("лимит записей");
+        };
+        assert_eq!(limited.len(), 1);
         assert!(started.elapsed() < TEST_TIMEOUT);
     }
 }

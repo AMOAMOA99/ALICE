@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   AppEvent,
   CommandResult,
+  MemoryEntry,
   SpeechAudio,
   SystemState,
   TasksSnapshot,
@@ -47,4 +48,24 @@ export const bridge = {
     call<CommandResult>("send_command", { text }),
   synthesizeSpeech: (text: string, voice?: string): Promise<SpeechAudio> =>
     call<SpeechAudio>("synthesize_speech", voice ? { text, voice } : { text }),
+  memoryEntries: (options: {
+    query?: string;
+    category?: string;
+    includeDisabled?: boolean;
+    limit?: number;
+  } = {}): Promise<MemoryEntry[]> =>
+    call<MemoryEntry[]>("memory_entries", options),
+  memoryRemember: (
+    category: string,
+    key: string,
+    value: string,
+  ): Promise<MemoryEntry> =>
+    call<MemoryEntry>("memory_remember", { category, key, value }),
+  memoryForget: (id: number): Promise<boolean> =>
+    call<boolean>("memory_forget", { id }),
+  memorySetEntryDisabled: (id: number, disabled: boolean): Promise<boolean> =>
+    call<boolean>("memory_set_entry_disabled", { id, disabled }),
+  memorySetDomain: (domain: string, enabled: boolean): Promise<boolean> =>
+    call<boolean>("memory_set_domain", { domain, enabled }),
+  memoryExportJson: (): Promise<string> => call<string>("memory_export_json"),
 };

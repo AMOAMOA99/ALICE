@@ -114,7 +114,15 @@ impl MemoryDb {
         source: &str,
     ) -> Result<i64, DbError> {
         validate_category(category)?;
-        self.ensure_domain_enabled(Domain::Preferences)?;
+        // rules живут в той же таблице, но у них отдельный домен. Раньше
+        // отключение rules не мешало писать правила: проверялись только
+        // preferences. Теперь проверяется домен самой категории.
+        let domain = if category == CATEGORY_RULES {
+            Domain::Rules
+        } else {
+            Domain::Preferences
+        };
+        self.ensure_domain_enabled(domain)?;
         let now = now_millis();
         let conn = self.lock();
         let existing: Option<(i64, String)> = conn
@@ -284,6 +292,8 @@ impl MemoryDb {
 #[cfg(test)]
 mod tests {
     #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
+    use std::time::{Duration, Instant};
+
     use super::*;
 
     #[test]
@@ -332,6 +342,24 @@ mod tests {
         let db = MemoryDb::open_in_memory().unwrap();
         assert!(db.remember("bogus", "k", "v", "test").is_err());
         assert!(db.entries(Some("bogus"), false).is_err());
+    }
+
+    #[test]
+    fn rules_domain_gates_rules_category_only() {
+        let started = Instant::now();
+        let db = MemoryDb::open_in_memory().unwrap();
+        db.disable_domain(Domain::Rules).unwrap();
+        assert!(db
+            .remember(CATEGORY_RULES, "be_polite", "true", "test")
+            .is_err());
+        assert!(db
+            .remember(CATEGORY_PREFERENCES, "theme", "dark", "test")
+            .is_ok());
+        db.enable_domain(Domain::Rules).unwrap();
+        assert!(db
+            .remember(CATEGORY_RULES, "be_polite", "true", "test")
+            .is_ok());
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     #[test]

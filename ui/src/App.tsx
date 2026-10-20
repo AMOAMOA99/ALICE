@@ -71,7 +71,13 @@ export function App() {
       case "events":
         return <EventsPage events={events.data ?? []} />;
       case "memory":
-        return <MemoryPage state={state} telemetry={telemetry.data} />;
+        return (
+          <MemoryPage
+            state={state}
+            telemetry={telemetry.data}
+            onRefresh={system.refresh}
+          />
+        );
       case "voice":
         return <VoicePage state={state} />;
       case "learning":
@@ -91,7 +97,20 @@ export function App() {
       case "notes":
         return <NotesPage />;
     }
-  }, [section, state, system.error, telemetry.data, telemetry.error, events.data, tasks.data, chat, voice, now, onNavigate]);
+  }, [
+    section,
+    state,
+    system.error,
+    system.refresh,
+    telemetry.data,
+    telemetry.error,
+    events.data,
+    tasks.data,
+    chat,
+    voice,
+    now,
+    onNavigate,
+  ]);
 
   return (
     <div className="shell">

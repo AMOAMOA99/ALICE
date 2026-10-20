@@ -1,6 +1,28 @@
-import { Brain, Database, HardDrive, Layers, ShieldCheck } from "lucide-react";
+import {
+  useCallback,
+  useEffect,
+  useState,
+  type FormEvent,
+} from "react";
+import {
+  Brain,
+  Database,
+  HardDrive,
+  Layers,
+  Plus,
+  RefreshCw,
+  Search,
+  ShieldCheck,
+  Trash2,
+} from "lucide-react";
+import { bridge } from "../lib/bridge";
 import { formatBytes, statusLabel } from "../lib/format";
-import type { MemoryDomain, SystemState, Telemetry } from "../lib/types";
+import type {
+  MemoryDomain,
+  MemoryEntry,
+  SystemState,
+  Telemetry,
+} from "../lib/types";
 import { Panel, StatusPill } from "../components/Panel";
 
 const DOMAIN_LABELS: Record<
@@ -37,6 +59,18 @@ const DOMAIN_LABELS: Record<
   },
 };
 
+const CATEGORY_LABELS: Record<string, string> = {
+  preferences: "Предпочтения",
+  projects: "Проекты",
+  abbreviations: "Сокращения",
+  rules: "Правила",
+  apps: "Приложения",
+  interaction: "Взаимодействие",
+  experience: "Опыт",
+};
+
+const CATEGORY_OPTIONS = Object.entries(CATEGORY_LABELS);
+
 function domainInfo(domain: MemoryDomain) {
   return (
     DOMAIN_LABELS[domain.domain] ?? {
@@ -46,17 +80,243 @@ function domainInfo(domain: MemoryDomain) {
   );
 }
 
+function categoryLabel(category: string): string {
+  return CATEGORY_LABELS[category] ?? category;
+}
+
+function formatWhen(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) {
+    return "—";
+  }
+  return new Date(value).toLocaleString("ru-RU", {
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+interface MemoryFilters {
+  query: string;
+  category: string;
+  includeDisabled: boolean;
+}
+
+const INITIAL_FILTERS: MemoryFilters = {
+  query: "",
+  category: "",
+  includeDisabled: false,
+};
+
 export function MemoryPage({
   state,
   telemetry,
+  onRefresh,
 }: {
   state: SystemState | null;
   telemetry: Telemetry | null;
+  onRefresh?: () => void;
 }) {
   const memory = state?.memory;
   const rows = memory?.breakdown ?? [];
   const total = memory?.entries ?? 0;
   const active = rows.filter((row) => !row.disabled).length;
+
+  const [filters, setFilters] = useState<MemoryFilters>(INITIAL_FILTERS);
+  const [queryDraft, setQueryDraft] = useState("");
+  const [categoryDraft, setCategoryDraft] = useState("");
+  const [entries, setEntries] = useState<MemoryEntry[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [draft, setDraft] = useState({
+    category: "preferences",
+    key: "",
+    value: "",
+  });
+
+  const loadEntries = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const data = await bridge.memoryEntries({
+        query: filters.query,
+        category: filters.category,
+        includeDisabled: filters.includeDisabled,
+        limit: 200,
+      });
+      setEntries(data);
+    } catch (cause) {
+      setError(
+        cause instanceof Error ? cause.message : "Не удалось прочитать память",
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, [filters]);
+
+  useEffect(() => {
+    void loadEntries();
+  }, [loadEntries]);
+
+  const submitSearch = (event: FormEvent) => {
+    event.preventDefault();
+    setNotice(null);
+    setFilters({
+      query: queryDraft.trim(),
+      category: categoryDraft,
+      includeDisabled: filters.includeDisabled,
+    });
+  };
+
+  const resetSearch = () => {
+    setQueryDraft("");
+    setCategoryDraft("");
+    setNotice(null);
+    setFilters(INITIAL_FILTERS);
+  };
+
+  const toggleIncludeDisabled = () => {
+    setNotice(null);
+    setFilters((current) => ({
+      ...current,
+      includeDisabled: !current.includeDisabled,
+    }));
+  };
+
+  const submitEntry = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!draft.key.trim() || !draft.value.trim() || busy) {
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const saved = await bridge.memoryRemember(
+        draft.category,
+        draft.key.trim(),
+        draft.value.trim(),
+      );
+      setDraft((current) => ({ ...current, key: "", value: "" }));
+      setNotice(
+        `Запись «${saved.key}» сохранена. Если она не подходит под фильтр, сбросьте поиск.`,
+      );
+      await loadEntries();
+      onRefresh?.();
+    } catch (cause) {
+      setError(
+        cause instanceof Error ? cause.message : "Не удалось сохранить запись",
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const forgetEntry = async (entry: MemoryEntry) => {
+    if (
+      !window.confirm(
+        `Удалить запись «${entry.key}» из категории «${categoryLabel(entry.category)}»?`,
+      )
+    ) {
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const removed = await bridge.memoryForget(entry.id);
+      if (removed) {
+        setNotice(`Запись «${entry.key}» удалена.`);
+        await loadEntries();
+        onRefresh?.();
+      } else {
+        setError("Запись уже удалена или не найдена.");
+      }
+    } catch (cause) {
+      setError(
+        cause instanceof Error ? cause.message : "Не удалось удалить запись",
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const toggleEntry = async (entry: MemoryEntry) => {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const changed = await bridge.memorySetEntryDisabled(
+        entry.id,
+        !entry.disabled,
+      );
+      if (changed) {
+        setNotice(
+          `Запись «${entry.key}» ${entry.disabled ? "возвращена" : "скрыта"}.`,
+        );
+        await loadEntries();
+        onRefresh?.();
+      } else {
+        setError("Запись не найдена.");
+      }
+    } catch (cause) {
+      setError(
+        cause instanceof Error ? cause.message : "Не удалось изменить запись",
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const toggleDomain = async (domain: MemoryDomain) => {
+    const info = domainInfo(domain);
+    if (
+      !domain.disabled &&
+      !window.confirm(
+        `Отключить домен «${info.title}»? Записи останутся, но новые писаться не будут.`,
+      )
+    ) {
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await bridge.memorySetDomain(domain.domain, domain.disabled);
+      setNotice(
+        `Домен «${info.title}» ${domain.disabled ? "включён" : "отключён"}.`,
+      );
+      onRefresh?.();
+    } catch (cause) {
+      setError(
+        cause instanceof Error ? cause.message : "Не удалось изменить домен",
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const copyExport = async () => {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const json = await bridge.memoryExportJson();
+      if (!navigator.clipboard) {
+        throw new Error("Буфер обмена недоступен в этом окне");
+      }
+      await navigator.clipboard.writeText(json);
+      setNotice("JSON памяти скопирован в буфер обмена.");
+    } catch (cause) {
+      setError(
+        cause instanceof Error ? cause.message : "Не удалось экспортировать",
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
     <div className="stack">
@@ -79,7 +339,9 @@ export function MemoryPage({
             <span className="muted">размер базы</span>
           </div>
           <div>
-            <span className="big">{memory ? `${active}/${rows.length || 0}` : "—"}</span>
+            <span className="big">
+              {memory ? `${active}/${rows.length || 0}` : "—"}
+            </span>
             <span className="muted">активных доменов</span>
           </div>
         </div>
@@ -104,6 +366,7 @@ export function MemoryPage({
                   </th>
                   <th scope="col">Доля</th>
                   <th scope="col">Состояние</th>
+                  <th scope="col">Управление</th>
                 </tr>
               </thead>
               <tbody>
@@ -121,10 +384,7 @@ export function MemoryPage({
                       <td className="memory-table__num mono">{row.count}</td>
                       <td>
                         <div className="memory-share">
-                          <span
-                            className="memory-share__bar"
-                            aria-hidden="true"
-                          >
+                          <span className="memory-share__bar" aria-hidden="true">
                             <span style={{ width: `${share * 100}%` }} />
                           </span>
                           <span className="mono">
@@ -143,6 +403,20 @@ export function MemoryPage({
                           {row.disabled ? "отключён" : "активен"}
                         </span>
                       </td>
+                      <td>
+                        {row.domain === "settings" ? (
+                          <span className="muted">системный</span>
+                        ) : (
+                          <button
+                            type="button"
+                            className="link"
+                            disabled={busy}
+                            onClick={() => void toggleDomain(row)}
+                          >
+                            {row.disabled ? "включить" : "отключить"}
+                          </button>
+                        )}
+                      </td>
                     </tr>
                   );
                 })}
@@ -159,6 +433,225 @@ export function MemoryPage({
             </span>
           </div>
         )}
+      </Panel>
+
+      <Panel
+        title="Записи памяти"
+        icon={<Database size={16} />}
+        aside={
+          <div className="memory-panel-tools">
+            <span className="tag mono">{entries.length}</span>
+            <button
+              type="button"
+              className="link"
+              disabled={busy}
+              onClick={() => void copyExport()}
+            >
+              экспорт JSON
+            </button>
+          </div>
+        }
+      >
+        <form className="memory-toolbar" onSubmit={submitSearch}>
+          <label className="memory-search">
+            <Search size={14} aria-hidden="true" />
+            <input
+              value={queryDraft}
+              onChange={(event) => setQueryDraft(event.target.value)}
+              placeholder="Ключ, значение или источник"
+              aria-label="Поиск по памяти"
+            />
+          </label>
+          <select
+            value={categoryDraft}
+            onChange={(event) => setCategoryDraft(event.target.value)}
+            aria-label="Категория памяти"
+          >
+            <option value="">Все категории</option>
+            {CATEGORY_OPTIONS.map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </select>
+          <label className="memory-check">
+            <input
+              type="checkbox"
+              checked={filters.includeDisabled}
+              onChange={toggleIncludeDisabled}
+            />
+            отключённые
+          </label>
+          <button type="submit" className="button button--primary" disabled={loading}>
+            Найти
+          </button>
+          <button
+            type="button"
+            className="button"
+            disabled={loading}
+            onClick={resetSearch}
+          >
+            Сброс
+          </button>
+          <button
+            type="button"
+            className="button"
+            disabled={loading}
+            onClick={() => void loadEntries()}
+          >
+            <RefreshCw size={13} /> Обновить
+          </button>
+        </form>
+
+        <details className="memory-add">
+          <summary>
+            <Plus size={14} /> Добавить запись
+          </summary>
+          <form className="memory-add__form" onSubmit={submitEntry}>
+            <select
+              value={draft.category}
+              onChange={(event) =>
+                setDraft((current) => ({
+                  ...current,
+                  category: event.target.value,
+                }))
+              }
+              aria-label="Категория новой записи"
+            >
+              {CATEGORY_OPTIONS.map(([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
+            </select>
+            <input
+              value={draft.key}
+              onChange={(event) =>
+                setDraft((current) => ({ ...current, key: event.target.value }))
+              }
+              placeholder="Ключ"
+              aria-label="Ключ новой записи"
+              required
+            />
+            <input
+              value={draft.value}
+              onChange={(event) =>
+                setDraft((current) => ({
+                  ...current,
+                  value: event.target.value,
+                }))
+              }
+              placeholder="Значение"
+              aria-label="Значение новой записи"
+              required
+            />
+            <button type="submit" className="button" disabled={busy}>
+              Сохранить
+            </button>
+          </form>
+        </details>
+
+        {error ? (
+          <div className="notice notice--error" role="alert">
+            {error}
+          </div>
+        ) : null}
+        {notice ? (
+          <div className="notice notice--ok" role="status">
+            {notice}
+          </div>
+        ) : null}
+
+        {loading ? (
+          <div className="empty">
+            <RefreshCw size={20} />
+            <strong>Читаю память</strong>
+            <span>Запрос к SQLite выполняется, данные не подменяются.</span>
+          </div>
+        ) : entries.length > 0 ? (
+          <div className="table-wrap">
+            <table className="memory-table memory-table--entries">
+              <thead>
+                <tr>
+                  <th scope="col">Категория</th>
+                  <th scope="col">Ключ</th>
+                  <th scope="col">Значение</th>
+                  <th scope="col">Обновлено</th>
+                  <th scope="col">Источник</th>
+                  <th scope="col">Состояние</th>
+                  <th scope="col">Действия</th>
+                </tr>
+              </thead>
+              <tbody>
+                {entries.map((entry) => (
+                  <tr key={entry.id}>
+                    <td>
+                      <span className="tag">{categoryLabel(entry.category)}</span>
+                    </td>
+                    <td className="mono memory-entry-key">{entry.key}</td>
+                    <td>
+                      <span className="memory-value" title={entry.value}>
+                        {entry.value}
+                      </span>
+                    </td>
+                    <td className="mono memory-when">
+                      {formatWhen(entry.updatedAtMs)}
+                    </td>
+                    <td>
+                      <span className="memory-source">{entry.source}</span>
+                    </td>
+                    <td>
+                      <span
+                        className={
+                          entry.disabled
+                            ? "domain-state domain-state--off"
+                            : "domain-state"
+                        }
+                      >
+                        {entry.disabled ? "скрыта" : "активна"}
+                      </span>
+                    </td>
+                    <td>
+                      <div className="memory-actions">
+                        <button
+                          type="button"
+                          className="link"
+                          disabled={busy}
+                          onClick={() => void toggleEntry(entry)}
+                        >
+                          {entry.disabled ? "вернуть" : "скрыть"}
+                        </button>
+                        <button
+                          type="button"
+                          className="link link--danger"
+                          disabled={busy}
+                          onClick={() => void forgetEntry(entry)}
+                        >
+                          <Trash2 size={12} /> удалить
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="empty empty--page">
+            <Database size={24} />
+            <strong>Записей не найдено</strong>
+            <span>
+              {filters.query || filters.category
+                ? "Под текущий фильтр ничего не подходит. Сбросьте поиск или измените категорию."
+                : "Долговременная память пока пуста. Добавьте запись или дайте A.L.I.C.E. задачу."}
+            </span>
+          </div>
+        )}
+        <p className="note">
+          Показаны до 200 записей ключ-значение, сначала недавно изменённые.
+          Поиск идёт по ключу, значению и источнику без учёта регистра; заметки,
+          история задач и статистика видны в таблице доменов выше.
+        </p>
       </Panel>
 
       <div className="page-grid">
@@ -179,7 +672,8 @@ export function MemoryPage({
           </ul>
           <p className="note">
             В таблице только реальные домены alice-memory. Отключение домена
-            выполняется в ядре, а оболочка показывает фактическое состояние.
+            останавливает новые записи, но не удаляет существующие; удаление
+            записи необратимо.
           </p>
         </Panel>
 

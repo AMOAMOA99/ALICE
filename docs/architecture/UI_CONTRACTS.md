@@ -25,6 +25,12 @@ Tauri-оболочки (`apps/desktop`) для React-интерфейса (`ui/`
 | `tasks` | — | `TasksSnapshot` |
 | `send_command` | `{ text: string }` | `CommandResult` |
 | `synthesize_speech` | `{ text: string, voice?: string }` | `SpeechAudio` |
+| `memory_entries` | `{ query?, category?, includeDisabled?, limit? }` | `MemoryEntry[]` |
+| `memory_remember` | `{ category, key, value }` | `MemoryEntry` |
+| `memory_forget` | `{ id }` | `boolean` |
+| `memory_set_entry_disabled` | `{ id, disabled }` | `boolean` |
+| `memory_set_domain` | `{ domain, enabled }` | `boolean` |
+| `memory_export_json` | — | `string` (JSON) |
 
 События Tauri (push) не используются в первой версии: интерфейс опрашивает
 снимки с разными интервалами (телеметрия 1 с, события 2 с, состояние 5 с).
@@ -176,6 +182,31 @@ interface CommandResult {
 `send_command` вызывает `alice_runtime::Runtime::ask` в
 `spawn_blocking`; модель запускается при первом запросе. Долгий запрос не
 блокирует окно. Отмена запроса — этап 5.
+
+## MemoryEntry
+
+```ts
+interface MemoryEntry {
+  id: number;
+  category: string;       // preferences, projects, abbreviations, rules, apps,
+                          // interaction, experience
+  key: string;
+  value: string;
+  source: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+  disabled: boolean;      // скрыта из рабочих выборок, но хранится
+}
+```
+
+`memory_entries` читает `memory_entries` SQLite, фильтрует по ключу/значению/
+источнику без учёта регистра и сортирует по `updatedAtMs` (сначала новые).
+Лимит — 1…500, по умолчанию 200. `memory_remember` пишет источник
+`command-center`; `memory_forget` удаляет навсегда; `memory_set_entry_disabled`
+только скрывает/возвращает запись. `memory_set_domain` не даёт отключать
+системный домен `settings`; остальные домены можно выключить, новые записи
+перестанут писаться, старые сохранятся. Экспорт возвращает JSON
+`alice.memory.snapshot.v1`; импорт из UI не вызывается.
 
 ## SpeechAudio
 

@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/alice-core", "crates/alice-cli", "crates/alice-events", "crates/alice-modules", "crates/alice-services", "crates/alice-tasks", "crates/alice-tools", "crates/alice-resources", "crates/alice-telemetry", "crates/alice-fault", "crates/alice-memory", "crates/alice-intent", "crates/alice-plugins", "crates/alice-platform", "crates/alice-ai", "crates/alice-voice", "crates/alice-autonomy", "crates/alice-security", "crates/alice-runtime", "crates/alice-ui", "apps/desktop"]
 
 [workspace.package]
-version = "0.8.0"
+version = "0.9.0"
 edition = "2021"
 rust-version = "1.75"
 license = "MIT"
@@ -22,9 +22,9 @@ thiserror = "1"
 async-trait = "0.1"
 rusqlite = { version = "0.40", features = ["bundled"] }
 
-# Жёсткие правила кода ядра (docs/CONTRIBUTING.md)
-# `deny` (а не `forbid`) — исключение ровно для одного модуля FFI:
-# crates/alice-platform/src/windows/win32.rs, см. ADR-0008.
+# Р–С‘СЃС‚РєРёРµ РїСЂР°РІРёР»Р° РєРѕРґР° СЏРґСЂР° (docs/CONTRIBUTING.md)
+# `deny` (Р° РЅРµ `forbid`) вЂ” РёСЃРєР»СЋС‡РµРЅРёРµ СЂРѕРІРЅРѕ РґР»СЏ РѕРґРЅРѕРіРѕ РјРѕРґСѓР»СЏ FFI:
+# crates/alice-platform/src/windows/win32.rs, СЃРј. ADR-0008.
 [workspace.lints.rust]
 unsafe_code = "deny"
 missing_docs = "warn"
@@ -35,8 +35,8 @@ expect_used = "warn"
 
 
 [profile.release]
-# Полный LTO + удаление символов заметно уменьшают exe: код egui и
-# llama-клиента иначе тащит отладочные имена и неиспользуемые копии.
+# РџРѕР»РЅС‹Р№ LTO + СѓРґР°Р»РµРЅРёРµ СЃРёРјРІРѕР»РѕРІ Р·Р°РјРµС‚РЅРѕ СѓРјРµРЅСЊС€Р°СЋС‚ exe: РєРѕРґ egui Рё
+# llama-РєР»РёРµРЅС‚Р° РёРЅР°С‡Рµ С‚Р°С‰РёС‚ РѕС‚Р»Р°РґРѕС‡РЅС‹Рµ РёРјРµРЅР° Рё РЅРµРёСЃРїРѕР»СЊР·СѓРµРјС‹Рµ РєРѕРїРёРё.
 lto = "fat"
 codegen-units = 1
 strip = true

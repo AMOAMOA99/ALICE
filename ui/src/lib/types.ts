@@ -41,6 +41,17 @@ export interface MemoryDomain {
   disabled: boolean;
 }
 
+export interface MemoryEntry {
+  id: number;
+  category: string;
+  key: string;
+  value: string;
+  source: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+  disabled: boolean;
+}
+
 export interface MemoryStatus {
   status: Status;
   domains: number | null;

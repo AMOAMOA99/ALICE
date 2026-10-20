@@ -199,15 +199,20 @@ impl MemoryDb {
     pub fn overview(&self) -> Result<Vec<DomainOverview>, DbError> {
         let mut out = Vec::new();
         for domain in Domain::all() {
-            let table = match domain {
-                Domain::Preferences | Domain::Rules => "memory_entries",
-                other => other.as_str(),
+            // preferences и rules живут в одной таблице memory_entries.
+            // Раньше оба домена считали всю таблицу и одна запись удваивала
+            // итог. Разделяем по категории, чтобы отчёт был честным.
+            let (table, filter) = match domain {
+                Domain::Preferences => ("memory_entries", " WHERE domain != 'rules'"),
+                Domain::Rules => ("memory_entries", " WHERE domain = 'rules'"),
+                other => (other.as_str(), ""),
             };
             let conn = self.lock();
-            let count: i64 =
-                conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
-                    row.get(0)
-                })?;
+            let count: i64 = conn.query_row(
+                &format!("SELECT COUNT(*) FROM {table}{filter}"),
+                [],
+                |row| row.get(0),
+            )?;
             drop(conn);
             out.push(DomainOverview {
                 domain: domain.as_str().to_string(),
@@ -516,8 +521,10 @@ impl MemoryDb {
 #[cfg(test)]
 mod tests {
     #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
+    use std::time::{Duration, Instant};
+
     use super::*;
-    use crate::long_term::CATEGORY_PREFERENCES;
+    use crate::long_term::{CATEGORY_PREFERENCES, CATEGORY_RULES};
 
     #[test]
     fn disabled_category_blocks_writes_but_not_reads() {
@@ -548,6 +555,26 @@ mod tests {
         assert_eq!(prefs.count, 1);
         let notes = ov.iter().find(|d| d.domain == "notes").unwrap();
         assert_eq!(notes.count, 1);
+    }
+
+    #[test]
+    fn overview_does_not_double_count_memory_entries() {
+        let started = Instant::now();
+        let db = MemoryDb::open_in_memory().unwrap();
+        db.remember(CATEGORY_PREFERENCES, "theme", "dark", "test")
+            .unwrap();
+        db.remember(CATEGORY_RULES, "be_polite", "true", "test")
+            .unwrap();
+        let overview = db.overview().unwrap();
+        let preferences = overview
+            .iter()
+            .find(|item| item.domain == "preferences")
+            .unwrap();
+        let rules = overview.iter().find(|item| item.domain == "rules").unwrap();
+        assert_eq!(preferences.count, 1);
+        assert_eq!(rules.count, 1);
+        assert_eq!(overview.iter().map(|item| item.count).sum::<i64>(), 2);
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     #[test]
