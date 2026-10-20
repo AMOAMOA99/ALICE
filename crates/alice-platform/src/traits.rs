@@ -652,6 +652,8 @@ pub struct SpeechRequest {
     pub rate: f32,
     /// Громкость: 0.0–1.0.
     pub volume: f32,
+    /// `text` содержит SSML (паузы, темп, тон); поддерживает Silero v5_5.
+    pub ssml: bool,
 }
 
 impl SpeechRequest {
@@ -662,6 +664,7 @@ impl SpeechRequest {
             voice: None,
             rate: 1.0,
             volume: 1.0,
+            ssml: false,
         }
     }
 

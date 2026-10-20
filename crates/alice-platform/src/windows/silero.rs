@@ -5,7 +5,7 @@
 //! оплаты, CPU. Лицензия российских голосов Silero — **CC BY-NC 4.0**
 //! (некоммерческое использование); ограничение зафиксировано в ADR-0014.
 //!
-//! Модель `v5_ru.pt` (≈145 МБ) и PyTorch — вне репозитория:
+//! Модель `v5_5_ru.pt` (≈145 МБ, понимает SSML) или `v5_ru.pt` и PyTorch — вне репозитория:
 //! `%LOCALAPPDATA%\ALICE\runtime\silero` или `ALICE_SILERO`.
 //! FFI нет: только Python-процесс и существующие winmm-обёртки.
 
@@ -39,15 +39,30 @@ use super::win32;
 /// Встроенный воркер.
 const WORKER_SCRIPT: &str = include_str!("../../../../services/voice/silero_worker.py");
 
-/// Голоса Silero v5_ru.
+/// Голоса Silero v5_5.
 pub const VOICES: [&str; 5] = ["xenia", "kseniya", "baya", "aidar", "eugene"];
 
 /// Основной голос ALICE.
 pub const DEFAULT_VOICE: &str = "xenia";
 
+/// Новая модель: понимает SSML (паузы, темп, тон).
+const MODEL_V5_5: &str = "v5_5_ru.pt";
+
+/// Старая модель: остаётся запасным вариантом.
+const MODEL_V5: &str = "v5_ru.pt";
+
+/// Путь к модели: сначала v5_5, затем v5_ru.
+pub fn model_path() -> PathBuf {
+    let modern = root().join(MODEL_V5_5);
+    if modern.is_file() {
+        return modern;
+    }
+    root().join(MODEL_V5)
+}
+
 /// Модель найдена?
 pub fn available() -> bool {
-    root().join("v5_ru.pt").is_file()
+    model_path().is_file()
 }
 
 /// Голоса для контракта.
@@ -152,7 +167,7 @@ impl SileroSpeechService {
     }
 
     fn start(&self) -> Result<Worker> {
-        let model = root().join("v5_ru.pt");
+        let model = model_path();
         if !model.is_file() {
             return Err(PlatformError::unavailable(
                 "Silero TTS",
@@ -263,7 +278,7 @@ impl SpeechService for SileroSpeechService {
         if !available() {
             return Err(PlatformError::unavailable(
                 "Silero TTS",
-                format!("модель не найдена: {}", root().join("v5_ru.pt").display()),
+                format!("модель не найдена: {}", model_path().display()),
             ));
         }
         Ok(voices())
@@ -274,7 +289,7 @@ impl SpeechService for SileroSpeechService {
         if !available() {
             return Err(PlatformError::unavailable(
                 "Silero TTS",
-                format!("модель не найдена: {}", root().join("v5_ru.pt").display()),
+                format!("модель не найдена: {}", model_path().display()),
             ));
         }
         let speaker = request
@@ -290,6 +305,7 @@ impl SpeechService for SileroSpeechService {
             "sample_rate": 48000,
             "rate": request.rate,
             "volume": request.volume,
+            "ssml": request.ssml,
         }))?;
         let encoded = response
             .get("wav")

@@ -21,9 +21,9 @@ use alice_ui::{audio, motion, theme, vision};
 use alice_runtime::{memory_path, resources_profile};
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
@@ -37,6 +37,65 @@ use theme::{BG, CARD, CARD_HOVER, CYAN, LINE, MUTED, OK, PANEL, TEXT, VIOLET, WA
 /// интерфейс продолжал показывать «Говорю». Поток озвучки снимает флаг по
 /// завершении, и интерфейс возвращается в «Готово» или «Слушаю».
 static SPEECH_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// Поколение озвучки. Новый ответ или «замолчи» увеличивают его, и старый
+/// поток видит, что его работа больше не нужна: очередь не продолжается,
+/// ответы не накладываются друг на друга.
+static SPEECH_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// Настройки голоса. Хранятся отдельно от `AliceApp`, чтобы поток озвучки
+/// не зависел от кадра интерфейса.
+#[derive(Debug, Clone)]
+struct SpeechPrefs {
+    voice: String,
+    volume: f32,
+    pause_ms: u16,
+    /// Темп: 100 — как синтезирует модель, 95 — чуть медленнее.
+    speed: u16,
+    /// Тон: 0 — как в модели, -5 — чуть ниже.
+    pitch: i16,
+}
+
+impl Default for SpeechPrefs {
+    fn default() -> Self {
+        Self {
+            voice: "xenia".to_string(),
+            volume: 1.0,
+            pause_ms: alice_voice::text::SENTENCE_PAUSE_MS,
+            speed: 95,
+            pitch: -5,
+        }
+    }
+}
+
+static SPEECH_PREFS: OnceLock<Mutex<SpeechPrefs>> = OnceLock::new();
+
+/// Одновременно звучит только один фрагмент: поколения сменяются, но два
+/// проигрывания не пересекаются.
+static SPEECH_PLAYBACK: Mutex<()> = Mutex::new(());
+
+fn lock_playback() -> std::sync::MutexGuard<'static, ()> {
+    match SPEECH_PLAYBACK.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+fn speech_prefs() -> SpeechPrefs {
+    let lock = SPEECH_PREFS.get_or_init(|| Mutex::new(SpeechPrefs::default()));
+    match lock.lock() {
+        Ok(prefs) => prefs.clone(),
+        Err(poisoned) => poisoned.into_inner().clone(),
+    }
+}
+
+fn set_speech_prefs(prefs: SpeechPrefs) {
+    let lock = SPEECH_PREFS.get_or_init(|| Mutex::new(SpeechPrefs::default()));
+    match lock.lock() {
+        Ok(mut current) => *current = prefs,
+        Err(poisoned) => *poisoned.into_inner() = prefs,
+    }
+}
 
 /// Вкладки.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,6 +201,16 @@ struct AliceApp {
     busy: bool,
     answer_rx: Option<Receiver<Answer>>,
     voice_on: bool,
+    /// Голос Silero: xenia / kseniya / baya.
+    voice_name: String,
+    /// Громкость озвучки, 0.3–1.0.
+    voice_volume: f32,
+    /// Пауза между фразами, мс.
+    voice_pause_ms: u16,
+    /// Темп речи, %: 100 — обычный, меньше — медленнее.
+    voice_speed: u16,
+    /// Тон, %: 0 — обычный, меньше — ниже.
+    voice_pitch: i16,
     level: f32,
     listening: bool,
     mic: audio::MicMonitor,
@@ -263,6 +332,11 @@ impl AliceApp {
             busy: false,
             answer_rx: None,
             voice_on: true,
+            voice_name: "xenia".to_string(),
+            voice_volume: 1.0,
+            voice_pause_ms: alice_voice::text::SENTENCE_PAUSE_MS,
+            voice_speed: 95,
+            voice_pitch: -5,
             level: 0.0,
             listening: false,
             mic: audio::MicMonitor::start(),
@@ -1776,6 +1850,79 @@ impl AliceApp {
         ui.checkbox(&mut self.motion.animate, "Анимация ядра");
         ui.checkbox(&mut self.motion.reduced, "Уменьшить движение");
         ui.checkbox(&mut self.voice_on, "Озвучивать ответы (Silero)");
+        if self.status.silero {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("ГОЛОС").size(11.0).color(MUTED));
+                for name in ["xenia", "kseniya", "baya"] {
+                    if ui.selectable_label(self.voice_name == name, name).clicked() {
+                        self.voice_name = name.to_string();
+                        self.sync_speech_prefs();
+                        self.log(format!("голос: {name}"));
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Громкость");
+                if ui
+                    .add(egui::Slider::new(&mut self.voice_volume, 0.3..=1.0).show_value(true))
+                    .changed()
+                {
+                    self.sync_speech_prefs();
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Пауза между фразами");
+                if ui
+                    .add(egui::Slider::new(&mut self.voice_pause_ms, 0..=600).suffix(" мс"))
+                    .changed()
+                {
+                    self.sync_speech_prefs();
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Темп речи");
+                if ui
+                    .add(egui::Slider::new(&mut self.voice_speed, 85..=115).suffix(" %"))
+                    .changed()
+                {
+                    self.sync_speech_prefs();
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Тон голоса");
+                if ui
+                    .add(egui::Slider::new(&mut self.voice_pitch, -12..=6).suffix(" %"))
+                    .changed()
+                {
+                    self.sync_speech_prefs();
+                }
+            });
+            ui.horizontal(|ui| {
+                if ui.button("Прослушать").clicked() {
+                    speak_async("Привет! Это пример моего голоса.".to_string());
+                }
+                if ui.button("Стоп").clicked() {
+                    stop_speech();
+                }
+                if ui.button("По умолчанию").clicked() {
+                    self.voice_name = "xenia".to_string();
+                    self.voice_volume = 1.0;
+                    self.voice_pause_ms = alice_voice::text::SENTENCE_PAUSE_MS;
+                    self.voice_speed = 95;
+                    self.voice_pitch = -5;
+                    self.sync_speech_prefs();
+                }
+            });
+            ui.label(
+                egui::RichText::new(
+                    "Silero v5_5: темп, тон и паузы задаются моделью (SSML), \
+                     без растяжения и потери тембра.",
+                )
+                .size(10.0)
+                .color(MUTED),
+            );
+        }
         ui.add_space(8.0);
         ui.label(
             egui::RichText::new("ПРОФИЛЬ ИНТЕРФЕЙСА")
@@ -3077,64 +3224,127 @@ fn warm_speech() {
         .ok();
 }
 
-fn speak_async(text: String) {
-    SPEECH_ACTIVE.store(true, Ordering::SeqCst);
-    std::thread::spawn(move || {
-        let Ok(platform) = alice_platform::Platform::current() else {
-            SPEECH_ACTIVE.store(false, Ordering::SeqCst);
-            return;
-        };
-        let service = platform.speech();
-        // Синтезируем и проигрываем по фразам: первый звук приходит сразу,
-        // а не после синтеза всего ответа.
-        for phrase in split_for_speech(&text) {
-            let request = alice_platform::SpeechRequest::new(phrase);
-            let Ok(wav) = service.synthesize(&request) else {
-                continue;
-            };
-            let _ = service.play(&wav);
-        }
-        SPEECH_ACTIVE.store(false, Ordering::SeqCst);
-    });
+/// Подготовленная фраза: звук и пауза после него.
+struct PreparedSpeech {
+    wav: Vec<u8>,
+    pause_ms: u32,
 }
 
-/// Разбить текст на фразы для озвучки.
+/// Озвучить ответ, не блокируя кадр интерфейса.
 ///
-/// Делим по концам предложений и длинным паузам, но не дробимее 200
-/// символов: слишком короткие куски звучат рвано.
+/// Синтез следующей фразы идёт параллельно проигрыванию текущей: пауза
+/// между фразами — это заданная пауза, а не время синтеза. Поколение
+/// отменяет старую очередь, поэтому два ответа не накладываются.
+fn speak_async(text: String) {
+    let generation = SPEECH_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+    SPEECH_ACTIVE.store(true, Ordering::SeqCst);
+    let prefs = speech_prefs();
+    let spawned = std::thread::Builder::new()
+        .name("alice-tts".into())
+        .spawn(move || {
+            let Ok(platform) = alice_platform::Platform::current() else {
+                if SPEECH_GENERATION.load(Ordering::SeqCst) == generation {
+                    SPEECH_ACTIVE.store(false, Ordering::SeqCst);
+                }
+                return;
+            };
+            let (service, _fallback) = platform.speech_owned();
+            let playback = Arc::clone(&service);
+            // Новый ответ не должен накладываться на старый.
+            let _ = playback.stop();
+
+            let phrases = alice_voice::text::ssml_chunks(&text, prefs.speed, prefs.pitch);
+            if phrases.is_empty() {
+                if SPEECH_GENERATION.load(Ordering::SeqCst) == generation {
+                    SPEECH_ACTIVE.store(false, Ordering::SeqCst);
+                }
+                return;
+            }
+
+            let (sender, receiver) = mpsc::sync_channel::<PreparedSpeech>(2);
+            let producer = std::thread::Builder::new()
+                .name("alice-tts-synth".into())
+                .spawn(move || {
+                    for phrase in phrases {
+                        if SPEECH_GENERATION.load(Ordering::SeqCst) != generation {
+                            break;
+                        }
+                        let mut request = alice_platform::SpeechRequest::new(phrase.text.clone());
+                        request.voice = Some(prefs.voice.clone());
+                        request.volume = prefs.volume;
+                        request.ssml = true;
+                        let Ok(wav) = service.synthesize(&request) else {
+                            continue;
+                        };
+                        if SPEECH_GENERATION.load(Ordering::SeqCst) != generation {
+                            break;
+                        }
+                        let wav =
+                            alice_voice::trim_silence(&wav, alice_voice::pcm::DEFAULT_SILENCE_DBFS);
+                        let extra = u32::from(phrase.pause_after_ms)
+                            .saturating_sub(u32::from(alice_voice::text::SENTENCE_PAUSE_MS));
+                        let prepared = PreparedSpeech {
+                            wav,
+                            pause_ms: u32::from(prefs.pause_ms) + extra,
+                        };
+                        if sender.send(prepared).is_err() {
+                            break;
+                        }
+                    }
+                })
+                .ok();
+
+            loop {
+                if SPEECH_GENERATION.load(Ordering::SeqCst) != generation {
+                    break;
+                }
+                match receiver.recv_timeout(Duration::from_millis(100)) {
+                    Ok(prepared) => {
+                        if SPEECH_GENERATION.load(Ordering::SeqCst) != generation {
+                            break;
+                        }
+                        let guard = lock_playback();
+                        if SPEECH_GENERATION.load(Ordering::SeqCst) != generation {
+                            break;
+                        }
+                        let played = playback.play(&prepared.wav);
+                        drop(guard);
+                        if played.is_err() {
+                            break;
+                        }
+                        if SPEECH_GENERATION.load(Ordering::SeqCst) != generation {
+                            break;
+                        }
+                        if prepared.pause_ms > 0 {
+                            std::thread::sleep(Duration::from_millis(u64::from(prepared.pause_ms)));
+                        }
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+            if let Some(producer) = producer {
+                let _ = producer.join();
+            }
+            if SPEECH_GENERATION.load(Ordering::SeqCst) == generation {
+                SPEECH_ACTIVE.store(false, Ordering::SeqCst);
+            }
+        });
+    if spawned.is_err() {
+        SPEECH_ACTIVE.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Разбить текст на фразы для озвучки (используется в тестах).
+///
+/// Границы задаёт `alice_voice::segment`: конец предложения и абзац, без
+/// разрыва по `:` и `;`.
+#[cfg(test)]
 fn split_for_speech(text: &str) -> Vec<String> {
-    const MAX: usize = 220;
-    let mut phrases = Vec::new();
-    // Каждое предложение озвучиваем отдельно: голос начинает звучать,
-    // пока синтезируется следующее, и не отстаёт от текста.
-    for part in text.split_inclusive(['.', '!', '?', '\n', ';', ':']) {
-        let trimmed = part.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if trimmed.chars().count() <= MAX {
-            phrases.push(trimmed.to_string());
-            continue;
-        }
-        // Слишком длинное предложение без знаков препинания режем по словам.
-        let mut chunk = String::new();
-        for word in trimmed.split_whitespace() {
-            if !chunk.is_empty() && chunk.chars().count() + 1 + word.chars().count() > MAX {
-                phrases.push(std::mem::take(&mut chunk));
-            }
-            if !chunk.is_empty() {
-                chunk.push(' ');
-            }
-            chunk.push_str(word);
-        }
-        if !chunk.is_empty() {
-            phrases.push(chunk);
-        }
-    }
-    if phrases.is_empty() {
-        phrases.push(text.trim().to_string());
-    }
-    phrases
+    alice_voice::text::ssml_chunks(text, 95, -5)
+        .into_iter()
+        .map(|phrase| phrase.text)
+        .collect()
 }
 
 /// Быстрые команды, которым не нужна языковая модель.
@@ -3430,6 +3640,11 @@ fn press_keys(key: u16, times: usize, action: &str) -> String {
 /// Настройки интерфейса, которые переживают перезапуск.
 struct SavedSettings {
     voice_on: Option<bool>,
+    voice_name: Option<String>,
+    voice_volume: Option<f32>,
+    voice_pause_ms: Option<u16>,
+    voice_speed: Option<u16>,
+    voice_pitch: Option<i16>,
     profile: Option<String>,
     quality: Option<Quality>,
     tab: Option<Tab>,
@@ -3438,8 +3653,19 @@ struct SavedSettings {
 impl SavedSettings {
     fn load() -> Option<Self> {
         let text = std::fs::read_to_string(settings_path()).ok()?;
+        Some(Self::parse(&text))
+    }
+
+    /// Разобрать сохранённые настройки. Неизвестные ключи игнорируются:
+    /// файл может быть от другой версии.
+    fn parse(text: &str) -> Self {
         let mut saved = Self {
             voice_on: None,
+            voice_name: None,
+            voice_volume: None,
+            voice_pause_ms: None,
+            voice_speed: None,
+            voice_pitch: None,
             profile: None,
             quality: None,
             tab: None,
@@ -3456,10 +3682,15 @@ impl SavedSettings {
                 "profile" if !value.is_empty() => saved.profile = Some(value.to_string()),
                 "quality" => saved.quality = Quality::from_key(value),
                 "tab" => saved.tab = tab_from_key(value),
+                "voice_name" if !value.is_empty() => saved.voice_name = Some(value.to_string()),
+                "volume" => saved.voice_volume = value.parse::<f32>().ok(),
+                "pause_ms" => saved.voice_pause_ms = value.parse::<u16>().ok(),
+                "speed" => saved.voice_speed = value.parse::<u16>().ok(),
+                "pitch" => saved.voice_pitch = value.parse::<i16>().ok(),
                 _ => {}
             }
         }
-        Some(saved)
+        saved
     }
 }
 
@@ -3510,15 +3741,55 @@ impl AliceApp {
         if let Some(tab) = saved.tab {
             self.tab = tab;
         }
+        if let Some(name) = saved.voice_name {
+            if matches!(name.as_str(), "xenia" | "kseniya" | "baya") {
+                self.voice_name = name;
+            }
+        }
+        if let Some(volume) = saved.voice_volume {
+            if (0.3..=1.0).contains(&volume) {
+                self.voice_volume = volume;
+            }
+        }
+        if let Some(pause) = saved.voice_pause_ms {
+            self.voice_pause_ms = pause.min(600);
+        }
+        if let Some(speed) = saved.voice_speed {
+            if (85..=115).contains(&speed) {
+                self.voice_speed = speed;
+            }
+        }
+        if let Some(pitch) = saved.voice_pitch {
+            if (-12..=6).contains(&pitch) {
+                self.voice_pitch = pitch;
+            }
+        }
+        self.sync_speech_prefs();
+    }
+
+    /// Передать настройки голоса потоку озвучки.
+    fn sync_speech_prefs(&self) {
+        set_speech_prefs(SpeechPrefs {
+            voice: self.voice_name.clone(),
+            volume: self.voice_volume,
+            pause_ms: self.voice_pause_ms,
+            speed: self.voice_speed,
+            pitch: self.voice_pitch,
+        });
     }
 
     fn settings_snapshot(&self) -> String {
         format!(
-            "voice={}\nprofile={}\nquality={}\ntab={:?}\n",
+            "voice={}\nprofile={}\nquality={}\ntab={:?}\nvoice_name={}\nvolume={:.2}\npause_ms={}\nspeed={}\npitch={}\n",
             if self.voice_on { 1 } else { 0 },
             self.profile,
             self.motion.quality.key(),
-            self.tab
+            self.tab,
+            self.voice_name,
+            self.voice_volume,
+            self.voice_pause_ms,
+            self.voice_speed,
+            self.voice_pitch
         )
     }
 
@@ -3823,6 +4094,10 @@ fn search_dir(dir: &std::path::Path, wanted: &str, depth: usize) -> Option<std::
 }
 
 fn stop_speech() {
+    // Новое поколение: старый поток синтеза и проигрывания выходит сам,
+    // поэтому очередь не продолжается после «замолчи».
+    SPEECH_GENERATION.fetch_add(1, Ordering::SeqCst);
+    SPEECH_ACTIVE.store(false, Ordering::SeqCst);
     if let Ok(platform) = alice_platform::Platform::current() {
         let _ = platform.speech().stop();
     }
@@ -3898,30 +4173,66 @@ mod tests {
     use std::time::Duration;
 
     #[test]
-    fn short_text_stays_one_phrase() {
+    fn short_text_is_wrapped_in_ssml() {
         let phrases = split_for_speech("Привет!");
-        assert_eq!(phrases, vec!["Привет!".to_string()]);
+        assert_eq!(phrases.len(), 1);
+        assert!(phrases[0].starts_with("<speak><prosody"));
+        assert!(phrases[0].contains("Привет!"));
+        assert!(phrases[0].ends_with("</prosody></speak>"));
     }
 
     #[test]
-    fn long_text_is_split_by_sentences() {
+    fn short_sentences_are_merged_for_prosody() {
         let text = "Первое предложение. Второе предложение! Третье? И ещё одно.";
         let phrases = split_for_speech(text);
-        assert!(phrases.len() > 1, "длинный текст не разбит: {phrases:?}");
-        for phrase in &phrases {
-            assert!(!phrase.is_empty());
-        }
-        assert!(phrases.join(" ").contains("Третье"));
+        assert_eq!(phrases.len(), 1, "фразы не склеены: {phrases:?}");
+        assert!(phrases[0].contains("Третье"));
+        assert!(phrases[0].contains("<break time=\"180ms\"/>"));
     }
 
     #[test]
-    fn very_long_sentence_is_split_by_length() {
-        let text = "слово ".repeat(100);
+    fn long_text_is_split_by_the_limit() {
+        let text = "Предложение номер один. ".repeat(20);
         let phrases = split_for_speech(&text);
-        assert!(phrases.len() > 1);
+        assert!(phrases.len() > 1, "длинный текст не разбит: {phrases:?}");
         for phrase in &phrases {
-            assert!(phrase.chars().count() <= 400);
+            assert!(phrase.starts_with("<speak>"));
+            let body = phrase
+                .trim_start_matches("<speak><prosody")
+                .split('>')
+                .nth(1)
+                .unwrap_or_default();
+            assert!(
+                body.chars().count() <= alice_voice::text::MAX_PHRASE_CHARS + 64,
+                "фраза длиннее предела: {phrase}"
+            );
         }
+    }
+
+    #[test]
+    fn voice_settings_survive_a_restart() {
+        let snapshot = "voice=1\nprofile=Balanced\nquality=balanced\ntab=Chat\n\
+                        voice_name=kseniya\nvolume=0.80\npause_ms=200\nspeed=97\npitch=-6\n";
+        let saved = SavedSettings::parse(snapshot);
+        assert_eq!(saved.voice_name.as_deref(), Some("kseniya"));
+        assert_eq!(saved.voice_volume, Some(0.8));
+        assert_eq!(saved.voice_pause_ms, Some(200));
+        assert_eq!(saved.voice_speed, Some(97));
+        assert_eq!(saved.voice_pitch, Some(-6));
+        assert_eq!(saved.tab, Some(Tab::Chat));
+        assert_eq!(saved.voice_on, Some(true));
+    }
+
+    #[test]
+    fn broken_voice_settings_are_ignored() {
+        let saved =
+            SavedSettings::parse("voice_name=\nvolume=abc\npause_ms=9999\nspeed=abc\npitch=x\n");
+        assert!(saved.voice_name.is_none());
+        assert!(saved.voice_volume.is_none());
+        // Значение разбирается, но `apply_saved` ограничивает его 600 мс.
+        assert_eq!(saved.voice_pause_ms, Some(9999));
+        assert!(saved.voice_speed.is_none());
+        assert!(saved.voice_pitch.is_none());
     }
 
     /// Подтверждение из окна: поток модели ждёт, пока пользователь не ответит.

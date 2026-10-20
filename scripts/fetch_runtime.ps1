@@ -116,7 +116,7 @@ $checks["llama-server"] = Test-Path (Join-Path $Root "cpu\llama-server.exe")
 $checks["модель $Model"] = Test-Path (Join-Path $Root "models\$($models[$Model].File)")
 $checks["Vosk libvosk"] = Test-Path (Join-Path $Root "vosk\wheel\vosk\libvosk.dll")
 $checks["Vosk модель $VoskModel"] = Test-Path (Join-Path $Root "vosk\$($voskModel.Dir)")
-$checks["Silero"] = Test-Path (Join-Path $Root "silero\v5_ru.pt")
+$checks["Silero v5_5"] = Test-Path (Join-Path $Root "silero\v5_5_ru.pt")
 $checks["Piper"] = Test-Path (Join-Path $Root "piper\piper\piper.exe")
 # Tesseract обычно ставится системно, а tessdata лежит в runtime.
 $tessExe = @(
@@ -206,13 +206,21 @@ if (-not $checks["Vosk модель $VoskModel"]) {
     }
 }
 
-if (-not $checks["Silero"]) {
-    Write-Step "Silero (синтез речи)"
+if (-not $checks["Silero v5_5"]) {
+    Write-Step "Silero v5_5 (синтез речи, SSML)"
     $silero = Join-Path $Root "silero"
     New-Item -ItemType Directory -Force -Path $silero | Out-Null
-    # Модель лежит в репозитории Silero; качаем через torch.hub при первой
-    # озвучке. Здесь только предупреждение, если Python-зависимостей нет.
-    Write-Host "  Silero загрузится при первом запуске (нужны torch, scipy, numpy)" -ForegroundColor Yellow
+    $model = Join-Path $silero "v5_5_ru.pt"
+    # Новая модель понимает SSML: паузы, темп и тон задаются без растяжения
+    # и не портят тембр. Старая v5_ru.pt, если она уже есть, остаётся
+    # запасным вариантом.
+    $ok = Get-Remote -url "https://models.silero.ai/models/tts/ru/v5_5_ru.pt" -target $model -expected 145420684
+    if (-not $ok) {
+        Write-Host "  положите v5_5_ru.pt вручную в $silero" -ForegroundColor Yellow
+        if (Test-Path (Join-Path $silero "v5_ru.pt")) {
+            Write-Host "  найдена старая v5_ru.pt: речь будет без SSML" -ForegroundColor Yellow
+        }
+    }
     if ($pythonOk) {
         Write-Host "  проверка пакетов Python…"
         & $python -c "import torch, scipy, numpy" 2>$null

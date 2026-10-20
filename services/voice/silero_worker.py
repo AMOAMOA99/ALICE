@@ -2,10 +2,13 @@
 
 Голоса Kira (xenia/kseniya/baya) — это публичные модели Silero, не код Kira.
 Лицензия российских голосов Silero: CC BY-NC 4.0 (некоммерческое
-использование). Модель `v5_ru.pt` и PyTorch лежат вне репозитория.
+использование). Модель `v5_5_ru.pt` (или `v5_ru.pt`) и PyTorch лежат вне
+репозитория.
 
 Протокол: построчный JSON. Вход: {"cmd":"say","text":...,"speaker":...,
-"sample_rate":48000,"rate":1.0,"volume":1.0}. Выход: WAV в base64.
+"sample_rate":48000,"rate":1.0,"volume":1.0,"ssml":false}. Если `ssml` истинно,
+`text` — разметка SSML (v5_5): паузы `<break>`, темп и тон `<prosody>`.
+Выход: WAV в base64.
 """
 
 import base64
@@ -29,6 +32,20 @@ def model_root():
     return os.path.join(base, "ALICE", "runtime", "silero")
 
 
+def model_path():
+    """Путь к модели: явный выбор, затем v5_5 (SSML), затем v5_ru."""
+    explicit = os.environ.get("ALICE_SILERO_MODEL")
+    if explicit:
+        if os.path.isabs(explicit):
+            return explicit
+        return os.path.join(model_root(), explicit)
+    for name in ("v5_5_ru.pt", "v5_ru.pt"):
+        candidate = os.path.join(model_root(), name)
+        if os.path.isfile(candidate):
+            return candidate
+    return os.path.join(model_root(), "v5_5_ru.pt")
+
+
 def main():
     for stream in (sys.stdin, sys.stdout, sys.stderr):
         try:
@@ -40,7 +57,7 @@ def main():
     except Exception as error:
         send({"type": "error", "message": f"torch недоступен: {error}"})
         return 1
-    path = os.path.join(model_root(), "v5_ru.pt")
+    path = model_path()
     if not os.path.isfile(path):
         send({"type": "error", "message": f"модель Silero не найдена: {path}"})
         return 1
@@ -51,7 +68,7 @@ def main():
     except Exception as error:
         send({"type": "error", "message": f"загрузка Silero: {error}"})
         return 1
-    send({"type": "ready", "version": "silero-v5_ru"})
+    send({"type": "ready", "version": os.path.basename(path)})
 
     for line in sys.stdin:
         line = line.strip()
@@ -82,13 +99,22 @@ def main():
                 continue
             import torch
 
-            audio = model.apply_tts(
-                text=text,
-                speaker=speaker,
-                sample_rate=sample_rate,
-                put_accent=bool(request.get("accent", True)),
-                put_yo=bool(request.get("yo", True)),
-            )
+            options = {
+                "speaker": speaker,
+                "sample_rate": sample_rate,
+                "put_accent": bool(request.get("accent", True)),
+                "put_yo": bool(request.get("yo", True)),
+            }
+            if request.get("ssml") and "v5_5" in os.path.basename(path):
+                audio = model.apply_tts(ssml_text=text, **options)
+            else:
+                # Старая модель SSML не понимает: разметку убираем, текст читаем.
+                plain = text
+                if request.get("ssml"):
+                    import re
+
+                    plain = re.sub(r"<[^>]+>", " ", text)
+                audio = model.apply_tts(text=plain, **options)
             if isinstance(audio, tuple):
                 audio = audio[0]
             audio = audio.detach().to(torch.float32).flatten()
