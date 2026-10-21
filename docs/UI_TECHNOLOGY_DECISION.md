@@ -2,6 +2,12 @@
 
 Дата: 2026-10-18 · Основание: `docs/SPEC_VISUAL_ENGINE.md`, раздел 2
 
+> **Актуализация 21.10.2026.** Решение ниже (egui/eframe) историческое.
+> С ADR-0017 продуктовый интерфейс — **Tauri 2 + React/TypeScript**
+> (`apps/desktop`, `ui/`); `alice-ui` (egui) остаётся легаси до паритета и
+> не развивается. Electron по-прежнему отклонён: миграция — отдельный гейт X
+> в `docs/modernization/DOP_INST_PLAN.md`, только по ADR и подтверждению.
+
 ## 1. Что уже есть
 
 * `crates/alice-ui` — нативное окно на Rust + **eframe/egui 0.37** (glow,

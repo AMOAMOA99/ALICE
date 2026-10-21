@@ -77,10 +77,15 @@
    `ui/` (Tauri/React). Продукт — React (ADR-0017); egui остаётся вторым
    фронтендом. Решение: новые функции только в React; egui не удалять до
    паритета, но и не развивать.
-2. **Permission Engine распределён.** `alice-security` (292 строки) +
-   `alice-tools/safety.rs` + `preflight` в `alice-tools/base.rs` +
-   `alice-tasks/plan.rs` + `alice-intent/confidence.rs`. Единой матрицы
-   «действие × разрешение × риск» нет.
+2. **Permission Engine уже централизован.** Решение принимает
+   `alice_security::PermissionPolicy` (матрица «разрешение × риск ×
+   подтверждение», fail closed), а `alice-tools::safety::preflight`,
+   `alice-ai::tools` и `alice-autonomy::loop` вызывают его, а не дублируют.
+   `alice-tasks/plan.rs` добавляет отдельный **план-уровневый** гейт
+   (`DangerousUnconfirmed` для High risk) — это дополнение, а не вторая
+   матрица. `alice-intent/confidence.rs` только сопоставляет риск с порогом
+   уверенности. Прежний `PROJECT_AUDIT.md` («Permission Engine тонкий,
+   решения размазаны») **устарел**.
 3. **ResourceManager не общесистемный.** Используется только в `alice-ai`
    (`local.rs`, `service.rs`). TTS, STT, зрение и фоновые задачи не проходят
    через admission control.
@@ -131,7 +136,7 @@
 | 25 | Perf | Checkpoints/атомарность/откат | P | `alice-fault`, `recovery`; охват не проверен |
 | 26 | Perf | Метрики TTFT/first audio/CV/VRAM/RAM/success | P | телеметрия и TTS-метрики; TTFT/p95 нет |
 | 27 | Perf | Эксперименты с гипотезой и откатом | A | нет experiment manager |
-| 28 | Perf | Безопасность не ослаблена | P | permission есть, матрицы нет |
+| 28 | Perf | Безопасность не ослаблена | V | единый `PermissionPolicy` + `preflight`/`ToolBridge`/OPAV, тесты |
 | 29 | Sentinel | CPU/GPU/RAM/VRAM/диск/сеть | V | `alice-telemetry`, sysinfo/nvidia-smi |
 | 30 | Sentinel | Температуры/энергопотребление | A | датчиков нет |
 | 31 | Sentinel | Процессы | V | `sysinfo` |
@@ -181,17 +186,17 @@
 
 | Статус | Кол-во |
 |---|---:|
-| V (подтверждено) | 17 |
+| V (подтверждено) | 18 |
 | I (реализовано) | 4 |
-| P (частично) | 29 |
+| P (частично) | 28 |
 | A (отсутствует) | 19 |
 | G (гейт) | 3 |
 | **Всего** | **72** |
 
-Строгая готовность (только V): **23,6 %**.
-V + реализованное: **29,2 %**.
-С половинным весом частичного (без гейтов): **(17 + 0,75·4 + 0,5·29) / 69 =
-50,0 %**.
+Строгая готовность (только V): **25,0 %**.
+V + реализованное: **30,6 %**.
+С половинным весом частичного (без гейтов): **(18 + 0,75·4 + 0,5·28) / 69 =
+50,7 %**.
 
 Это не сопоставимо напрямую с 53 % из `PROGRESS.md`: там другие критерии и
 другой набор этапов. Обе цифры считаются по своим правилам.
@@ -220,13 +225,14 @@ V + реализованное: **29,2 %**.
 ## 7. Приоритетный backlog
 
 **P0 — исправить до новых функций**
-1. Единая матрица разрешений (свести `alice-security`, `preflight`,
-   `alice-tools/safety`, `alice-tasks/plan`, `alice-intent/confidence`).
-2. Переклассифицировать `ui_criteria` в ручной сценарий (сделано) и
-   проверить, что React-UI покрыт собственными тестами (`vitest`); сам
-   egui-сценарий не выдаётся за зелёный.
+1. ~~Единая матрица разрешений.~~ **Уже сделано**: `PermissionPolicy` —
+   единственная точка решения, её вызывают `preflight`, `ToolBridge` и OPAV.
+   Проверено тестами. Ложная задача снята аудитом.
+2. ~~`ui_criteria`~~ — переклассифицирован в ручной сценарий; React-UI покрыт
+   `vitest` (6 файлов, 21 тест).
 3. Обновить устаревшие `PROJECT_AUDIT.md`, `UI_TECHNOLOGY_DECISION.md`
-   (факты: Tauri/React, ServiceControl/LogService есть).
+   (факты: Tauri/React, ServiceControl/LogService есть, permission
+   централизован, голос — только клон).
 
 **P1 — фундамент**
 4. Change detection + ROI (закрывает п. 3, 14, 17).
