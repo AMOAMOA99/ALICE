@@ -21,6 +21,7 @@ alice-tasks = { path = "../../crates/alice-tasks" }
 alice-memory = { path = "../../crates/alice-memory" }
 alice-platform = { path = "../../crates/alice-platform" }
 alice-voice = { path = "../../crates/alice-voice" }
+alice-resources = { path = "../../crates/alice-resources" }
 
 [dev-dependencies]
 tempfile = "3"

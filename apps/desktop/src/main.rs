@@ -938,6 +938,22 @@ async fn synthesize_speech(
             "Нейроголос недоступен: Qwen3-TTS Base не установлен. Другого голоса нет.".to_string(),
         );
     };
+    // Единое управление ресурсами: перед запуском TTS проверяем, что модель
+    // умещается в свободную VRAM/RAM (общая минус уже занятая — например,
+    // резидентная LLM). Отказ — явная ошибка, а не падение при загрузке.
+    {
+        let manager =
+            alice_resources::ResourceManager::with_profile(profile_for(&settings.profile));
+        let snapshot = alice_resources::SystemSnapshot::capture();
+        match manager.decide_launch(&alice_resources::ComponentBudget::tts(), &snapshot, &[]) {
+            alice_resources::LaunchPlan::Approved { .. } => {}
+            alice_resources::LaunchPlan::Denied { reason } => {
+                return Err(format!(
+                    "Синтез речи отклонён управлением ресурсами: {reason}"
+                ));
+            }
+        }
+    }
     let _ = voice;
     let speed = settings.voice_speed.clamp(50, 200);
     let pitch = settings.voice_pitch.clamp(-12, 6);
@@ -1394,6 +1410,11 @@ fn default_clone_reference() -> String {
         .join("reference.wav")
         .to_string_lossy()
         .to_string()
+}
+
+/// Профиль ресурсов из строки настроек ядра.
+fn profile_for(profile: &str) -> alice_resources::Profile {
+    alice_resources::Profile::parse(profile).unwrap_or(alice_resources::Profile::Balanced)
 }
 
 fn memory_entries_from_db(
