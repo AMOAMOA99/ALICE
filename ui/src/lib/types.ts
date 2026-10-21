@@ -63,6 +63,10 @@ export interface VoiceSettings {
   cloneXVector: boolean;
   /** Файл референса существует? */
   cloneReferencePresent: boolean;
+  /** Профиль ресурсов: eco/balanced/performance/adaptive. */
+  resourceProfile: string;
+  /** Результат последнего гейта ресурсов для TTS. */
+  lastResourceGate: string | null;
 }
 
 export interface MemoryDomain {

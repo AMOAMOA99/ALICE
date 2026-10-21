@@ -311,9 +311,13 @@ struct VoiceSettings {
     clone_x_vector: bool,
     /// Файл референса существует?
     clone_reference_present: bool,
+    /// Профиль ресурсов (Eco/Balanced/Performance/Adaptive).
+    resource_profile: String,
+    /// Результат последнего гейта управления ресурсами для TTS.
+    last_resource_gate: Option<String>,
 }
 
-fn voice_settings_snapshot(_desktop: &Desktop) -> VoiceSettings {
+fn voice_settings_snapshot(desktop: &Desktop) -> VoiceSettings {
     let settings = read_ui_settings();
     #[cfg(windows)]
     let qwen_available = qwen_tts::available();
@@ -322,6 +326,16 @@ fn voice_settings_snapshot(_desktop: &Desktop) -> VoiceSettings {
     let reference = settings.voice_clone_reference.trim();
     let clone_reference_present =
         !reference.is_empty() && std::path::Path::new(reference).is_file();
+    let resource_profile = desktop
+        .resources
+        .lock()
+        .map(|resources| profile_name(resources.profile()).to_string())
+        .unwrap_or_else(|_| "balanced".to_string());
+    let last_resource_gate = desktop
+        .last_resource_gate
+        .lock()
+        .ok()
+        .and_then(|gate| gate.clone());
     VoiceSettings {
         language: settings.voice_language,
         volume: settings.voice_volume,
@@ -332,6 +346,8 @@ fn voice_settings_snapshot(_desktop: &Desktop) -> VoiceSettings {
         clone_text: settings.voice_clone_text,
         clone_x_vector: settings.voice_clone_x_vector,
         clone_reference_present,
+        resource_profile,
+        last_resource_gate,
     }
 }
 
@@ -539,6 +555,10 @@ struct Desktop {
     /// доступны панели.
     #[cfg(windows)]
     qwen: Option<Arc<QwenSpeechService>>,
+    /// Единый диспетчер ресурсов (профиль, тяжёлые задачи, бюджеты).
+    resources: Mutex<alice_resources::ResourceManager>,
+    /// Результат последнего гейта ресурсов для TTS.
+    last_resource_gate: Mutex<Option<String>>,
     asr_available: bool,
     uia_available: bool,
     ocr_available: bool,
@@ -574,6 +594,8 @@ impl Desktop {
         let ocr_available = platform_ok && cfg!(windows);
         drop(platform);
 
+        let resource_profile = profile_for(&settings.profile);
+
         Self {
             started: Instant::now(),
             version: env!("CARGO_PKG_VERSION").to_string(),
@@ -588,6 +610,10 @@ impl Desktop {
             speech,
             #[cfg(windows)]
             qwen,
+            resources: Mutex::new(alice_resources::ResourceManager::with_profile(
+                resource_profile,
+            )),
+            last_resource_gate: Mutex::new(None),
             asr_available,
             uia_available,
             ocr_available,
@@ -941,13 +967,30 @@ async fn synthesize_speech(
     // Единое управление ресурсами: перед запуском TTS проверяем, что модель
     // умещается в свободную VRAM/RAM (общая минус уже занятая — например,
     // резидентная LLM). Отказ — явная ошибка, а не падение при загрузке.
+    // При одобрении регистрируем тяжёлую задачу (mark_running) и освобождаем
+    // слот после синтеза.
     {
-        let manager =
-            alice_resources::ResourceManager::with_profile(profile_for(&settings.profile));
+        let mut manager = desktop
+            .resources
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let snapshot = alice_resources::SystemSnapshot::capture();
         match manager.decide_launch(&alice_resources::ComponentBudget::tts(), &snapshot, &[]) {
-            alice_resources::LaunchPlan::Approved { .. } => {}
+            alice_resources::LaunchPlan::Approved { .. } => {
+                manager.mark_running();
+                *desktop
+                    .last_resource_gate
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(format!(
+                    "одобрено; профиль {}",
+                    profile_name(manager.profile())
+                ));
+            }
             alice_resources::LaunchPlan::Denied { reason } => {
+                *desktop
+                    .last_resource_gate
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(reason.clone());
                 return Err(format!(
                     "Синтез речи отклонён управлением ресурсами: {reason}"
                 ));
@@ -981,8 +1024,13 @@ async fn synthesize_speech(
     let outcome = tauri::async_runtime::spawn_blocking(move || {
         synthesize_chunks(&primary, &clean, speed, pitch, volume, &language, clone)
     })
-    .await
-    .map_err(|error| format!("Синтез прерван: {error}"))?;
+    .await;
+    // Освободить слот тяжёлой задачи независимо от исхода (успех, ошибка,
+    // прерывание). Иначе счётчик «тяжёлых задач» навсегда завышен.
+    if let Ok(mut manager) = worker.resources.lock() {
+        manager.mark_stopped();
+    }
+    let outcome = outcome.map_err(|error| format!("Синтез прерван: {error}"))?;
 
     match outcome {
         Ok((wav, engine, truncated)) => {
@@ -1415,6 +1463,16 @@ fn default_clone_reference() -> String {
 /// Профиль ресурсов из строки настроек ядра.
 fn profile_for(profile: &str) -> alice_resources::Profile {
     alice_resources::Profile::parse(profile).unwrap_or(alice_resources::Profile::Balanced)
+}
+
+/// Человекочитаемое имя профиля ресурсов.
+fn profile_name(profile: alice_resources::Profile) -> &'static str {
+    match profile {
+        alice_resources::Profile::Eco => "eco",
+        alice_resources::Profile::Balanced => "balanced",
+        alice_resources::Profile::Performance => "performance",
+        alice_resources::Profile::Adaptive => "adaptive",
+    }
 }
 
 fn memory_entries_from_db(

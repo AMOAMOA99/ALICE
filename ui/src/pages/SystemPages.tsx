@@ -315,6 +315,22 @@ export function VoicePage({ state }: { state: SystemState | null }) {
         <p className="note">
           {state?.voice.note ?? "Данные о голосе ещё не получены."}
         </p>
+        <ul className="facts">
+          <li>
+            <span>Профиль ресурсов</span>
+            <strong>{settings?.resourceProfile ?? "—"}</strong>
+          </li>
+          <li>
+            <span>Гейт ресурсов (последний)</span>
+            <strong title={settings?.lastResourceGate ?? undefined}>
+              {settings?.lastResourceGate
+                ? settings.lastResourceGate.length > 40
+                  ? `${settings.lastResourceGate.slice(0, 40)}…`
+                  : settings.lastResourceGate
+                : "—"}
+            </strong>
+          </li>
+        </ul>
       </Panel>
 
       <Panel
