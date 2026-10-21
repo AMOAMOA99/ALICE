@@ -111,6 +111,16 @@ export interface MemoryPruneReport {
   backupPath: string;
 }
 
+/** Событие из Sentinel-истории. */
+export interface SentinelEvent {
+  id: number;
+  kind: string;
+  timestampMs: number;
+  source: string;
+  taskId: string | null;
+  payload: string | null;
+}
+
 export interface MemoryStatus {
   status: Status;
   domains: number | null;

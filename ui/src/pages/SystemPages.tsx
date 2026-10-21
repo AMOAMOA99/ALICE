@@ -27,7 +27,7 @@ import {
 import { useCallback, useEffect, useRef, useState } from "react";
 import { bridge, isTauri } from "../lib/bridge";
 import { statusLabel } from "../lib/format";
-import type { SystemState, VoiceSettings } from "../lib/types";
+import type { SystemState, VoiceSettings, SentinelEvent } from "../lib/types";
 import { Panel, StatusPill } from "../components/Panel";
 import { UnavailablePage } from "../components/UnavailableCard";
 
@@ -726,7 +726,82 @@ export function SettingsPage({ state }: { state: SystemState | null }) {
         <pre className="diagnostics">{state?.core.diagnostics ?? "Диагностика недоступна."}</pre>
         {state?.core.message ? <p className="note">Сообщение: {state.core.message}</p> : null}
       </Panel>
+      <SentinelEventsPanel />
     </div>
+  );
+}
+
+/** Панель «События Sentinel»: последние записи истории из ядра. */
+function SentinelEventsPanel() {
+  const [events, setEvents] = useState<SentinelEvent[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(() => {
+    if (!isTauri()) {
+      setError("Оболочка Tauri не запущена: история Sentinel недоступна.");
+      return;
+    }
+    bridge
+      .sentinelHistory(50)
+      .then((items) => {
+        setEvents(items);
+        setError(null);
+      })
+      .catch((cause) => setError(messageOf(cause)));
+  }, []);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  return (
+    <Panel
+      title="События Sentinel"
+      icon={<ShieldCheck size={16} />}
+      className="span-2"
+      aside={
+        <button className="button" onClick={load}>
+          <RefreshCw size={13} /> Обновить
+        </button>
+      }
+    >
+      {error ? (
+        <p className="note">{error}</p>
+      ) : events === null ? (
+        <p className="note">Загрузка истории…</p>
+      ) : events.length === 0 ? (
+        <p className="note">
+          История пуста: движок Sentinel неактивен или ещё не записал событий.
+        </p>
+      ) : (
+        <table className="sentinel-table">
+          <thead>
+            <tr>
+              <th>Время</th>
+              <th>Тип</th>
+              <th>Источник</th>
+              <th>Задача</th>
+              <th>Данные</th>
+            </tr>
+          </thead>
+          <tbody>
+            {events.map((event) => (
+              <tr key={event.id}>
+                <td className="mono">
+                  {new Date(event.timestampMs).toLocaleTimeString()}
+                </td>
+                <td className="mono">{event.kind}</td>
+                <td>{event.source}</td>
+                <td>{event.taskId ?? "—"}</td>
+                <td className="sentinel-table__payload">
+                  {event.payload ?? "—"}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </Panel>
   );
 }
 

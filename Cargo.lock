@@ -217,8 +217,10 @@ dependencies = [
 name = "alice-desktop"
 version = "0.12.0"
 dependencies = [
+ "alice-events",
  "alice-memory",
  "alice-platform",
+ "alice-resources",
  "alice-runtime",
  "alice-tasks",
  "alice-telemetry",
@@ -235,6 +237,7 @@ dependencies = [
 name = "alice-events"
 version = "0.12.0"
 dependencies = [
+ "rusqlite",
  "serde",
  "serde_json",
  "thiserror 1.0.69",

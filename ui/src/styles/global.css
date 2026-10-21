@@ -3522,3 +3522,31 @@ a {
 .voice-actions .note {
   flex: 1 1 220px;
 }
+
+/* ---------- События Sentinel (Этап 7) ---------- */
+
+.sentinel-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+}
+
+.sentinel-table th,
+.sentinel-table td {
+  text-align: left;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+
+.sentinel-table th {
+  color: var(--muted);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.sentinel-table__payload {
+  max-width: 340px;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}
