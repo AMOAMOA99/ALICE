@@ -562,9 +562,21 @@ struct Desktop {
     asr_available: bool,
     uia_available: bool,
     ocr_available: bool,
+    /// Движок Sentinel (история + корреляция + integrity). `None`, если не
+    /// удалось открыть хранилище — Sentinel тогда просто неактивен.
+    sentinel: Mutex<Option<alice_events::SentinelEngine>>,
 }
 
 impl Desktop {
+    /// Записать событие в Sentinel-историю (best-effort).
+    fn record_sentinel_event(&self, event: &alice_events::Event) {
+        if let Ok(mut sentinel) = self.sentinel.lock() {
+            if let Some(engine) = sentinel.as_mut() {
+                let _ = engine.ingest(event);
+            }
+        }
+    }
+
     fn new() -> Self {
         let settings = read_ui_settings();
         let memory_path = alice_runtime::memory_path();
@@ -596,7 +608,7 @@ impl Desktop {
 
         let resource_profile = profile_for(&settings.profile);
 
-        Self {
+        let desktop = Self {
             started: Instant::now(),
             version: env!("CARGO_PKG_VERSION").to_string(),
             settings,
@@ -617,6 +629,35 @@ impl Desktop {
             asr_available,
             uia_available,
             ocr_available,
+            sentinel: Mutex::new(open_sentinel()),
+        };
+        desktop.report_startup_integrity();
+        desktop
+    }
+
+    /// Опубликовать стартовое событие integrity-проверки (если есть нарушения).
+    fn report_startup_integrity(&self) {
+        let violations = self.sentinel.lock().ok().and_then(|sentinel| {
+            sentinel
+                .as_ref()
+                .map(|engine| engine.integrity_violations())
+        });
+        if let Some(violations) = violations {
+            if !violations.is_empty() {
+                let payload = serde_json::json!({
+                    "violations": violations.iter().map(|v| v.describe()).collect::<Vec<_>>(),
+                })
+                .to_string();
+                self.record_sentinel_event(&alice_events::Event {
+                    id: 0,
+                    kind: alice_events::EventKind::ConfigurationChanged,
+                    timestamp_ms: now_ms(),
+                    source: "sentinel".to_string(),
+                    schema_version: alice_events::EVENT_SCHEMA_VERSION,
+                    task_id: None,
+                    payload: Some(payload),
+                });
+            }
         }
     }
 
@@ -1473,6 +1514,65 @@ fn profile_name(profile: alice_resources::Profile) -> &'static str {
         alice_resources::Profile::Performance => "performance",
         alice_resources::Profile::Adaptive => "adaptive",
     }
+}
+
+/// Открыть движок Sentinel с манифестом целостности для ключевых файлов.
+///
+/// Хранилище — `%LOCALAPPDATA%\ALICE\runtime\sentinel\sentinel.db`.
+/// Манифест эталонов — `integrity.json` рядом с базой: первый запуск
+/// записывает контрольные суммы `ui-state.txt` и `config/alice.toml`,
+/// последующие — сравнивают файлы с эталонами. Так эталон появляется один раз
+/// и не перезаписывается каждым запуском.
+fn open_sentinel() -> Option<alice_events::SentinelEngine> {
+    use alice_events::{IntegrityManifest, SentinelConfig, SentinelEngine};
+    use std::collections::BTreeMap;
+
+    let dir = runtime_root().join("sentinel");
+    if std::fs::create_dir_all(&dir).is_err() {
+        return None;
+    }
+    let db_path = dir.join("sentinel.db");
+    let manifest_path = dir.join("integrity.json");
+
+    let mut stored: BTreeMap<String, String> = std::fs::read_to_string(&manifest_path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default();
+
+    let mut manifest = IntegrityManifest::new();
+    let mut baseline_changed = false;
+    for path in [ui_state_path(), config_path()] {
+        if !path.is_file() {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
+        };
+        let hash = {
+            let mut state = 0xcbf2_9ce4_8422_2325_u64;
+            for byte in &bytes {
+                state ^= u64::from(*byte);
+                state = state.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+            format!("{:016x}", state)
+        };
+        let key = path.to_string_lossy().to_string();
+        match stored.get(&key) {
+            Some(expected) => {
+                manifest.add(&path, expected.clone());
+            }
+            None => {
+                stored.insert(key, hash);
+                baseline_changed = true;
+            }
+        }
+    }
+    if baseline_changed {
+        let _ = std::fs::write(&manifest_path, serde_json::to_string_pretty(&stored).ok()?);
+    }
+
+    let config = SentinelConfig::default();
+    SentinelEngine::open(&db_path, &config, manifest).ok()
 }
 
 fn memory_entries_from_db(
