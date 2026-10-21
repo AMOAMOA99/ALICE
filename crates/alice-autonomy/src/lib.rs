@@ -29,7 +29,7 @@ pub use recovery::{
     version_changed, Backup, CoreVersion, FailureCheck, RecoveryManager,
 };
 pub use snapshot::{
-    window_lines, ScreenSnapshot, SnapshotLimits, Source, SourceReport, MAX_WINDOWS,
+    window_lines, OcrCache, ScreenSnapshot, SnapshotLimits, Source, SourceReport, MAX_WINDOWS,
     SNAPSHOT_BUDGET,
 };
 pub use target::{locate, Strategy, Target, TargetError, TargetQuery};

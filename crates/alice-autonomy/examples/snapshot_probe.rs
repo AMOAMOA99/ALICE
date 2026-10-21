@@ -15,7 +15,7 @@
 
 use std::collections::BTreeMap;
 
-use alice_autonomy::{ScreenSnapshot, SnapshotLimits, Source};
+use alice_autonomy::{OcrCache, ScreenSnapshot, SnapshotLimits, Source};
 use alice_platform::Platform;
 use serde_json::{json, Map};
 
@@ -68,6 +68,50 @@ fn main() {
         ..SnapshotLimits::default()
     };
 
+    // Демонстрация OCR-кэша: два снимка подряд с одним кэшем. Второй должен
+    // переиспользовать текст, если кадр не изменился.
+    if std::env::args().any(|argument| argument == "--cache") {
+        let mut cache = OcrCache::default();
+        let first = ScreenSnapshot::capture_with_cache(&platform, &limits, &mut cache);
+        let second = ScreenSnapshot::capture_with_cache(&platform, &limits, &mut cache);
+        let ocr = |snapshot: &ScreenSnapshot| {
+            snapshot
+                .sources
+                .iter()
+                .find(|report| report.source == Source::Ocr)
+                .map(|report| {
+                    json!({
+                        "ms": round(report.elapsed.as_secs_f64() * 1000.0),
+                        "note": report.note.clone(),
+                    })
+                })
+        };
+        if json_output {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({
+                    "first_ms": round(first.elapsed.as_secs_f64() * 1000.0),
+                    "second_ms": round(second.elapsed.as_secs_f64() * 1000.0),
+                    "first_ocr": ocr(&first),
+                    "second_ocr": ocr(&second),
+                }))
+                .expect("json")
+            );
+        } else {
+            println!(
+                "first: {} мс, OCR {:?}",
+                round(first.elapsed.as_secs_f64() * 1000.0),
+                ocr(&first)
+            );
+            println!(
+                "second: {} мс, OCR {:?}",
+                round(second.elapsed.as_secs_f64() * 1000.0),
+                ocr(&second)
+            );
+        }
+        return;
+    }
+
     let mut total = Vec::with_capacity(iterations);
     let mut per_source: BTreeMap<&'static str, Vec<f64>> = BTreeMap::new();
     let mut last = None;
@@ -111,8 +155,5 @@ fn main() {
         },
         "sources": sources,
     });
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&output).expect("json")
-    );
+    println!("{}", serde_json::to_string_pretty(&output).expect("json"));
 }

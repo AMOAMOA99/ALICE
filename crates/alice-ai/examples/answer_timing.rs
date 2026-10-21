@@ -159,8 +159,5 @@ fn main() {
         "completion_tokens_mean": round(mean(&tokens)),
         "failures": failures,
     });
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&output).expect("json")
-    );
+    println!("{}", serde_json::to_string_pretty(&output).expect("json"));
 }

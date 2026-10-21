@@ -15,7 +15,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Map, Value};
@@ -28,7 +28,7 @@ use alice_tasks::plan::RiskLevel;
 use alice_tools::contract::{ContractedTool, InputSchema, ResourceNeeds, ToolContract};
 use alice_tools::parse_args;
 
-use crate::snapshot::{window_lines, ScreenSnapshot, SnapshotLimits};
+use crate::snapshot::{window_lines, OcrCache, ScreenSnapshot, SnapshotLimits};
 use crate::target::{locate, uia_match_confidence, Strategy, Target, TargetQuery};
 use crate::verify::{wait_for_visual_change, Observation, Verification};
 
@@ -439,7 +439,21 @@ fn resolve_point(platform: &Platform, map: &Map<String, Value>) -> Result<Target
 // ─── 1. осмотр экрана ──────────────────────────────────────────────────────
 
 /// Инструмент «посмотреть, что на экране».
-pub struct ScreenSeeTool;
+///
+/// Держит кэш OCR: повторный снимок неизменившегося кадра не запускает
+/// Tesseract. Кэш принадлежит инструменту (живёт вместе с реестром), а не
+/// глобальной переменной.
+pub struct ScreenSeeTool {
+    ocr_cache: Arc<Mutex<OcrCache>>,
+}
+
+impl Default for ScreenSeeTool {
+    fn default() -> Self {
+        Self {
+            ocr_cache: Arc::new(Mutex::new(OcrCache::default())),
+        }
+    }
+}
 
 impl ScreenSeeTool {
     const NAME: &'static str = "screen.see";
@@ -457,6 +471,7 @@ impl ToolExecutor for ScreenSeeTool {
     ) -> Pin<Box<dyn Future<Output = OperationResult<String>> + Send>> {
         let args = args.to_string();
         let cancel = cancel.clone();
+        let cache = Arc::clone(&self.ocr_cache);
         boxed(async move {
             let map = args_or_fail(&args)?;
             if cancel.is_cancelled() {
@@ -469,7 +484,10 @@ impl ToolExecutor for ScreenSeeTool {
                 elements: truthy(&map, "elements"),
                 ..SnapshotLimits::default()
             };
-            let snapshot = ScreenSnapshot::capture(&platform, &limits);
+            let mut cache = cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let snapshot = ScreenSnapshot::capture_with_cache(&platform, &limits, &mut cache);
             Ok(OperationResult::success(snapshot.describe()))
         })
     }
@@ -1027,7 +1045,7 @@ impl ContractedTool for WindowFocusTool {
 /// и делает что-то в уже открытом чужом приложении.
 pub fn vision_contracted_tools() -> Vec<Arc<dyn ContractedTool>> {
     vec![
-        Arc::new(ScreenSeeTool),
+        Arc::new(ScreenSeeTool::default()),
         Arc::new(UiFindTool),
         Arc::new(UiClickTool),
         Arc::new(UiTypeTool),

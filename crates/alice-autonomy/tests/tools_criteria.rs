@@ -110,7 +110,7 @@ fn window_lines(text: &str) -> Vec<String> {
 fn screen_see_and_window_list_use_one_window_format() {
     let _desktop = DesktopLock::acquire(Duration::from_secs(120));
     bounded("единый формат окон", LIMIT, || {
-        let see = run_tool(&ScreenSeeTool, "{}");
+        let see = run_tool(&ScreenSeeTool::default(), "{}");
         assert_eq!(
             see.status,
             OperationStatus::Ok,

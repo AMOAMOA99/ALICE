@@ -139,6 +139,88 @@ impl SourceReport {
     }
 }
 
+/// Ключ кэша OCR: точный хеш кадра и параметры распознавания.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OcrKey {
+    pixels: u64,
+    width: u32,
+    height: u32,
+    language: Option<String>,
+}
+
+/// Кэш результата OCR для побитово неизменившегося кадра.
+///
+/// Tesseract — отдельный процесс и ~0,7–0,9 с на снимок. Если кадр не
+/// изменился, повторное распознавание не даёт нового текста. Ключ включает
+/// точный хеш пикселей, поэтому «похожий» кадр кэш не получит.
+#[derive(Debug, Default)]
+pub struct OcrCache {
+    last: Option<(OcrKey, OcrText)>,
+}
+
+impl OcrCache {
+    /// Ключ по кадру и языку.
+    fn key(pixels: &[u8], width: u32, height: u32, language: Option<&str>) -> OcrKey {
+        OcrKey {
+            pixels: frame_hash(pixels),
+            width,
+            height,
+            language: language.map(str::to_string),
+        }
+    }
+
+    fn lookup(&self, key: &OcrKey) -> Option<&OcrText> {
+        self.last
+            .as_ref()
+            .filter(|(cached, _)| cached == key)
+            .map(|(_, text)| text)
+    }
+
+    fn store(&mut self, key: OcrKey, text: OcrText) {
+        self.last = Some((key, text));
+    }
+
+    /// Взять текст из кэша, если кадр и параметры совпали.
+    pub fn get(
+        &self,
+        pixels: &[u8],
+        width: u32,
+        height: u32,
+        language: Option<&str>,
+    ) -> Option<OcrText> {
+        self.lookup(&Self::key(pixels, width, height, language))
+            .cloned()
+    }
+
+    /// Запомнить результат распознавания.
+    pub fn put(
+        &mut self,
+        pixels: &[u8],
+        width: u32,
+        height: u32,
+        language: Option<&str>,
+        text: OcrText,
+    ) {
+        self.store(Self::key(pixels, width, height, language), text);
+    }
+
+    /// Забыть кэш.
+    pub fn clear(&mut self) {
+        self.last = None;
+    }
+}
+
+/// Быстрый точный хеш кадра (FNV-1a). Криптостойкость не нужна: решение
+/// «запускать OCR или нет» опирается на равенство пикселей, а не на секрет.
+fn frame_hash(pixels: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for byte in pixels {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
 /// Единое состояние интерфейса на момент снимка.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScreenSnapshot {
@@ -162,7 +244,19 @@ pub struct ScreenSnapshot {
 
 impl ScreenSnapshot {
     /// Снять состояние интерфейса, не прерываясь на недоступных источниках.
+    ///
+    /// Без кэша: каждый вызов распознаёт текст заново. Для повторных снимков
+    /// используйте [`ScreenSnapshot::capture_with_cache`].
     pub fn capture(platform: &Platform, limits: &SnapshotLimits) -> Self {
+        Self::capture_with_cache(platform, limits, &mut OcrCache::default())
+    }
+
+    /// Снять состояние, переиспользуя OCR, если кадр побитово не изменился.
+    pub fn capture_with_cache(
+        platform: &Platform,
+        limits: &SnapshotLimits,
+        cache: &mut OcrCache,
+    ) -> Self {
         let started = Instant::now();
         let mut sources = Vec::new();
         let mut monitors: Vec<MonitorInfo> = Vec::new();
@@ -269,26 +363,40 @@ impl ScreenSnapshot {
             let at = Instant::now();
             match platform.screen().capture(&CaptureTarget::Primary) {
                 Ok(capture) => {
-                    match platform.ocr().recognize(
-                        &capture.pixels,
-                        capture.width,
-                        capture.height,
-                        limits.ocr_language.as_deref(),
-                    ) {
-                        Ok(text) => {
-                            sources.push(SourceReport::ok(
-                                Source::Ocr,
-                                text.words.len(),
-                                at.elapsed(),
-                                String::new(),
-                            ));
-                            ocr = Some(text);
-                        }
-                        Err(error) => sources.push(SourceReport::failed(
+                    let language = limits.ocr_language.as_deref();
+                    let key =
+                        OcrCache::key(&capture.pixels, capture.width, capture.height, language);
+                    if let Some(cached) = cache.lookup(&key).cloned() {
+                        sources.push(SourceReport::ok(
                             Source::Ocr,
+                            cached.words.len(),
                             at.elapsed(),
-                            error.to_string(),
-                        )),
+                            "кэш: кадр не изменился".to_string(),
+                        ));
+                        ocr = Some(cached);
+                    } else {
+                        match platform.ocr().recognize(
+                            &capture.pixels,
+                            capture.width,
+                            capture.height,
+                            language,
+                        ) {
+                            Ok(text) => {
+                                sources.push(SourceReport::ok(
+                                    Source::Ocr,
+                                    text.words.len(),
+                                    at.elapsed(),
+                                    String::new(),
+                                ));
+                                cache.store(key, text.clone());
+                                ocr = Some(text);
+                            }
+                            Err(error) => sources.push(SourceReport::failed(
+                                Source::Ocr,
+                                at.elapsed(),
+                                error.to_string(),
+                            )),
+                        }
                     }
                 }
                 Err(error) => sources.push(SourceReport::failed(
@@ -507,6 +615,34 @@ mod tests {
     use super::*;
 
     use std::time::Instant;
+
+    #[test]
+    fn ocr_cache_reuses_identical_frame_only() {
+        let mut cache = OcrCache::default();
+        let pixels = vec![7u8; 64];
+        let text = OcrText {
+            text: "привет".to_string(),
+            words: Vec::new(),
+            language: "ru".to_string(),
+            angle: None,
+        };
+        assert!(cache.get(&pixels, 4, 4, Some("ru")).is_none());
+        cache.put(&pixels, 4, 4, Some("ru"), text);
+
+        assert_eq!(
+            cache.get(&pixels, 4, 4, Some("ru")).map(|text| text.text),
+            Some("привет".to_string())
+        );
+        // Другой язык — промах.
+        assert!(cache.get(&pixels, 4, 4, Some("en")).is_none());
+        // Другой кадр — промах.
+        let mut changed = pixels.clone();
+        changed[0] = 8;
+        assert!(cache.get(&changed, 4, 4, Some("ru")).is_none());
+        // Очистка.
+        cache.clear();
+        assert!(cache.get(&pixels, 4, 4, Some("ru")).is_none());
+    }
 
     /// Верхняя граница на одну проверку.
     const LIMIT: Duration = Duration::from_secs(5);
