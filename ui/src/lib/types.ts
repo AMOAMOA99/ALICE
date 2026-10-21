@@ -33,14 +33,11 @@ export interface VoiceStatus {
   /** Озвучивать ответы (общая настройка ui-state.txt). */
   autoSpeak: boolean;
   note: string | null;
-  /** Реально выбранный движок: qwen3-tts, silero или winrt. */
+  /** Реально выбранный движок (теперь всегда qwen3-tts). */
   engine: string;
   model: string | null;
-  profile: string | null;
   /** auto, ru или en. */
   language: string | null;
-  /** Seed VoiceDesign; null — случайный выбор. */
-  seed: number | null;
   /** Пик VRAM последнего синтеза, МБ. */
   vramMb: number | null;
   /** Время синтеза последнего ответа, мс. */
@@ -49,26 +46,23 @@ export interface VoiceStatus {
   rtf: number | null;
   /** Последний ответ взят из кэша. */
   cached: boolean;
-  fallback: string | null;
 }
 
 /** Настройки TTS из общего ui-state.txt. */
 export interface VoiceSettings {
-  profile: string;
-  instruct: string;
-  instructRu: string | null;
-  instructEn: string | null;
-  /** Seed VoiceDesign; null — случайный выбор. */
-  seed: number | null;
   language: "auto" | "ru" | "en";
-  engine: "auto" | "qwen" | "silero";
-  speed: number;
-  pitch: number;
   volume: number;
   autoSpeak: boolean;
-  voice: string | null;
   qwenAvailable: boolean;
   model: string | null;
+  /** Путь к записи-референсу клонирования. */
+  cloneReference: string;
+  /** Транскрипт референса (ICL). */
+  cloneText: string;
+  /** Только x-vector: тембр без манеры речи. */
+  cloneXVector: boolean;
+  /** Файл референса существует? */
+  cloneReferencePresent: boolean;
 }
 
 export interface MemoryDomain {

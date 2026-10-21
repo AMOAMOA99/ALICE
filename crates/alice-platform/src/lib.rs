@@ -91,7 +91,8 @@ pub use traits::{
     NetworkService, OcrService, OcrText, OcrWord, PcmFormat, ProbeOutcome, ProcessInfo,
     ProcessService, ScreenCapture, ScreenService, ServiceControl, SpeechRequest, SpeechService,
     SpeechVoice, SystemInfo, SystemInfoService, UiAutomationService, UiNode, UiQuery, UiRect,
-    UiTree, UnitStatus, VolumeState, WindowInfo, WindowService, WindowState, CONTRACTS,
+    UiTree, UnitStatus, VoiceReference, VolumeState, WindowInfo, WindowService, WindowState,
+    CONTRACTS,
 };
 
 /// Переменная окружения, которой отмечаются подтверждённые прогоны на других ОС.

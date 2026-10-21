@@ -1,19 +1,23 @@
-//! Qwen3-TTS VoiceDesign — локальный нейроголос A.L.I.C.E.
+//! Qwen3-TTS Base — локальный нейроголос A.L.I.C.E. (только клон).
 //!
-//! Модель `Qwen3-TTS-12Hz-1.7B-VoiceDesign` (Apache-2.0) создаёт голос по
-//! текстовому описанию, без клонирования чужой записи. Она работает в
-//! отдельном Python-процессе: Rust владеет таймаутами, очередью, отменой и
-//! воспроизведением, а тяжёлые тензоры остаются в воркере.
+//! Модель `Qwen3-TTS-12Hz-1.7B-Base` (Apache-2.0, `tts_model_type="base"`)
+//! говорит голосом из записи-референса (zero-shot клонирование). Другого
+//! голоса у приложения нет: если референс не задан или модель недоступна,
+//! синтез возвращает явную ошибку, а не подменяется другим движком.
+//!
+//! Клонировать можно только голос, на который у пользователя есть права:
+//! свой голос, письменное согласие диктора или свободная лицензия. Движок
+//! права не проверяет — это ответственность вызывающего кода.
+//!
+//! Модель работает в отдельном Python-процессе: Rust владеет таймаутами,
+//! очередью, отменой и воспроизведением, а тяжёлые тензоры остаются в воркере.
 //!
 //! Пути:
-//! * модель — `%LOCALAPPDATA%\ALICE\runtime\qwen3tts\Qwen3-TTS-12Hz-1.7B-VoiceDesign`
-//!   или `ALICE_QWEN3_TTS`;
+//! * модель — `%LOCALAPPDATA%\ALICE\runtime\qwen3tts\Qwen3-TTS-12Hz-1.7B-Base`
+//!   (`ALICE_QWEN3_TTS_CLONE`, затем `ALICE_QWEN3_TTS`);
 //! * Python с CUDA — `%LOCALAPPDATA%\ALICE\runtime\venvs\qwen3tts` или
 //!   `ALICE_QWEN_PYTHON`;
 //! * бюджет VRAM — `ALICE_QWEN3_VRAM_GB` (по умолчанию 8 ГБ).
-//!
-//! Silero остаётся резервным движком. Если Qwen не установлен, не хватает
-//! VRAM или воркер падает, вызывающий код честно переключается на Silero.
 
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
@@ -37,7 +41,7 @@ const WORKER_SCRIPT: &str = include_str!("../../../../services/voice/qwen_worker
 pub const VOICE_ID: &str = "qwen3:alice";
 
 /// Имя модели для интерфейса.
-pub const MODEL_NAME: &str = "Qwen3-TTS-12Hz-1.7B-VoiceDesign";
+pub const MODEL_NAME: &str = "Qwen3-TTS-12Hz-1.7B-Base";
 
 /// Таймаут запуска процесса (модель грузится лениво, поэтому это только
 /// создание интерпретатора).
@@ -55,14 +59,17 @@ fn hide_console(command: &mut Command) {
 #[cfg(not(windows))]
 fn hide_console(_command: &mut Command) {}
 
-/// Каталог модели.
+/// Каталог Base-модели клонирования.
 pub fn model_dir() -> PathBuf {
+    if let Some(path) = std::env::var_os("ALICE_QWEN3_TTS_CLONE") {
+        return PathBuf::from(path);
+    }
     if let Some(path) = std::env::var_os("ALICE_QWEN3_TTS") {
         return PathBuf::from(path);
     }
     runtime_root()
         .join("qwen3tts")
-        .join("Qwen3-TTS-12Hz-1.7B-VoiceDesign")
+        .join("Qwen3-TTS-12Hz-1.7B-Base")
 }
 
 /// Python из изолированного окружения (в системном torch обычно CPU-only).
@@ -84,9 +91,8 @@ pub fn python_path() -> PathBuf {
     }
 }
 
-/// Все ли локальные файлы модели на месте?
-pub fn model_present() -> bool {
-    let dir = model_dir();
+/// Основные файлы модели в каталоге на месте?
+fn dir_ready(dir: &std::path::Path) -> bool {
     let main = dir.join("model.safetensors");
     let tokenizer = dir.join("speech_tokenizer").join("model.safetensors");
     main.is_file()
@@ -101,6 +107,11 @@ pub fn model_present() -> bool {
             .unwrap_or(false)
 }
 
+/// Все ли локальные файлы модели на месте?
+pub fn model_present() -> bool {
+    dir_ready(&model_dir())
+}
+
 /// Движок можно запускать?
 pub fn available() -> bool {
     if std::env::var_os("ALICE_QWEN3_DISABLE").is_some() {
@@ -109,12 +120,20 @@ pub fn available() -> bool {
     model_present() && python_path().is_file() && worker_path().is_file()
 }
 
+/// Файл записи-референса по умолчанию (не проверяет содержимое).
+pub fn default_reference() -> PathBuf {
+    runtime_root()
+        .join("qwen3tts")
+        .join("voice-clone")
+        .join("reference.wav")
+}
+
 /// Голос для контракта. Один тембр на русский и английский; язык задаётся
 /// отдельным полем запроса.
 pub fn voices() -> Vec<SpeechVoice> {
     vec![SpeechVoice {
         id: VOICE_ID.to_string(),
-        name: "A.L.I.C.E. VoiceDesign".to_string(),
+        name: "A.L.I.C.E. — клон голоса".to_string(),
         language: "ru-RU/en-US".to_string(),
         gender: "Female".to_string(),
         is_default: true,
@@ -126,6 +145,8 @@ pub fn voices() -> Vec<SpeechVoice> {
 pub struct Metrics {
     /// Язык, который выбрал воркер (`Russian`/`English`/`Auto`).
     pub language: Option<String>,
+    /// Имя модели, которая реально синтезировала звук.
+    pub model: Option<String>,
     /// Время загрузки модели в VRAM, мс.
     pub load_ms: Option<f64>,
     /// Время синтеза без загрузки модели, мс.
@@ -265,7 +286,7 @@ impl QwenSpeechService {
     }
 
     fn start(&self) -> Result<Worker> {
-        if !model_present() {
+        if !available() {
             return Err(PlatformError::unavailable(
                 "Qwen3-TTS",
                 format!("файлы модели не найдены: {}", model_dir().display()),
@@ -423,7 +444,7 @@ impl SpeechService for QwenSpeechService {
     }
 
     fn voices(&self) -> Result<Vec<SpeechVoice>> {
-        if !model_present() {
+        if !available() {
             return Err(PlatformError::unavailable(
                 "Qwen3-TTS",
                 format!("файлы модели не найдены: {}", model_dir().display()),
@@ -453,18 +474,30 @@ impl SpeechService for QwenSpeechService {
             .language
             .clone()
             .unwrap_or_else(|| "Auto".to_string());
-        let instruct = request.instruct.clone().unwrap_or_default();
+        // Другого голоса у приложения нет: без референса синтез запрещён, а не
+        // подменяется VoiceDesign или Silero.
+        let Some(reference) = &request.clone else {
+            return Err(PlatformError::invalid(
+                "озвучка доступна только клонированным голосом: референс не задан",
+            ));
+        };
         let mut payload = serde_json::json!({
             "cmd": "say",
             "text": text,
             "language": language,
-            "instruct": instruct,
             "temperature": 0.7,
             "max_new_tokens": if text.chars().count() > 260 { 4096 } else { 2048 },
             "volume": request.volume,
+            "ref_audio": reference.audio,
+            "x_vector_only": reference.x_vector_only,
         });
-        if let Some(seed) = request.seed {
-            payload["seed"] = serde_json::json!(seed);
+        if let Some(reference_text) = reference
+            .text
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        {
+            payload["ref_text"] = serde_json::json!(reference_text);
         }
         let response = self.call(&payload)?;
         let encoded = response
@@ -480,6 +513,10 @@ impl SpeechService for QwenSpeechService {
             *metrics = Metrics {
                 language: response
                     .get("language")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                model: response
+                    .get("model")
                     .and_then(Value::as_str)
                     .map(str::to_string),
                 load_ms: response.get("load_ms").and_then(Value::as_f64),
@@ -589,6 +626,7 @@ mod tests {
     #![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used))]
 
     use super::*;
+    use crate::traits::VoiceReference;
 
     #[test]
     fn ssml_is_removed_without_touching_words() {
@@ -629,13 +667,13 @@ mod tests {
         assert!(base64_decode("!!!!").is_none());
     }
 
-    /// Реальный прогон Qwen3-TTS. Не входит в обычный `cargo test`: загрузка
-    /// 1.7B-модели занимает десятки секунд и требует CUDA/venv. Верхняя
-    /// граница времени — 300 с на фразу, чтобы зависший CUDA не блокировал
-    /// проверку навсегда.
+    /// Реальный прогон клонирования. Не входит в обычный `cargo test`:
+    /// загрузка 1.7B-модели занимает десятки секунд и требует CUDA/venv.
+    /// Верхняя граница времени — 300 с на фразу, чтобы зависший CUDA не
+    /// блокировал проверку навсегда.
     #[test]
-    #[ignore = "нужны CUDA, venv qwen3tts и веса; запускать вручную"]
-    fn qwen_synthesizes_russian_and_english() {
+    #[ignore = "нужны CUDA, venv qwen3tts, веса Base и reference.wav; запускать вручную"]
+    fn qwen_clones_russian_and_english() {
         if !available() {
             eprintln!(
                 "Qwen3-TTS недоступен: model={}, python={}",
@@ -644,6 +682,15 @@ mod tests {
             );
             return;
         }
+        let reference_wav = default_reference();
+        if !reference_wav.is_file() {
+            eprintln!("нет референса: {}", reference_wav.display());
+            return;
+        }
+        let reference_text = std::fs::read_to_string(reference_wav.with_file_name("reference.txt"))
+            .ok()
+            .map(|text| text.trim().to_string())
+            .filter(|text| !text.is_empty());
         let engine = QwenSpeechService::new();
         for (text, language) in [
             (
@@ -657,7 +704,11 @@ mod tests {
         ] {
             let mut request = SpeechRequest::new(text);
             request.language = Some(language.to_string());
-            request.seed = Some(6);
+            request.clone = Some(VoiceReference {
+                audio: reference_wav.to_string_lossy().to_string(),
+                text: reference_text.clone(),
+                x_vector_only: reference_text.is_none(),
+            });
             let started = Instant::now();
             let wav = engine.synthesize(&request).expect("синтез Qwen3-TTS");
             let elapsed = started.elapsed();

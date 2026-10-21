@@ -18,45 +18,16 @@ use tauri::{Manager, State};
 
 #[cfg(windows)]
 use alice_platform::windows::{qwen_tts, QwenSpeechService};
-use alice_platform::{Platform, SpeechRequest, SpeechService};
+use alice_platform::{Platform, SpeechRequest, SpeechService, VoiceReference};
 use alice_telemetry::{Metrics, Sampler};
 
-/// Профиль A.L.I.C.E.: взрослый чувственный женский голос. Это описание для
-/// человека и резервная RU-инструкция, если поле RU-инструкции пустое.
-const DEFAULT_VOICE_PROFILE: &str = "Взрослый чувственный женский голос с \
-индивидуальным узнаваемым тембром. Мягкий, бархатистый, средне-низкий тембр с тёплыми \
-обертонами и естественной глубиной; без искусственной хрипоты, металла и завышенного \
-регистра. Спокойная, уверенная, плавная и немного интимная манера, естественные \
-интонации, деликатные паузы, мягкие окончания фраз, выразительная артикуляция; лёгкая \
-игривость и тонкая кокетливость без театральности. В обычном разговоре тёплая и \
-располагающая, при личном общении мягче и кокетливее, при командах собранная и \
-профессиональная. Русская речь: естественное произношение, правильные ударения, \
-чистая дикция, без монотонности и неестественных пауз. Без постоянного шёпота, \
-чрезмерной придыхательности, искусственного скрипучего голоса, слишком медленного \
-темпа и одинаковой эмоциональной окраски.";
-/// Общая английская инструкция VoiceDesign (для английского текста и fallback).
-const DEFAULT_VOICE_INSTRUCT: &str = "A sensual adult female voice: soft, velvety, \
-low-to-mid timbre with warm overtones. Speak smoothly, confidently, warmly and slightly \
-intimately, with natural pauses and soft sentence endings. No whisper, no breathiness, \
-no metallic tone, no theatricality.";
-/// Русская инструкция по умолчанию. Это английский style prompt **без**
-/// «Speak English»: язык речи задаётся отдельно полем `language="Russian"`.
-/// Русская инструкция в прогонах иногда выбирала мужской тембр, а английская
-/// low-alto инструкция дала женский F0 и полную русскую речь. Это выбранный
-/// кандидат, а не доказанное «чувственное» качество: его нужно слушать.
-const DEFAULT_VOICE_INSTRUCT_RU: &str = "A mature adult woman with a low, deep, warm, \
-velvety alto voice; feminine, sensual and elegant. Calm, confident and intimate, with \
-natural pauses and soft sentence endings. Natural Russian pronunciation. No whisper, no \
-breathiness, no metallic tone.";
-/// Фиксированный seed VoiceDesign. Один и тот же seed не даёт абсолютно
-/// одинаковый тембр на любом тексте, но убирает случайную смену пола/тембра
-/// при повторном синтезе. `None` — случайный выбор на каждый запрос.
-const DEFAULT_VOICE_SEED: Option<u64> = Some(6);
-/// Английская инструкция по умолчанию.
-const DEFAULT_VOICE_INSTRUCT_EN: &str = "A sensual adult female voice: soft, velvety, \
-low-to-mid timbre with warm overtones. Speak English smoothly, confidently, warmly and \
-slightly intimately, with natural pauses and soft sentence endings. No whisper, no \
-breathiness, no metallic tone, no theatricality.";
+/// Транскрипт референса по умолчанию (ICL-режим клонирования). Референс и
+/// его текст совпадают, иначе клон перенимает чужую интонацию.
+const DEFAULT_CLONE_TEXT: &str = "Привет. Меня зовут Алиса. Я говорю спокойно, мягко и тепло. \
+Это моя запись для настройки голоса. Сегодня хороший день, и я рада помочь. Когда я говорю, \
+я делаю небольшие паузы и мягко заканчиваю фразы.";
+/// По умолчанию используется ICL (тембр и манера речи), а не только x-vector.
+const DEFAULT_CLONE_X_VECTOR: bool = false;
 
 /// Сколько событий держит кольцевой буфер оболочки.
 const EVENT_CAPACITY: usize = 256;
@@ -99,12 +70,8 @@ struct VoiceState {
     engine: String,
     /// Имя модели, если движок её использует.
     model: Option<String>,
-    /// Текущее описание голоса.
-    profile: Option<String>,
     /// Языковой режим: `auto`, `ru` или `en`.
     language: Option<String>,
-    /// Seed VoiceDesign, который применяется к Qwen; `None` — случайный.
-    seed: Option<u64>,
     /// Пик VRAM последнего синтеза, МБ.
     vram_mb: Option<f64>,
     /// Время синтеза последнего ответа, мс.
@@ -113,8 +80,6 @@ struct VoiceState {
     rtf: Option<f64>,
     /// Последний ответ взят из кэша, а не синтезирован заново.
     cached: bool,
-    /// Что будет использовано при отказе основного движка.
-    fallback: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -331,60 +296,42 @@ struct SpeechAudio {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct VoiceSettings {
-    profile: String,
-    instruct: String,
-    instruct_ru: Option<String>,
-    instruct_en: Option<String>,
-    /// Seed VoiceDesign для воспроизводимого выбора тембра.
-    seed: Option<u64>,
     language: String,
-    engine: String,
-    speed: u16,
-    pitch: i16,
     volume: f32,
     auto_speak: bool,
-    voice: Option<String>,
-    /// Qwen3-TTS реально установлен (модель + CUDA-окружение)?
+    /// Qwen3-TTS реально установлен (Base-модель + CUDA-окружение)?
     qwen_available: bool,
-    /// Текущая модель, которую выберет роутер.
+    /// Текущая модель.
     model: Option<String>,
+    /// Путь к записи-референсу.
+    clone_reference: String,
+    /// Транскрипт референса (ICL).
+    clone_text: String,
+    /// Клон использует только x-vector (тембр без манеры речи)?
+    clone_x_vector: bool,
+    /// Файл референса существует?
+    clone_reference_present: bool,
 }
 
-fn voice_settings_snapshot(desktop: &Desktop) -> VoiceSettings {
+fn voice_settings_snapshot(_desktop: &Desktop) -> VoiceSettings {
     let settings = read_ui_settings();
     #[cfg(windows)]
     let qwen_available = qwen_tts::available();
     #[cfg(not(windows))]
     let qwen_available = false;
-    let engine = settings.tts_engine;
-    let model = if engine == "silero" {
-        if desktop.tts_model.is_some() {
-            "Silero v5".to_string()
-        } else {
-            "Windows SAPI".to_string()
-        }
-    } else if qwen_available {
-        qwen_tts_model_label().to_string()
-    } else if desktop.tts_model.is_some() {
-        "Silero v5".to_string()
-    } else {
-        "Windows SAPI".to_string()
-    };
+    let reference = settings.voice_clone_reference.trim();
+    let clone_reference_present =
+        !reference.is_empty() && std::path::Path::new(reference).is_file();
     VoiceSettings {
-        profile: settings.voice_profile,
-        instruct: settings.voice_instruct,
-        instruct_ru: settings.voice_instruct_ru,
-        instruct_en: settings.voice_instruct_en,
-        seed: settings.voice_seed,
         language: settings.voice_language,
-        engine,
-        speed: settings.voice_speed,
-        pitch: settings.voice_pitch,
         volume: settings.voice_volume,
         auto_speak: settings.voice_enabled,
-        voice: settings.voice,
         qwen_available,
-        model: Some(model),
+        model: qwen_available.then(|| qwen_tts_model_label().to_string()),
+        clone_reference: settings.voice_clone_reference,
+        clone_text: settings.voice_clone_text,
+        clone_x_vector: settings.voice_clone_x_vector,
+        clone_reference_present,
     }
 }
 
@@ -431,43 +378,34 @@ fn set_voice_setting(
 #[derive(Debug, Clone)]
 struct UiSettings {
     profile: String,
-    voice: Option<String>,
     voice_enabled: bool,
+    /// Темп и тон Silero больше не используются: они остаются только как
+    /// границы разбиения фраз для выбранного голоса.
     voice_speed: u16,
     voice_pitch: i16,
     voice_volume: f32,
-    /// Русское описание голоса для интерфейса.
-    voice_profile: String,
-    /// Английская инструкция VoiceDesign по умолчанию.
-    voice_instruct: String,
-    /// Отдельная инструкция для русского текста.
-    voice_instruct_ru: Option<String>,
-    /// Отдельная инструкция для английского текста.
-    voice_instruct_en: Option<String>,
-    /// Seed VoiceDesign; `None` — случайный выбор.
-    voice_seed: Option<u64>,
     /// `auto`, `ru` или `en`.
     voice_language: String,
-    /// `auto`, `qwen` или `silero`.
-    tts_engine: String,
+    /// Путь к записи-референсу клонирования.
+    voice_clone_reference: String,
+    /// Транскрипт референса (ICL). Пусто — только тембр (x-vector).
+    voice_clone_text: String,
+    /// Использовать только эмбеддинг говорящего.
+    voice_clone_x_vector: bool,
 }
 
 impl Default for UiSettings {
     fn default() -> Self {
         Self {
             profile: "Balanced".to_string(),
-            voice: None,
             voice_enabled: true,
             voice_speed: 95,
             voice_pitch: -5,
             voice_volume: 1.0,
-            voice_profile: DEFAULT_VOICE_PROFILE.to_string(),
-            voice_instruct: DEFAULT_VOICE_INSTRUCT.to_string(),
-            voice_instruct_ru: Some(DEFAULT_VOICE_INSTRUCT_RU.to_string()),
-            voice_instruct_en: Some(DEFAULT_VOICE_INSTRUCT_EN.to_string()),
-            voice_seed: DEFAULT_VOICE_SEED,
             voice_language: "auto".to_string(),
-            tts_engine: "auto".to_string(),
+            voice_clone_reference: default_clone_reference(),
+            voice_clone_text: DEFAULT_CLONE_TEXT.to_string(),
+            voice_clone_x_vector: DEFAULT_CLONE_X_VECTOR,
         }
     }
 }
@@ -483,6 +421,7 @@ struct SpeechEngines {
 #[derive(Default)]
 struct QwenStatus {
     language: Option<String>,
+    model: Option<String>,
     vram_mb: Option<f64>,
     latency_ms: Option<f64>,
     rtf: Option<f64>,
@@ -501,26 +440,36 @@ fn qwen_tts_model_label() -> &'static str {
     }
 }
 
-/// Выбрать основной и резервный движки для текущих настроек.
-fn engines_for(
-    desktop: &Desktop,
-    settings: &UiSettings,
-) -> Option<(Arc<dyn SpeechService>, Arc<dyn SpeechService>)> {
-    let base = desktop.speech.as_ref()?;
+/// Единственный голосовой движок — Qwen3-TTS с клонированным голосом.
+/// Резервного TTS нет: если он недоступен, синтез возвращает явную ошибку.
+fn qwen_engine(desktop: &Desktop) -> Option<Arc<dyn SpeechService>> {
     #[cfg(windows)]
     {
-        if settings.tts_engine != "silero" {
-            if let Some(qwen) = &desktop.qwen {
-                // Резерв — Silero (или WinRT/SAPI, если Silero нет). Это не
-                // скрытая подмена: движок виден в состоянии и событии.
-                return Some((
-                    Arc::clone(qwen) as Arc<dyn SpeechService>,
-                    Arc::clone(&base.primary),
-                ));
-            }
-        }
+        desktop
+            .qwen
+            .as_ref()
+            .map(|qwen| Arc::clone(qwen) as Arc<dyn SpeechService>)
     }
-    Some((Arc::clone(&base.primary), Arc::clone(&base.fallback)))
+    #[cfg(not(windows))]
+    {
+        let _ = desktop;
+        None
+    }
+}
+
+/// Референс клонирования для текущих настроек. Файл обязателен: без него
+/// синтез не выполняется и не подменяется другим голосом.
+fn clone_reference_for(settings: &UiSettings) -> Option<VoiceReference> {
+    let audio = settings.voice_clone_reference.trim();
+    if audio.is_empty() || !std::path::Path::new(audio).is_file() {
+        return None;
+    }
+    let text = settings.voice_clone_text.trim();
+    Some(VoiceReference {
+        audio: audio.to_string(),
+        text: (!text.is_empty()).then(|| text.to_string()),
+        x_vector_only: settings.voice_clone_x_vector,
+    })
 }
 
 fn qwen_status(_desktop: &Desktop) -> Option<QwenStatus> {
@@ -530,6 +479,7 @@ fn qwen_status(_desktop: &Desktop) -> Option<QwenStatus> {
             let metrics = qwen.metrics();
             QwenStatus {
                 language: metrics.language,
+                model: metrics.model,
                 vram_mb: metrics.vram_peak_mb,
                 latency_ms: metrics.synth_ms,
                 rtf: metrics.rtf,
@@ -584,9 +534,9 @@ struct Desktop {
     memory_path: PathBuf,
     platform_ok: bool,
     speech: Option<SpeechEngines>,
-    tts_model: Option<PathBuf>,
     /// Qwen3-TTS, если модель и CUDA-окружение найдены. Тот же экземпляр
-    /// используется как основной движок, поэтому метрики доступны панели.
+    /// используется как единственный голосовой движок, поэтому метрики
+    /// доступны панели.
     #[cfg(windows)]
     qwen: Option<Arc<QwenSpeechService>>,
     asr_available: bool,
@@ -610,19 +560,15 @@ impl Desktop {
         let platform_ok = platform.is_some();
         // Qwen выбирается только при явно доступных файлах модели и
         // Python-окружении; CUDA проверяется первым синтезом, а не при старте.
-        // Пользователь может принудительно вернуть Silero ключом
-        // `tts_engine=silero` в ui-state.txt.
+        // Другого голосового движка нет: резервный Silero не подставляется.
         #[cfg(windows)]
-        let qwen = (settings.tts_engine != "silero" && qwen_tts::available())
-            .then(|| Arc::new(QwenSpeechService::new()));
-        // Базовый контракт платформы: Silero → WinRT/SAPI. Qwen хранится
-        // отдельно и выбирается на каждый запрос по настройке `tts_engine`,
-        // поэтому переключение движка не требует перезапуска окна.
+        let qwen = qwen_tts::available().then(|| Arc::new(QwenSpeechService::new()));
+        // Базовый контракт платформы (Silero → WinRT/SAPI) остаётся для
+        // остановки и истории, но в синтезе голоса не используется.
         let speech = platform.as_ref().map(|platform| {
             let (primary, fallback) = platform.speech_owned();
             SpeechEngines { primary, fallback }
         });
-        let tts_model = find_silero_model();
         let asr_available = alice_voice::VoskConfig::discover().is_ok();
         let uia_available = platform_ok && cfg!(windows);
         let ocr_available = platform_ok && cfg!(windows);
@@ -640,7 +586,6 @@ impl Desktop {
             memory_path,
             platform_ok,
             speech,
-            tts_model,
             #[cfg(windows)]
             qwen,
             asr_available,
@@ -725,88 +670,62 @@ fn system_state(state: State<'_, Arc<Desktop>>) -> SystemState {
         note: Some("Модель запускается при первом запросе".to_string()),
     };
 
-    let qwen = if settings.tts_engine == "silero" {
-        None
-    } else {
-        qwen_status(desktop)
-    };
+    let qwen = qwen_status(desktop);
     let qwen_ready = qwen.is_some();
-    let silero_ready = desktop.tts_model.is_some();
-    let engine = if qwen_ready {
-        "qwen3-tts"
-    } else if silero_ready {
-        "silero"
-    } else {
-        "winrt"
-    };
+    let reference_present = clone_reference_for(&settings).is_some();
     let voice = VoiceState {
-        tts: if qwen_ready || silero_ready {
-            "ready"
-        } else {
-            "unavailable"
-        },
+        tts: if qwen_ready { "ready" } else { "unavailable" },
         asr: if desktop.asr_available {
             "ready"
         } else {
             "unavailable"
         },
         speaker: Some(if qwen_ready {
-            "A.L.I.C.E. VoiceDesign".to_string()
+            qwen.as_ref()
+                .and_then(|status| status.model.clone())
+                .unwrap_or_else(|| qwen_tts_model_label().to_string())
         } else {
-            settings
-                .voice
-                .clone()
-                .unwrap_or_else(|| "системный голос".to_string())
+            "клон не настроен".to_string()
         }),
         auto_speak: settings.voice_enabled,
-        note: Some(match (&qwen, qwen_ready, silero_ready) {
-            (Some(status), true, _) => match &status.error {
+        note: Some(match (&qwen, qwen_ready) {
+            (Some(status), true) => match &status.error {
                 Some(error) => format!(
-                    "Qwen3-TTS: последний синтез не удался ({error}); \
-                     резерв — Silero/WinRT. Модель загрузится при повторе."
+                    "Qwen3-TTS Base: последний синтез не удался ({error}). \
+                     Модель загрузится при повторе."
                 ),
                 None => format!(
-                    "Qwen3-TTS VoiceDesign · {} · язык {} · профиль задан. \
+                    "{} · клонированный голос · язык {}{}. \
                      Модель загружается лениво при первом синтезе.",
-                    qwen_tts_model_label(),
-                    settings.voice_language
+                    status
+                        .model
+                        .clone()
+                        .unwrap_or_else(|| qwen_tts_model_label().to_string()),
+                    settings.voice_language,
+                    if reference_present {
+                        ""
+                    } else {
+                        " · референс не найден: озвучка недоступна"
+                    }
                 ),
             },
-            (None, false, true) => "Silero: модель найдена, Qwen3-TTS недоступен. \
-                 Синтез проверяется при первом запросе."
-                .to_string(),
-            _ => "Локальные TTS-модели не найдены; доступен только WinRT/SAPI.".to_string(),
+            _ => "Qwen3-TTS Base не найден: озвучка недоступна, другого голоса нет.".to_string(),
         }),
-        engine: engine.to_string(),
-        model: Some(if qwen_ready {
-            qwen_tts_model_label().to_string()
-        } else if silero_ready {
-            "Silero v5".to_string()
-        } else {
-            "Windows SAPI".to_string()
+        engine: "qwen3-tts".to_string(),
+        model: qwen_ready.then(|| {
+            qwen.as_ref()
+                .and_then(|status| status.model.clone())
+                .unwrap_or_else(|| qwen_tts_model_label().to_string())
         }),
-        profile: Some(settings.voice_profile.clone()),
         language: Some(
             qwen.as_ref()
                 .and_then(|status| status.language.clone())
                 .unwrap_or_else(|| settings.voice_language.clone()),
         ),
-        seed: if qwen_ready {
-            settings.voice_seed
-        } else {
-            None
-        },
         vram_mb: qwen.as_ref().and_then(|status| status.vram_mb),
         latency_ms: qwen.as_ref().and_then(|status| status.latency_ms),
         rtf: qwen.as_ref().and_then(|status| status.rtf),
         cached: qwen.as_ref().map(|status| status.cached).unwrap_or(false),
-        fallback: Some(if qwen_ready {
-            "Silero → WinRT/SAPI".to_string()
-        } else if silero_ready {
-            "WinRT/SAPI".to_string()
-        } else {
-            "нет".to_string()
-        }),
     };
 
     let memory = memory_snapshot(&desktop.memory_path);
@@ -1012,10 +931,14 @@ async fn synthesize_speech(
     // Настройки читаются на каждый синтез: изменения в текущем интерфейсе
     // применяются без перезапуска Command Center.
     let settings = read_ui_settings();
-    let Some((primary, fallback)) = engines_for(&desktop, &settings) else {
-        return Err("Синтез речи недоступен: платформа не создала движок".to_string());
+    // Единственный голос — клонированный. Нет движка или референса — явная
+    // ошибка; Silero/WinRT не подставляются.
+    let Some(primary) = qwen_engine(&desktop) else {
+        return Err(
+            "Нейроголос недоступен: Qwen3-TTS Base не установлен. Другого голоса нет.".to_string(),
+        );
     };
-    let voice = voice.or(settings.voice.clone());
+    let _ = voice;
     let speed = settings.voice_speed.clamp(50, 200);
     let pitch = settings.voice_pitch.clamp(-12, 6);
     let volume = settings.voice_volume.clamp(0.0, 1.0);
@@ -1031,43 +954,16 @@ async fn synthesize_speech(
             _ => "Auto".to_string(),
         },
     };
-    // Раздельные инструкции RU/EN. Пустая RU-инструкция означает «взять
-    // описание голоса»: именно оно является основным профилем для русского.
-    let instruct = match language.as_str() {
-        "Russian" => settings
-            .voice_instruct_ru
-            .clone()
-            .filter(|text| !text.trim().is_empty())
-            .unwrap_or_else(|| {
-                let profile = settings.voice_profile.trim();
-                if profile.is_empty() {
-                    DEFAULT_VOICE_INSTRUCT_RU.to_string()
-                } else {
-                    profile.to_string()
-                }
-            }),
-        "English" => settings
-            .voice_instruct_en
-            .clone()
-            .filter(|text| !text.trim().is_empty())
-            .unwrap_or_else(|| settings.voice_instruct.clone()),
-        _ => settings.voice_instruct.clone(),
+    let Some(clone) = clone_reference_for(&settings) else {
+        return Err(format!(
+            "Клонированный голос не настроен: файл референса не найден ({}). \
+             Другого голоса нет.",
+            settings.voice_clone_reference
+        ));
     };
-
     let worker = Arc::clone(&desktop);
     let outcome = tauri::async_runtime::spawn_blocking(move || {
-        synthesize_chunks(
-            &primary,
-            &fallback,
-            &clean,
-            voice.as_deref(),
-            speed,
-            pitch,
-            volume,
-            &language,
-            &instruct,
-            settings.voice_seed,
-        )
+        synthesize_chunks(&primary, &clean, speed, pitch, volume, &language, clone)
     })
     .await
     .map_err(|error| format!("Синтез прерван: {error}"))?;
@@ -1113,18 +1009,14 @@ async fn synthesize_speech(
 const MAX_SPEECH_CHARS: usize = 1600;
 const MAX_SPEECH_CHUNKS: usize = 6;
 
-#[allow(clippy::too_many_arguments)]
 fn synthesize_chunks(
     primary: &Arc<dyn SpeechService>,
-    fallback: &Arc<dyn SpeechService>,
     text: &str,
-    voice: Option<&str>,
     speed: u16,
     pitch: i16,
     volume: f32,
     language: &str,
-    instruct: &str,
-    seed: Option<u64>,
+    clone: VoiceReference,
 ) -> Result<(Vec<u8>, String, bool), String> {
     let total_chars = text.chars().count();
     let truncated = total_chars > MAX_SPEECH_CHARS;
@@ -1139,60 +1031,23 @@ fn synthesize_chunks(
     }
     let limited = truncated || phrases.len() > MAX_SPEECH_CHUNKS;
 
-    let primary_is_qwen = primary.name() == "qwen3-tts";
     let mut parts = Vec::new();
     let mut engine = String::new();
     for phrase in phrases.into_iter().take(MAX_SPEECH_CHUNKS) {
-        // Qwen не понимает SSML и не знает идентификаторы Silero. Ему нужен
-        // обычный текст, явный язык и описание голоса.
-        let text = if primary_is_qwen {
-            alice_voice::text::plain_from_ssml(&phrase.text)
-        } else {
-            phrase.text
-        };
+        // Qwen не понимает SSML: акустической модели нужен обычный текст.
+        let text = alice_voice::text::plain_from_ssml(&phrase.text);
         let mut request = SpeechRequest::new(text);
-        request.voice = if primary_is_qwen {
-            None
-        } else {
-            voice.map(str::to_string)
-        };
         request.rate = 1.0;
         request.volume = volume;
-        request.ssml = !primary_is_qwen;
+        request.ssml = false;
         request.language = Some(language.to_string());
-        request.instruct = if primary_is_qwen {
-            Some(instruct.to_string())
-        } else {
-            None
-        };
-        request.seed = if primary_is_qwen { seed } else { None };
+        request.clone = Some(clone.clone());
 
-        let (wav, used) = match primary.synthesize(&request) {
-            Ok(wav) => (wav, primary.name()),
-            Err(first) => {
-                // Резервный движок не понимает SSML и не знает идентификаторы
-                // голосов Silero/Piper: отдаём ему обычный текст. Silero
-                // получает свой голос, WinRT — голос по умолчанию.
-                let mut fallback_request = request.clone();
-                fallback_request.text = alice_voice::text::plain_from_ssml(&request.text);
-                fallback_request.voice = if fallback.name() == "silero" {
-                    voice.map(str::to_string)
-                } else {
-                    None
-                };
-                fallback_request.ssml = false;
-                fallback_request.language = None;
-                fallback_request.instruct = None;
-                match fallback.synthesize(&fallback_request) {
-                    Ok(wav) => (wav, fallback.name()),
-                    Err(second) => return Err(format!("{first}; резервный движок: {second}")),
-                }
-            }
-        };
+        let wav = primary
+            .synthesize(&request)
+            .map_err(|error| format!("Озвучка не выполнена: {error}"))?;
         if engine.is_empty() {
-            engine = used.to_string();
-        } else if engine != used {
-            engine = format!("{engine}/{used}");
+            engine = primary.name().to_string();
         }
 
         let trimmed = alice_voice::trim_silence(&wav, alice_voice::pcm::DEFAULT_SILENCE_DBFS);
@@ -1387,7 +1242,6 @@ fn read_ui_settings() -> UiSettings {
         let value = value.trim();
         match key.trim() {
             "profile" if !value.is_empty() => settings.profile = value.to_string(),
-            "voice_name" if !value.is_empty() => settings.voice = Some(value.to_string()),
             "voice" => {
                 settings.voice_enabled = value == "1" || value.eq_ignore_ascii_case("true");
             }
@@ -1408,37 +1262,24 @@ fn read_ui_settings() -> UiSettings {
                     }
                 }
             }
-            "voice_profile" if !value.is_empty() => {
-                settings.voice_profile = value.to_string();
-            }
-            "voice_instruct" if !value.is_empty() => {
-                settings.voice_instruct = value.to_string();
-            }
-            "voice_instruct_ru" => {
-                settings.voice_instruct_ru = (!value.is_empty()).then(|| value.to_string());
-            }
-            "voice_instruct_en" => {
-                settings.voice_instruct_en = (!value.is_empty()).then(|| value.to_string());
-            }
-            "voice_seed" => {
-                if value.is_empty() {
-                    settings.voice_seed = None;
-                } else if let Ok(seed) = value.parse::<u64>() {
-                    settings.voice_seed = Some(seed);
-                }
-            }
             "voice_language" => {
                 let value = value.to_ascii_lowercase();
                 if matches!(value.as_str(), "auto" | "ru" | "en") {
                     settings.voice_language = value;
                 }
             }
-            "tts_engine" => {
-                let value = value.to_ascii_lowercase();
-                if matches!(value.as_str(), "auto" | "qwen" | "silero") {
-                    settings.tts_engine = value;
-                }
+            "voice_clone_reference" => {
+                settings.voice_clone_reference = value.to_string();
             }
+            "voice_clone_text" => {
+                settings.voice_clone_text = value.to_string();
+            }
+            "voice_clone_x_vector" => {
+                settings.voice_clone_x_vector = value == "1" || value.eq_ignore_ascii_case("true");
+            }
+            // Старые ключи VoiceDesign/Silero (`voice_profile`, `voice_instruct*`,
+            // `voice_seed`, `voice_mode`, `tts_engine`, `voice_name`) больше не
+            // применяются: голос только клонированный. Файл не переписывается.
             _ => {}
         }
     }
@@ -1483,31 +1324,6 @@ fn update_ui_state(key: &str, value: &str) -> Result<(), String> {
 fn write_voice_setting(key: &str, value: &str) -> Result<(), String> {
     let value = value.trim();
     let stored = match key {
-        "voice_profile" => {
-            if value.is_empty() {
-                return Err("Описание голоса не может быть пустым".to_string());
-            }
-            if value.chars().count() > 2_000 {
-                return Err("Описание голоса длиннее 2000 символов".to_string());
-            }
-            value.to_string()
-        }
-        "voice_instruct" | "voice_instruct_ru" | "voice_instruct_en" => {
-            if value.chars().count() > 4_000 {
-                return Err("Инструкция голоса длиннее 4000 символов".to_string());
-            }
-            value.to_string()
-        }
-        "voice_seed" => {
-            if value.is_empty() {
-                String::new()
-            } else {
-                value
-                    .parse::<u64>()
-                    .map_err(|_| "Seed голоса: ожидается целое число ≥ 0".to_string())?
-                    .to_string()
-            }
-        }
         "voice_language" => {
             let value = value.to_ascii_lowercase();
             if !matches!(value.as_str(), "auto" | "ru" | "en") {
@@ -1515,12 +1331,21 @@ fn write_voice_setting(key: &str, value: &str) -> Result<(), String> {
             }
             value
         }
-        "tts_engine" => {
-            let value = value.to_ascii_lowercase();
-            if !matches!(value.as_str(), "auto" | "qwen" | "silero") {
-                return Err("Движок: ожидается auto, qwen или silero".to_string());
+        "voice_clone_reference" => {
+            if value.chars().count() > 1_000 {
+                return Err("Путь к референсу длиннее 1000 символов".to_string());
             }
-            value
+            value.to_string()
+        }
+        "voice_clone_text" => {
+            if value.chars().count() > 2_000 {
+                return Err("Транскрипт референса длиннее 2000 символов".to_string());
+            }
+            value.to_string()
+        }
+        "voice_clone_x_vector" => {
+            let enabled = value == "1" || value.eq_ignore_ascii_case("true");
+            if enabled { "1" } else { "0" }.to_string()
         }
         "speed" => {
             let speed = value
@@ -1547,18 +1372,6 @@ fn write_voice_setting(key: &str, value: &str) -> Result<(), String> {
             let enabled = value == "1" || value.eq_ignore_ascii_case("true");
             if enabled { "1" } else { "0" }.to_string()
         }
-        "voice_name" => {
-            if value.is_empty() {
-                return Err("Имя голоса не может быть пустым".to_string());
-            }
-            if !value
-                .chars()
-                .all(|ch| ch.is_alphanumeric() || matches!(ch, ':' | '-' | '_' | '.'))
-            {
-                return Err("Имя голоса содержит недопустимые символы".to_string());
-            }
-            value.to_string()
-        }
         _ => return Err(format!("Неизвестная настройка голоса: {key}")),
     };
     update_ui_state(key, &stored)
@@ -1572,12 +1385,15 @@ fn runtime_root() -> PathBuf {
         .join("runtime")
 }
 
-fn find_silero_model() -> Option<PathBuf> {
-    let dir = runtime_root().join("silero");
-    ["v5_5_ru.pt", "v5_ru.pt"]
-        .iter()
-        .map(|name| dir.join(name))
-        .find(|path| path.is_file())
+/// Путь к записи-референсу клонирования по умолчанию. Файл кладёт сам
+/// пользователь; если его нет, синтез возвращает ошибку, а не другой голос.
+fn default_clone_reference() -> String {
+    runtime_root()
+        .join("qwen3tts")
+        .join("voice-clone")
+        .join("reference.wav")
+        .to_string_lossy()
+        .to_string()
 }
 
 fn memory_entries_from_db(

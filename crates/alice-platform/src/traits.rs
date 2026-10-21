@@ -641,6 +641,33 @@ pub struct SpeechVoice {
     pub is_default: bool,
 }
 
+/// Референс для клонирования голоса (Qwen3-TTS Base, zero-shot).
+///
+/// Клонировать можно только голос, на который у пользователя есть права:
+/// собственный голос, письменное согласие диктора или свободная лицензия.
+/// Движок права не проверяет — это ответственность вызывающего кода.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VoiceReference {
+    /// Путь к записи голоса (WAV/FLAC/MP3, 5–20 с чистой речи).
+    pub audio: String,
+    /// Точный транскрипт записи для ICL-режима. Пусто — только тембр
+    /// (x-vector), без интонаций и манеры референса.
+    pub text: Option<String>,
+    /// Использовать только эмбеддинг говорящего, без текста референса.
+    pub x_vector_only: bool,
+}
+
+impl VoiceReference {
+    /// Референс с транскриптом: клон перенимает и тембр, и манеру речи.
+    pub fn new(audio: impl Into<String>, text: impl Into<String>) -> Self {
+        Self {
+            audio: audio.into(),
+            text: Some(text.into()),
+            x_vector_only: false,
+        }
+    }
+}
+
 /// Запрос синтеза речи (Шаг 12.5).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SpeechRequest {
@@ -657,12 +684,10 @@ pub struct SpeechRequest {
     /// Язык для движков, которые просят его явно (`Russian`, `English`,
     /// `Auto`). `None` — определить автоматически.
     pub language: Option<String>,
-    /// Описание голоса для VoiceDesign (Qwen3-TTS). `None` — профиль движка
-    /// по умолчанию.
-    pub instruct: Option<String>,
-    /// Seed VoiceDesign. Фиксирует выбор тембра между запросами; `None` —
-    /// случайный выбор. Движки без seed игнорируют поле.
-    pub seed: Option<u64>,
+    /// Клонирование голоса (Qwen3-TTS Base). `Some` — движок говорит голосом
+    /// из референса; `None` — синтез без референса запрещён политикой desktop.
+    /// Движки без клонирования игнорируют поле.
+    pub clone: Option<VoiceReference>,
 }
 
 impl SpeechRequest {
@@ -675,8 +700,7 @@ impl SpeechRequest {
             volume: 1.0,
             ssml: false,
             language: None,
-            instruct: None,
-            seed: None,
+            clone: None,
         }
     }
 
@@ -701,6 +725,20 @@ impl SpeechRequest {
                 "громкость должна быть в диапазоне 0.0–1.0, получена {}",
                 self.volume
             )));
+        }
+        if let Some(clone) = &self.clone {
+            if clone.audio.trim().is_empty() {
+                return Err(PlatformError::invalid(
+                    "клонирование голоса: не задан путь к записи-референсу",
+                ));
+            }
+            if let Some(text) = &clone.text {
+                if text.chars().count() > 2_000 {
+                    return Err(PlatformError::invalid(
+                        "клонирование голоса: транскрипт референса длиннее 2000 символов",
+                    ));
+                }
+            }
         }
         Ok(())
     }

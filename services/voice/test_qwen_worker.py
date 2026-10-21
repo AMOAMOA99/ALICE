@@ -34,21 +34,6 @@ class WorkerUnitTests(unittest.TestCase):
         self.assertEqual(qwen_worker._detect_language("Hello, world"), "English")
         self.assertEqual(qwen_worker._detect_language("Привет, Alice"), "Auto")
 
-    def test_default_instruct_matches_language(self) -> None:
-        russian = qwen_worker._default_instruct("Russian")
-        english = qwen_worker._default_instruct("English")
-        mixed_ru = qwen_worker._default_instruct("Auto", "Привет, Alice")
-        mixed_en = qwen_worker._default_instruct("Auto", "Hello, Alice")
-        self.assertEqual(russian, qwen_worker.DEFAULT_INSTRUCT_RU)
-        self.assertEqual(mixed_ru, russian)
-        self.assertEqual(mixed_en, english)
-        # The Russian prompt is intentionally English: language is a separate
-        # field, and "Speak English" is the wording that broke Russian speech.
-        self.assertIn("low, deep, warm", russian)
-        self.assertIn("Natural Russian pronunciation", russian)
-        self.assertNotIn("Speak English", russian)
-        self.assertNotIn("по-русски", english)
-
     def test_alice_name_is_localized_for_russian(self) -> None:
         self.assertEqual(
             qwen_worker._normalize_for_tts("Привет, A.L.I.C.E.", "Russian"),
@@ -74,14 +59,17 @@ class WorkerUnitTests(unittest.TestCase):
         self.assertTrue(all(len(chunk) <= 40 for chunk in chunks), chunks)
         self.assertEqual(" ".join(chunks), text)
 
-    def test_seed_changes_cache_key(self) -> None:
+    def test_reference_changes_cache_key(self) -> None:
         engine = qwen_worker.Engine()
         engine.model_fingerprint = "test"
-        common = ("Привет", "Russian", "prompt", 0.7, 2048, 1.0)
-        without_seed = engine._cache_key(*common, None)
-        seed_six = engine._cache_key(*common, 6)
-        self.assertNotEqual(without_seed, seed_six)
-        self.assertEqual(seed_six, engine._cache_key(*common, 6))
+        common = ("Привет", "Russian", 0.7, 2048, 1.0)
+        first = engine._cache_key(*common, "ref:1:2", False)
+        again = engine._cache_key(*common, "ref:1:2", False)
+        other_reference = engine._cache_key(*common, "ref:9:9", False)
+        x_vector = engine._cache_key(*common, "ref:1:2", True)
+        self.assertEqual(first, again)
+        self.assertNotEqual(first, other_reference)
+        self.assertNotEqual(first, x_vector)
 
     def test_fingerprint_changes_with_content(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -92,6 +80,19 @@ class WorkerUnitTests(unittest.TestCase):
             self.assertNotEqual(
                 qwen_worker._model_fingerprint(first),
                 qwen_worker._model_fingerprint(second),
+            )
+
+    def test_clone_without_reference_is_rejected(self) -> None:
+        engine = qwen_worker.Engine()
+        # Модель не грузится: проверяется валидация аргументов до CUDA.
+        with self.assertRaises(ValueError):
+            engine.synthesize(
+                text="Привет",
+                language="Russian",
+                ref_audio=None,
+                temperature=0.7,
+                max_new_tokens=256,
+                volume=1.0,
             )
 
 

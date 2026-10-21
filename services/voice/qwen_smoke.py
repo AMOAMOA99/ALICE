@@ -1,12 +1,18 @@
 # coding=utf-8
-"""Реальный прогон Qwen3-TTS VoiceDesign через JSON-протокол воркера.
+"""Реальный прогон клонированного голоса Qwen3-TTS через JSON-протокол.
 
 Скрипт не подменяет движок и не выдумывает метрики: он запускает тот же
 `qwen_worker.py`, который использует Rust, ждёт `audio`/`error`, сохраняет
 полученный WAV и печатает фактические load/synth/RTF/VRAM.
 
+Другого голоса у приложения нет: без записи-референса прогон не имеет смысла.
+Клонировать можно только голос, на который есть права.
+
 Запуск (Python из venv qwen3tts):
-    python services/voice/qwen_smoke.py --out docs/audit/voice --seed 6
+    python services/voice/qwen_smoke.py --out docs/audit/voice
+
+По умолчанию берётся `%LOCALAPPDATA%\\ALICE\\runtime\\qwen3tts\\voice-clone\\`
+(`reference.wav` + `reference.txt`).
 """
 
 from __future__ import annotations
@@ -21,7 +27,6 @@ import threading
 import time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
 WORKER = Path(__file__).with_name("qwen_worker.py")
 DEFAULT_PYTHON = (
     Path(os.environ.get("LOCALAPPDATA", Path.home()))
@@ -31,6 +36,14 @@ DEFAULT_PYTHON = (
     / "qwen3tts"
     / "Scripts"
     / "python.exe"
+)
+DEFAULT_REFERENCE = (
+    Path(os.environ.get("LOCALAPPDATA", Path.home()))
+    / "ALICE"
+    / "runtime"
+    / "qwen3tts"
+    / "voice-clone"
+    / "reference.wav"
 )
 
 PHRASES = [
@@ -74,12 +87,23 @@ def _read_until(process: subprocess.Popen[str], kinds: set[str], timeout: float)
     raise TimeoutError(f"нет ответа {kinds} за {timeout:.0f} с")
 
 
-def run(python: Path, out_dir: Path, timeout: float, seed: int | None) -> int:
+def run(
+    python: Path,
+    out_dir: Path,
+    timeout: float,
+    reference: Path,
+    ref_text: str | None,
+    x_vector_only: bool,
+    temperature: float,
+) -> int:
     if not python.is_file():
         print(f"Python не найден: {python}", file=sys.stderr)
         return 2
     if not WORKER.is_file():
         print(f"Воркер не найден: {WORKER}", file=sys.stderr)
+        return 2
+    if not reference.is_file():
+        print(f"Референс не найден: {reference}", file=sys.stderr)
         return 2
 
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -103,17 +127,18 @@ def run(python: Path, out_dir: Path, timeout: float, seed: int | None) -> int:
 
         for tag, text, language in PHRASES:
             started = time.perf_counter()
-            request = {
+            request: dict = {
                 "cmd": "say",
                 "text": text,
                 "language": language,
-                "instruct": "",
-                "temperature": 0.7,
+                "ref_audio": str(reference),
+                "x_vector_only": x_vector_only,
+                "temperature": temperature,
                 "max_new_tokens": 2048,
                 "volume": 1.0,
             }
-            if seed is not None:
-                request["seed"] = seed
+            if ref_text and not x_vector_only:
+                request["ref_text"] = ref_text
             _send(process, request)
             event = _read_until(process, {"audio", "error", "cancelled"}, timeout)
             elapsed = (time.perf_counter() - started) * 1000.0
@@ -132,13 +157,14 @@ def run(python: Path, out_dir: Path, timeout: float, seed: int | None) -> int:
                 )
                 continue
             wav = base64.b64decode(event["wav"])
-            target = out_dir / f"qwen3-{tag}.wav"
+            target = out_dir / f"qwen3-clone-{tag}.wav"
             target.write_bytes(wav)
             print(
                 json.dumps(
                     {
                         "language": language,
                         "ok": True,
+                        "model": event.get("model"),
                         "wav": str(target),
                         "wav_bytes": len(wav),
                         "sample_rate": event.get("sample_rate"),
@@ -174,16 +200,41 @@ def main() -> int:
         type=Path,
         default=Path(os.environ.get("TEMP", ".")) / "alice-qwen-smoke",
     )
-    parser.add_argument("--timeout", type=float, default=360.0)
     parser.add_argument(
-        "--seed",
-        type=int,
-        default=6,
-        help="seed VoiceDesign; -1 — случайный выбор",
+        "--reference",
+        type=Path,
+        default=Path(os.environ.get("ALICE_QWEN3_REFERENCE", DEFAULT_REFERENCE)),
+        help="запись-референс (WAV/FLAC/MP3, 5–20 с чистой речи)",
     )
+    parser.add_argument(
+        "--ref-text",
+        default=None,
+        help="точный транскрипт референса; по умолчанию reference.txt рядом",
+    )
+    parser.add_argument(
+        "--x-vector",
+        action="store_true",
+        help="только тембр (x-vector), без текста референса",
+    )
+    parser.add_argument("--temperature", type=float, default=0.7)
+    parser.add_argument("--timeout", type=float, default=360.0)
     arguments = parser.parse_args()
-    seed = None if arguments.seed < 0 else arguments.seed
-    return run(arguments.python, arguments.out, arguments.timeout, seed)
+
+    reference = arguments.reference
+    ref_text = arguments.ref_text
+    if ref_text is None and not arguments.x_vector:
+        text_file = reference.with_name("reference.txt")
+        if text_file.is_file():
+            ref_text = text_file.read_text(encoding="utf-8").strip() or None
+    return run(
+        arguments.python,
+        arguments.out,
+        arguments.timeout,
+        reference,
+        ref_text,
+        arguments.x_vector,
+        arguments.temperature,
+    )
 
 
 if __name__ == "__main__":

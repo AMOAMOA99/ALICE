@@ -32,9 +32,7 @@ import { Panel, StatusPill } from "../components/Panel";
 import { UnavailablePage } from "../components/UnavailableCard";
 
 const ENGINE_LABEL: Record<string, string> = {
-  "qwen3-tts": "Qwen3-TTS VoiceDesign",
-  silero: "Silero",
-  winrt: "WinRT/SAPI",
+  "qwen3-tts": "Qwen3-TTS Base",
 };
 
 const LANGUAGE_LABEL: Record<string, string> = {
@@ -47,32 +45,22 @@ const LANGUAGE_LABEL: Record<string, string> = {
 };
 
 interface VoiceDraft {
-  profile: string;
-  instruct: string;
-  instructRu: string;
-  instructEn: string;
-  seed: string;
   language: "auto" | "ru" | "en";
-  engine: "auto" | "qwen" | "silero";
-  speed: number;
-  pitch: number;
   volume: number;
   autoSpeak: boolean;
+  cloneReference: string;
+  cloneText: string;
+  cloneXVector: boolean;
 }
 
 function draftFrom(settings: VoiceSettings): VoiceDraft {
   return {
-    profile: settings.profile,
-    instruct: settings.instruct,
-    instructRu: settings.instructRu ?? "",
-    instructEn: settings.instructEn ?? "",
-    seed: settings.seed === null ? "" : String(settings.seed),
     language: settings.language,
-    engine: settings.engine,
-    speed: settings.speed,
-    pitch: settings.pitch,
     volume: settings.volume,
     autoSpeak: settings.autoSpeak,
+    cloneReference: settings.cloneReference,
+    cloneText: settings.cloneText,
+    cloneXVector: settings.cloneXVector,
   };
 }
 
@@ -89,7 +77,7 @@ export function VoicePage({ state }: { state: SystemState | null }) {
   const [settings, setSettings] = useState<VoiceSettings | null>(null);
   const [draft, setDraft] = useState<VoiceDraft | null>(null);
   const [testText, setTestText] = useState(
-    "Привет. Меня зовут A.L.I.C.E. Это проверка естественного голоса: мягко, тепло и разборчиво.",
+    "Привет. Меня зовут A.L.I.C.E. Это проверка клонированного голоса: мягко, тепло и разборчиво.",
   );
   const [busy, setBusy] = useState(false);
   const [playing, setPlaying] = useState(false);
@@ -155,41 +143,22 @@ export function VoicePage({ state }: { state: SystemState | null }) {
     if (!draft || !settings) {
       return;
     }
-    if (!draft.profile.trim()) {
-      setError("Описание голоса не может быть пустым.");
-      return;
-    }
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
       const updates: Array<[string, string]> = [];
-      if (draft.profile !== settings.profile) {
-        updates.push(["voice_profile", draft.profile]);
-      }
-      if (draft.instruct !== settings.instruct) {
-        updates.push(["voice_instruct", draft.instruct]);
-      }
-      if (draft.instructRu !== (settings.instructRu ?? "")) {
-        updates.push(["voice_instruct_ru", draft.instructRu]);
-      }
-      if (draft.instructEn !== (settings.instructEn ?? "")) {
-        updates.push(["voice_instruct_en", draft.instructEn]);
-      }
-      if (draft.seed !== (settings.seed === null ? "" : String(settings.seed))) {
-        updates.push(["voice_seed", draft.seed]);
-      }
       if (draft.language !== settings.language) {
         updates.push(["voice_language", draft.language]);
       }
-      if (draft.engine !== settings.engine) {
-        updates.push(["tts_engine", draft.engine]);
+      if (draft.cloneReference !== settings.cloneReference) {
+        updates.push(["voice_clone_reference", draft.cloneReference]);
       }
-      if (draft.speed !== settings.speed) {
-        updates.push(["speed", String(draft.speed)]);
+      if (draft.cloneText !== settings.cloneText) {
+        updates.push(["voice_clone_text", draft.cloneText]);
       }
-      if (draft.pitch !== settings.pitch) {
-        updates.push(["pitch", String(draft.pitch)]);
+      if (draft.cloneXVector !== settings.cloneXVector) {
+        updates.push(["voice_clone_x_vector", draft.cloneXVector ? "1" : "0"]);
       }
       if (draft.volume !== settings.volume) {
         updates.push(["volume", String(draft.volume)]);
@@ -281,7 +250,6 @@ export function VoicePage({ state }: { state: SystemState | null }) {
   };
 
   const engine = state?.voice.engine ?? "unavailable";
-  const profile = state?.voice.profile ?? null;
 
   return (
     <div className="page-grid">
@@ -301,17 +269,7 @@ export function VoicePage({ state }: { state: SystemState | null }) {
           </li>
           <li>
             <span>Голос</span>
-            <strong>{state?.voice.speaker ?? "не выбран"}</strong>
-          </li>
-          <li>
-            <span>Профиль</span>
-            <strong title={profile ?? undefined}>
-              {profile
-                ? profile.length > 48
-                  ? `${profile.slice(0, 48)}…`
-                  : profile
-                : "—"}
-            </strong>
+            <strong>{state?.voice.speaker ?? "клон не настроен"}</strong>
           </li>
           <li>
             <span>Язык</span>
@@ -320,14 +278,6 @@ export function VoicePage({ state }: { state: SystemState | null }) {
                 state?.voice.language ??
                 "—"}
             </strong>
-          </li>
-          <li>
-            <span>Seed VoiceDesign</span>
-            <strong>{state?.voice.seed ?? "—"}</strong>
-          </li>
-          <li>
-            <span>Резерв</span>
-            <strong>{state?.voice.fallback ?? "—"}</strong>
           </li>
           <li>
             <span>VRAM (пик синтеза)</span>
@@ -368,10 +318,10 @@ export function VoicePage({ state }: { state: SystemState | null }) {
       </Panel>
 
       <Panel
-        title="Голос и профиль"
+        title="Клонированный голос"
         icon={<Sparkles size={16} />}
         className="span-2"
-        aside={<span className="tag mono">VoiceDesign</span>}
+        aside={<span className="tag mono">clone</span>}
       >
         {draft ? (
           <form
@@ -382,25 +332,6 @@ export function VoicePage({ state }: { state: SystemState | null }) {
             }}
           >
             <div className="voice-form__row">
-              <label>
-                Движок
-                <select
-                  value={draft.engine}
-                  onChange={(event) =>
-                    setDraft({
-                      ...draft,
-                      engine: event.target.value as VoiceDraft["engine"],
-                    })
-                  }
-                >
-                  <option value="auto">Авто: Qwen → Silero → WinRT</option>
-                  <option value="qwen">
-                    Qwen3-TTS
-                    {settings?.qwenAvailable ? "" : " (не установлен)"}
-                  </option>
-                  <option value="silero">Silero (резерв)</option>
-                </select>
-              </label>
               <label>
                 Язык
                 <select
@@ -416,51 +347,6 @@ export function VoicePage({ state }: { state: SystemState | null }) {
                   <option value="ru">Русский</option>
                   <option value="en">English</option>
                 </select>
-              </label>
-              <label className="voice-check">
-                <input
-                  type="checkbox"
-                  checked={draft.autoSpeak}
-                  onChange={(event) =>
-                    setDraft({ ...draft, autoSpeak: event.target.checked })
-                  }
-                />
-                Озвучивать ответы
-              </label>
-            </div>
-
-            <div className="voice-form__row voice-form__row--numbers">
-              <label>
-                Скорость Silero, %
-                <input
-                  type="number"
-                  min={50}
-                  max={200}
-                  step={1}
-                  value={draft.speed}
-                  onChange={(event) =>
-                    setDraft({
-                      ...draft,
-                      speed: numberOr(event.target.value, draft.speed),
-                    })
-                  }
-                />
-              </label>
-              <label>
-                Тон Silero, %
-                <input
-                  type="number"
-                  min={-12}
-                  max={6}
-                  step={1}
-                  value={draft.pitch}
-                  onChange={(event) =>
-                    setDraft({
-                      ...draft,
-                      pitch: numberOr(event.target.value, draft.pitch),
-                    })
-                  }
-                />
               </label>
               <label>
                 Громкость
@@ -478,87 +364,71 @@ export function VoicePage({ state }: { state: SystemState | null }) {
                   }
                 />
               </label>
-              <label>
-                Seed VoiceDesign
+              <label className="voice-check">
                 <input
-                  type="number"
-                  min={0}
-                  step={1}
-                  placeholder="6 — фиксированный, пусто — случайный"
-                  value={draft.seed}
+                  type="checkbox"
+                  checked={draft.autoSpeak}
                   onChange={(event) =>
-                    setDraft({ ...draft, seed: event.target.value })
+                    setDraft({ ...draft, autoSpeak: event.target.checked })
                   }
                 />
+                Озвучивать ответы
               </label>
             </div>
-            <p className="note">
-              Скорость и тон применяются Silero. Qwen3-TTS использует темп и
-              тембр из описания голоса; это ограничение движка, а не скрытая
-              подмена. Seed фиксирует выбор VoiceDesign и убирает случайную
-              смену пола/тембра, но не обещает абсолютно одинаковый голос на
-              любом тексте. Qwen v1 возвращает полный WAV: потокового аудио нет,
-              RTF ~2.8, цель ≤ 800 мс до первого звука не достигнута. Silero
-              остаётся быстрым резервом.
-            </p>
 
-            <label>
-              Описание голоса (для человека)
-              <textarea
-                rows={3}
-                value={draft.profile}
-                onChange={(event) =>
-                  setDraft({ ...draft, profile: event.target.value })
-                }
-              />
-            </label>
-            <p className="note">
-              Это описание и резервная инструкция для русского: оно уходит в
-              Qwen, только если поле «Для русского текста» ниже пустое. По умолчанию
-              там английский low-alto style prompt без «Speak English»: язык
-              речи задаётся отдельно и остаётся русским. Русская инструкция в
-              прогонах иногда выбирала мужской тембр, а этот prompt дал женский
-              F0 и полную русскую речь по Vosk. Это кандидат: чувственность и
-              тембр нужно слушать. Если очистить RU-поле, резервное русское
-              описание снова может выбрать мужской тембр. Любая правка профиля
-              или инструкции меняет ключ кэша; seed входит в него отдельно.
-            </p>
-
-            <details className="voice-advanced">
-              <summary>Инструкции VoiceDesign (RU/EN)</summary>
+            <div className="voice-clone">
               <label>
-                Общая инструкция
-                <textarea
-                  rows={4}
-                  value={draft.instruct}
+                Запись-референс (WAV/FLAC/MP3, 5–20 с чистой речи)
+                <input
+                  type="text"
+                  value={draft.cloneReference}
+                  placeholder="%LOCALAPPDATA%\ALICE\runtime\qwen3tts\voice-clone\reference.wav"
                   onChange={(event) =>
-                    setDraft({ ...draft, instruct: event.target.value })
+                    setDraft({ ...draft, cloneReference: event.target.value })
                   }
                 />
               </label>
               <label>
-                Для русского текста (style prompt; может быть на английском)
+                Транскрипт референса (ICL)
                 <textarea
                   rows={3}
-                  placeholder="Пусто — используется описание голоса"
-                  value={draft.instructRu}
+                  value={draft.cloneText}
+                  placeholder="Пусто — только тембр (x-vector), без манеры речи"
                   onChange={(event) =>
-                    setDraft({ ...draft, instructRu: event.target.value })
+                    setDraft({ ...draft, cloneText: event.target.value })
                   }
                 />
               </label>
-              <label>
-                Для английского текста (переопределяет общую)
-                <textarea
-                  rows={3}
-                  placeholder="Пусто — используется общая инструкция"
-                  value={draft.instructEn}
+              <label className="voice-check">
+                <input
+                  type="checkbox"
+                  checked={draft.cloneXVector}
                   onChange={(event) =>
-                    setDraft({ ...draft, instructEn: event.target.value })
+                    setDraft({ ...draft, cloneXVector: event.target.checked })
                   }
                 />
+                Только тембр (x-vector), без текста референса
               </label>
-            </details>
+              <p className="note">
+                A.L.I.C.E. говорит только этим клонированным голосом; другого
+                голоса и резервного движка нет. Клонируйте только голос, на
+                который у вас есть права: свой голос, письменное согласие
+                диктора или свободная лицензия.
+                {settings?.cloneReferencePresent
+                  ? " Референс найден."
+                  : " Файл референса не найден: озвучка вернёт ошибку."}
+                {settings?.qwenAvailable
+                  ? ""
+                  : " Qwen3-TTS Base не установлен: озвучка недоступна."}
+              </p>
+            </div>
+
+            <p className="note">
+              Qwen3-TTS Base возвращает полный WAV: потокового аудио нет,
+              измеренный RTF 3.0–3.4. Клон повторяет высоту и манеру референса
+              и не понижает голос. Любая правка референса или транскрипта
+              меняет ключ кэша.
+            </p>
 
             <div className="voice-actions">
               <button
@@ -579,7 +449,7 @@ export function VoicePage({ state }: { state: SystemState | null }) {
               <span className="note">
                 {settings?.qwenAvailable
                   ? `Qwen3-TTS установлен: ${settings.model ?? "модель найдена"}`
-                  : "Qwen3-TTS не установлен: будет использован Silero/WinRT"}
+                  : "Qwen3-TTS Base не установлен: озвучки не будет"}
               </span>
             </div>
           </form>
@@ -642,8 +512,8 @@ export function VoicePage({ state }: { state: SystemState | null }) {
         ) : null}
         <p className="note">
           Кнопка вызывает реальный TTS-движок и проигрывает полученный WAV.
-          Если Qwen3-TTS падает или не хватает VRAM, срабатывает резерв, а
-          причина показывается выше. «Стоп» во время синтеза убивает
+          Если Qwen3-TTS падает, не хватает VRAM или нет референса, озвучки не
+          будет: причина показывается выше. «Стоп» во время синтеза убивает
           CUDA-воркер; следующая фраза загрузит модель заново.
         </p>
       </Panel>

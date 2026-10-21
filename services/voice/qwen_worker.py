@@ -1,21 +1,27 @@
 # coding=utf-8
 # Copyright 2026 The A.L.I.C.E. project.
 # SPDX-License-Identifier: MIT
-"""Qwen3-TTS VoiceDesign worker for A.L.I.C.E.
+"""Qwen3-TTS Base worker for A.L.I.C.E. (clone only).
 
 The worker is intentionally small: it speaks a line-oriented JSON protocol on
 stdin/stdout and keeps the heavy model in this process only.  The Rust side
-owns timeouts, fallback and playback, exactly like the existing Silero worker.
+owns timeouts, queueing, cancellation and playback.
 
 Commands
 --------
 {"cmd": "status"}
 {"cmd": "load"}
 {"cmd": "say", "text": "...", "language": "Russian|English|Auto",
- "instruct": "...", "temperature": 0.7, "max_new_tokens": 2048,
- "seed": 6}
+ "ref_audio": "...", "ref_text": "...", "x_vector_only": false,
+ "temperature": 0.7, "max_new_tokens": 2048}
 {"cmd": "cancel"}
 {"cmd": "shutdown"}
+
+Голос только один — клонированный из записи-референса
+(`Qwen3-TTS-12Hz-1.7B-Base`, zero-shot). Если `ref_audio` не задан, `say`
+возвращает ошибку: другого голоса (VoiceDesign/Silero) приложение не
+подставляет. Клонировать можно только голос, на который у пользователя есть
+права.
 
 Events
 ------
@@ -57,10 +63,19 @@ DEFAULT_MODEL_DIR = (
     / "ALICE"
     / "runtime"
     / "qwen3tts"
-    / "Qwen3-TTS-12Hz-1.7B-VoiceDesign"
+    / "Qwen3-TTS-12Hz-1.7B-Base"
 )
 
-MODEL_DIR = Path(os.environ.get("ALICE_QWEN3_TTS", str(DEFAULT_MODEL_DIR)))
+# Клонирование использует Base-веса (`tts_model_type` = base). Прямой путь можно
+# переопределить `ALICE_QWEN3_TTS_CLONE`, затем общим `ALICE_QWEN3_TTS`.
+MODEL_DIR = Path(
+    os.environ.get(
+        "ALICE_QWEN3_TTS_CLONE",
+        os.environ.get("ALICE_QWEN3_TTS", str(DEFAULT_MODEL_DIR)),
+    )
+)
+
+MODEL_NAME = "Qwen3-TTS-12Hz-1.7B-Base"
 CACHE_DIR = Path(
     os.environ.get(
         "ALICE_QWEN3_CACHE",
@@ -72,26 +87,6 @@ CACHE_DIR = Path(
             / "qwen3"
         ),
     )
-)
-
-# A.L.I.C.E. sensual voice profile.  The Russian profile is kept in the UI;
-# these are VoiceDesign style prompts, not guarantees of a fixed timbre.
-DEFAULT_INSTRUCT = (
-    "A sensual adult female voice: soft, velvety, low-to-mid timbre with warm "
-    "overtones. Speak smoothly, confidently, warmly and slightly intimately, "
-    "with natural pauses and soft sentence endings. No whisper, no breathiness, "
-    "no metallic tone, no theatricality."
-)
-# Russian text uses an English style prompt *without* "Speak English": the
-# speech language is a separate `language="Russian"` field.  A Russian prompt
-# sometimes selected a male timbre, while this low-alto prompt produced female
-# F0 and full Russian Vosk transcripts in the probe.  This is a candidate, not
-# a guarantee of sensuality or an identical timbre across every text.
-DEFAULT_INSTRUCT_RU = (
-    "A mature adult woman with a low, deep, warm, velvety alto voice; feminine, "
-    "sensual and elegant. Calm, confident and intimate, with natural pauses and "
-    "soft sentence endings. Natural Russian pronunciation. No whisper, no "
-    "breathiness, no metallic tone."
 )
 
 # Keep the allocator below the whole card.  The desktop, LLM and CV modules
@@ -150,18 +145,6 @@ def _detect_language(text: str) -> str:
         return "English"
     # Mixed text: let the model decide.  A later normalizer can split runs.
     return "Auto"
-
-
-def _default_instruct(language: str, text: str = "") -> str:
-    """Instruction used when the caller did not provide one.
-
-    VoiceDesign examples describe the voice in the language of the text, so a
-    Russian request gets a Russian instruction instead of the English default.
-    Mixed Russian/Latin text still gets Russian when Cyrillic is present.
-    """
-    if language == "Russian" or (language == "Auto" and _CYRILLIC.search(text)):
-        return DEFAULT_INSTRUCT_RU
-    return DEFAULT_INSTRUCT
 
 
 def _normalize_for_tts(text: str, language: str) -> str:
@@ -238,9 +221,26 @@ def _model_fingerprint(path: Path) -> str:
     return f"{path.resolve()}:{stat.st_size}:{stat.st_mtime_ns}"
 
 
+def _model_name() -> str:
+    """Имя модели для протокола и интерфейса."""
+    return MODEL_NAME
+
+
+def _reference_fingerprint(path: Path) -> str:
+    """Отпечаток записи-референса для ключа кэша.
+
+    Содержимое не хэшируется: путь, размер и mtime достаточно, чтобы заметить
+    подменённый референс, а 20-секундный WAV читать на каждый запрос дорого.
+    """
+    stat = path.stat()
+    return f"{path.resolve()}:{stat.st_size}:{stat.st_mtime_ns}"
+
+
 class Engine:
     def __init__(self) -> None:
         self.model = None
+        self.clone_prompt = None
+        self.clone_prompt_key: str | None = None
         self.sr = 24000
         self.load_ms: float | None = None
         self.model_fingerprint = ""
@@ -277,7 +277,7 @@ class Engine:
         if not torch.cuda.is_available():
             raise RuntimeError(
                 "CUDA is unavailable in this Python environment; "
-                "Qwen3-TTS VoiceDesign needs a CUDA build of torch"
+                "Qwen3-TTS needs a CUDA build of torch"
             )
 
         total_gb = torch.cuda.get_device_properties(0).total_memory / (1024**3)
@@ -306,7 +306,7 @@ class Engine:
             {
                 "type": "loaded",
                 "engine": "qwen3-tts",
-                "model": "Qwen3-TTS-12Hz-1.7B-VoiceDesign",
+                "model": _model_name(),
                 "load_ms": round(self.load_ms, 1),
                 "vram_allocated_mb": round(allocated, 1),
                 "vram_reserved_mb": round(reserved, 1),
@@ -317,6 +317,8 @@ class Engine:
 
     def unload(self) -> None:
         self.model = None
+        self.clone_prompt = None
+        self.clone_prompt_key = None
         gc.collect()
         try:
             import torch  # noqa: PLC0415
@@ -334,37 +336,66 @@ class Engine:
         self,
         text: str,
         language: str,
-        instruct: str,
         temperature: float,
         max_new_tokens: int,
         volume: float,
-        seed: int | None,
+        reference: str = "",
+        x_vector_only: bool = False,
     ) -> str:
         payload = "|".join(
             [
                 self.model_fingerprint or "unloaded",
+                reference,
+                "xvector" if x_vector_only else "icl",
                 language,
                 f"{temperature:.3f}",
                 str(max_new_tokens),
                 f"{volume:.3f}",
                 str(MAX_QWEN_CHARS),
-                "none" if seed is None else str(seed),
-                instruct,
                 text,
             ]
         )
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
+    def _clone_prompt_for(self, ref_audio: str, ref_text: str | None, x_vector_only: bool):
+        """Кэшировать эмбеддинг говорящего между фразами.
+
+        Кодирование 15-секундной записи на каждую фразу было бы лишней работой;
+        промпт зависит только от референса и режима.
+        """
+        path = Path(ref_audio)
+        if not path.is_file():
+            raise FileNotFoundError(f"reference audio not found: {ref_audio}")
+        key = "|".join(
+            [_reference_fingerprint(path), "xvector" if x_vector_only else "icl", ref_text or ""]
+        )
+        if self.clone_prompt is None or self.clone_prompt_key != key:
+            self.clone_prompt = self.model.create_voice_clone_prompt(
+                ref_audio=str(path),
+                ref_text=None if x_vector_only else (ref_text or None),
+                x_vector_only_mode=bool(x_vector_only),
+            )
+            self.clone_prompt_key = key
+        return self.clone_prompt
+
     def synthesize(
         self,
         text: str,
         language: str,
-        instruct: str,
+        ref_audio: str | None,
         temperature: float,
         max_new_tokens: int,
         volume: float,
-        seed: int | None = None,
+        ref_text: str | None = None,
+        x_vector_only: bool = False,
     ) -> dict[str, Any]:
+        # Голос только один — клонированный. Без референса синтез не
+        # подменяется другим движком, а возвращает ошибку. Проверка стоит до
+        # импорта torch: дешёвый отказ не должен тянуть CUDA-библиотеки.
+        if not ref_audio:
+            raise ValueError("clone-only voice: ref_audio is required")
+        reference = _reference_fingerprint(Path(ref_audio))
+
         import numpy as np  # noqa: PLC0415
         import soundfile as sf  # noqa: PLC0415
         import torch  # noqa: PLC0415
@@ -386,8 +417,18 @@ class Engine:
         if not chunks:
             raise ValueError("empty text")
 
+        clone_prompt = self._clone_prompt_for(
+            str(ref_audio), ref_text, bool(x_vector_only)
+        )
+
         key = self._cache_key(
-            text, language, instruct, temperature, max_new_tokens, volume, seed
+            text,
+            language,
+            temperature,
+            max_new_tokens,
+            volume,
+            reference,
+            bool(x_vector_only),
         )
         cached = self._cache_path(key)
         if cached.is_file():
@@ -397,9 +438,8 @@ class Engine:
                 "wav": base64.b64encode(data).decode("ascii"),
                 "sample_rate": self.sr,
                 "engine": "qwen3-tts",
-                "model": "Qwen3-TTS-12Hz-1.7B-VoiceDesign",
+                "model": _model_name(),
                 "language": language,
-                "seed": seed,
                 "cached": True,
                 "chunks": len(chunks),
                 "chunk_ms": [],
@@ -420,20 +460,12 @@ class Engine:
                 # cap also limits runaway generation if EOS is missed.
                 chunk_tokens = max(256, min(1024, len(chunk) * 6))
                 limit = min(max(128, min(8192, max_new_tokens)), chunk_tokens)
-                if seed is not None:
-                    # VoiceDesign samples the speaker; a fixed seed makes a
-                    # chosen profile reproducible instead of re-rolling the
-                    # gender/timbre on every request.  It does not promise an
-                    # identical voice across different texts; that still needs
-                    # listening and, if necessary, a reference sample.
-                    torch.manual_seed(seed)
-                    if torch.cuda.is_available():
-                        torch.cuda.manual_seed_all(seed)
                 chunk_started = time.perf_counter()
-                wavs, sr = self.model.generate_voice_design(
+                # ICL: промпт несёт и тембр, и манеру речи референса.
+                wavs, sr = self.model.generate_voice_clone(
                     text=chunk,
                     language=language,
-                    instruct=instruct or _default_instruct(language, text),
+                    voice_clone_prompt=clone_prompt,
                     non_streaming_mode=True,
                     do_sample=True,
                     temperature=max(0.1, min(1.2, temperature)),
@@ -478,9 +510,8 @@ class Engine:
             "wav": base64.b64encode(data).decode("ascii"),
             "sample_rate": self.sr,
             "engine": "qwen3-tts",
-            "model": "Qwen3-TTS-12Hz-1.7B-VoiceDesign",
+            "model": _model_name(),
             "language": language,
-            "seed": seed,
             "cached": False,
             "chunks": len(chunks),
             "chunk_ms": chunk_ms,
@@ -491,9 +522,10 @@ class Engine:
     def status(self) -> dict[str, Any]:
         info: dict[str, Any] = {
             "type": "status",
-            "model": "Qwen3-TTS-12Hz-1.7B-VoiceDesign",
+            "model": _model_name(),
             "model_dir": str(MODEL_DIR),
             "model_present": (MODEL_DIR / "model.safetensors").is_file(),
+            "clone_prompt": self.clone_prompt is not None,
             "loaded": self.model is not None,
             "load_ms": None if self.load_ms is None else round(self.load_ms, 1),
             "vram_budget_gb": VRAM_BUDGET_GB,
@@ -574,15 +606,18 @@ def main() -> int:
             elif cmd == "load":
                 engine.load()
             elif cmd == "say":
-                seed_value = request.get("seed")
+                ref_text = request.get("ref_text")
                 result = engine.synthesize(
                     text=str(request.get("text", "")),
                     language=str(request.get("language", "Auto")),
-                    instruct=str(request.get("instruct", DEFAULT_INSTRUCT)),
+                    ref_audio=(
+                        str(request["ref_audio"]) if request.get("ref_audio") else None
+                    ),
                     temperature=float(request.get("temperature", 0.7)),
                     max_new_tokens=int(request.get("max_new_tokens", 2048)),
                     volume=float(request.get("volume", 1.0)),
-                    seed=int(seed_value) if seed_value is not None else None,
+                    ref_text=None if ref_text is None else str(ref_text),
+                    x_vector_only=bool(request.get("x_vector_only", False)),
                 )
                 _json_line(result)
             elif cmd == "selftest":

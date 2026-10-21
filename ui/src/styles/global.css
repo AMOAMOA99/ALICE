@@ -3450,6 +3450,7 @@ a {
 }
 
 .voice-form input[type="number"],
+.voice-form input[type="text"],
 .voice-form select,
 .voice-form textarea,
 .voice-test textarea {
@@ -3480,6 +3481,17 @@ a {
 
 .voice-check input {
   accent-color: var(--violet);
+}
+
+/* Клонирование: референс и его транскрипт. */
+.voice-clone {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.018);
 }
 
 .voice-advanced {
