@@ -12,10 +12,12 @@
 
 pub mod correlation;
 pub mod integrity;
+pub mod sentinel;
 pub mod store;
 
 pub use correlation::{Correlator, Finding, Severity};
 pub use integrity::{FileState, IntegrityFinding, IntegrityManifest, IntegrityMonitor};
+pub use sentinel::{SentinelConfig, SentinelEngine};
 pub use store::{EventStore, StoreError, StoreStats, StoredEvent};
 
 use std::sync::atomic::{AtomicU64, Ordering};
