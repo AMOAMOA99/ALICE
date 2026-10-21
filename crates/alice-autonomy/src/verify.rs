@@ -3,15 +3,28 @@
 //! Действие считается успешным только при подтверждённом изменении
 //! интерфейса. «Не изменилось» — не успех, «неизвестно» — `Partial`.
 //!
-//! Наблюдение не хранит полный кадр: только дайджест пиксельной сетки, хеш
-//! дерева UIA и нормализованный OCR-текст. Это достаточно для сравнения и не
-//! раздувает память/аудит.
+//! Наблюдение не хранит полный кадр: только сетку яркости 16×16, её дайджест,
+//! хеш дерева UIA и нормализованный OCR-текст. Этого достаточно для сравнения,
+//! для bounding box изменившихся областей и чтобы не раздувать память/аудит.
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
 
 use alice_platform::{ActiveWindow, CaptureTarget, Platform, UiNode};
+
+/// Прямоугольник изменённой области в пикселях кадра.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Region {
+    /// Левый край.
+    pub x: u32,
+    /// Верхний край.
+    pub y: u32,
+    /// Ширина.
+    pub width: u32,
+    /// Высота.
+    pub height: u32,
+}
 
 /// Что изменилось.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -24,6 +37,10 @@ pub struct Changes {
     pub text: bool,
     /// Изменились пиксели (по сетке).
     pub pixels: bool,
+    /// Сколько ячеек сетки изменилось (0 — сетки нет или изменений нет).
+    pub regions: usize,
+    /// Общий bounding box изменившихся ячеек в пикселях кадра.
+    pub region: Option<Region>,
 }
 
 impl Changes {
@@ -77,7 +94,14 @@ impl Verification {
                 if changes.pixels {
                     parts.push("пиксели");
                 }
-                format!("изменилось: {}", parts.join(", "))
+                let mut text = format!("изменилось: {}", parts.join(", "));
+                if let Some(region) = changes.region {
+                    text.push_str(&format!(
+                        "; областей: {}, bbox {}×{} в ({}, {})",
+                        changes.regions, region.width, region.height, region.x, region.y
+                    ));
+                }
+                text
             }
             Self::Unchanged => "изменений нет".to_string(),
             Self::Unknown(reason) => format!("результат не установлен: {reason}"),
@@ -98,6 +122,12 @@ pub struct Observation {
     pub text: String,
     /// Дайджест пиксельной сетки (0 — снимка нет).
     pub pixels_hash: u64,
+    /// Сетка яркости 16×16 (256 значений; пусто — снимка нет).
+    pub pixels_grid: Vec<u8>,
+    /// Ширина кадра, к которому относится сетка.
+    pub pixels_width: u32,
+    /// Высота кадра, к которому относится сетка.
+    pub pixels_height: u32,
 }
 
 impl Observation {
@@ -116,21 +146,27 @@ impl Observation {
         }
 
         let mut pixels_hash = 0;
-        if start.elapsed() < timeout {
-            if let Ok(capture) = platform.screen().capture(&CaptureTarget::Primary) {
-                pixels_hash = grid_hash(&capture.pixels, capture.width, capture.height);
-            }
-        }
-
+        let mut pixels_grid = Vec::new();
+        let mut pixels_width = 0;
+        let mut pixels_height = 0;
         let mut text = String::new();
+        // Один кадр на снимок: сетка и OCR читают одни и те же пиксели.
+        // Раньше экран захватывался дважды, и два «до» могли различаться.
         if start.elapsed() < timeout {
             if let Ok(capture) = platform.screen().capture(&CaptureTarget::Primary) {
-                if let Ok(ocr) =
-                    platform
-                        .ocr()
-                        .recognize(&capture.pixels, capture.width, capture.height, None)
-                {
-                    text = normalize_text(&ocr.text);
+                pixels_grid = grid_cells(&capture.pixels, capture.width, capture.height);
+                pixels_hash = grid_hash(&pixels_grid);
+                pixels_width = capture.width;
+                pixels_height = capture.height;
+                if start.elapsed() < timeout {
+                    if let Ok(ocr) = platform.ocr().recognize(
+                        &capture.pixels,
+                        capture.width,
+                        capture.height,
+                        None,
+                    ) {
+                        text = normalize_text(&ocr.text);
+                    }
                 }
             }
         }
@@ -141,6 +177,9 @@ impl Observation {
             tree_nodes,
             text,
             pixels_hash,
+            pixels_grid,
+            pixels_width,
+            pixels_height,
         }
     }
 
@@ -162,9 +201,15 @@ impl Observation {
             None => CaptureTarget::Primary,
         };
         let mut pixels_hash = 0;
+        let mut pixels_grid = Vec::new();
+        let mut pixels_width = 0;
+        let mut pixels_height = 0;
         if start.elapsed() < timeout {
             if let Ok(capture) = platform.screen().capture(&target) {
-                pixels_hash = grid_hash(&capture.pixels, capture.width, capture.height);
+                pixels_grid = grid_cells(&capture.pixels, capture.width, capture.height);
+                pixels_hash = grid_hash(&pixels_grid);
+                pixels_width = capture.width;
+                pixels_height = capture.height;
             }
         }
         Self {
@@ -173,6 +218,9 @@ impl Observation {
             tree_nodes: 0,
             text: String::new(),
             pixels_hash,
+            pixels_grid,
+            pixels_width,
+            pixels_height,
         }
     }
 
@@ -182,11 +230,18 @@ impl Observation {
         let tree = tree_changed(before, self);
         let text = text_changed(before, self);
         let pixels = pixels_changed(before, self);
+        let (regions, region) = if pixels {
+            changed_regions(before, self)
+        } else {
+            (0, None)
+        };
         let changes = Changes {
             window,
             tree,
             text,
             pixels,
+            regions,
+            region,
         };
 
         if changes.any() {
@@ -251,30 +306,82 @@ fn hash_nodes(nodes: &[UiNode]) -> u64 {
     hasher.finish()
 }
 
-/// Дайджест сетки 16×16: устойчив к курсору/анимации, но ловит реальные
+/// Сетка яркости 16×16: устойчива к курсору/анимации, но ловит реальные
 /// изменения интерфейса и не требует хранить полный кадр.
-fn grid_hash(pixels: &[u8], width: u32, height: u32) -> u64 {
+fn grid_cells(pixels: &[u8], width: u32, height: u32) -> Vec<u8> {
     if width == 0 || height == 0 || pixels.len() < (width as usize * height as usize * 4) {
-        return 0;
+        return Vec::new();
     }
-    let mut values = [0u64; 16 * 16];
+    let mut values = vec![0u8; 16 * 16];
     let cell_w = (width / 16).max(1) as usize;
     let cell_h = (height / 16).max(1) as usize;
     for cell_y in 0..16usize {
         for cell_x in 0..16usize {
-            let x = cell_x * cell_w;
-            let y = cell_y * cell_h;
+            let x = (cell_x * cell_w).min(width as usize - 1);
+            let y = (cell_y * cell_h).min(height as usize - 1);
             let offset = (y * width as usize + x) * 4;
             if offset + 4 <= pixels.len() {
                 let pixel = &pixels[offset..offset + 4];
                 let luminance = u64::from(pixel[0]) + u64::from(pixel[1]) * 2 + u64::from(pixel[2]);
-                values[cell_y * 16 + cell_x] = luminance / 4;
+                values[cell_y * 16 + cell_x] = (luminance / 4).min(255) as u8;
             }
         }
     }
+    values
+}
+
+fn grid_hash(cells: &[u8]) -> u64 {
+    if cells.is_empty() {
+        return 0;
+    }
     let mut hasher = DefaultHasher::new();
-    values.hash(&mut hasher);
+    cells.hash(&mut hasher);
     hasher.finish()
+}
+
+/// Bounding box изменившихся ячеек. Если размер кадра изменился, координаты
+/// ячеек несопоставимы, и регион честно не выдаётся.
+fn changed_regions(before: &Observation, after: &Observation) -> (usize, Option<Region>) {
+    if before.pixels_grid.len() != 16 * 16
+        || after.pixels_grid.len() != 16 * 16
+        || before.pixels_width == 0
+        || before.pixels_height == 0
+        || before.pixels_width != after.pixels_width
+        || before.pixels_height != after.pixels_height
+    {
+        return (0, None);
+    }
+    let cell_w = (after.pixels_width / 16).max(1);
+    let cell_h = (after.pixels_height / 16).max(1);
+    let mut count = 0usize;
+    let mut min_x = u32::MAX;
+    let mut min_y = u32::MAX;
+    let mut max_x = 0u32;
+    let mut max_y = 0u32;
+    for index in 0..16 * 16 {
+        if before.pixels_grid[index] == after.pixels_grid[index] {
+            continue;
+        }
+        count += 1;
+        let x = (index % 16) as u32 * cell_w;
+        let y = (index / 16) as u32 * cell_h;
+        min_x = min_x.min(x);
+        min_y = min_y.min(y);
+        max_x = max_x.max((x + cell_w).min(after.pixels_width));
+        max_y = max_y.max((y + cell_h).min(after.pixels_height));
+    }
+    if count == 0 || min_x == u32::MAX {
+        return (0, None);
+    }
+    (
+        count,
+        Some(Region {
+            x: min_x,
+            y: min_y,
+            width: max_x.saturating_sub(min_x),
+            height: max_y.saturating_sub(min_y),
+        }),
+    )
 }
 
 fn normalize_text(text: &str) -> String {
@@ -388,6 +495,65 @@ mod tests {
             tree_nodes: if tree == 0 { 0 } else { 10 },
             text: text.to_string(),
             pixels_hash: pixels,
+            pixels_grid: Vec::new(),
+            pixels_width: 0,
+            pixels_height: 0,
+        }
+    }
+
+    fn grid_observation(pixels: u64, cells: Vec<u8>, width: u32, height: u32) -> Observation {
+        Observation {
+            window: None,
+            tree_hash: 0,
+            tree_nodes: 0,
+            text: String::new(),
+            pixels_hash: pixels,
+            pixels_grid: cells,
+            pixels_width: width,
+            pixels_height: height,
+        }
+    }
+
+    #[test]
+    fn changed_pixels_report_a_bounding_box() {
+        let before_cells = vec![0u8; 256];
+        let mut after_cells = vec![0u8; 256];
+        after_cells[3 * 16 + 2] = 200;
+        after_cells[4 * 16 + 2] = 200;
+        let before = grid_observation(1, before_cells, 160, 160);
+        let after = grid_observation(2, after_cells, 160, 160);
+        match after.compare(&before) {
+            Verification::Changed(changes) => {
+                assert!(changes.pixels);
+                assert_eq!(changes.regions, 2);
+                let Some(region) = changes.region else {
+                    panic!("bbox отсутствует");
+                };
+                assert_eq!(region.x, 20);
+                assert_eq!(region.y, 30);
+                assert_eq!(region.width, 10);
+                assert_eq!(region.height, 20);
+                assert!(Verification::Changed(changes)
+                    .describe()
+                    .contains("областей: 2"));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn changed_grid_requires_same_frame_size() {
+        let before = grid_observation(1, vec![0u8; 256], 160, 160);
+        let mut cells = vec![0u8; 256];
+        cells[0] = 9;
+        let after = grid_observation(2, cells, 320, 160);
+        match after.compare(&before) {
+            Verification::Changed(changes) => {
+                assert!(changes.pixels);
+                assert_eq!(changes.regions, 0);
+                assert!(changes.region.is_none());
+            }
+            other => panic!("{other:?}"),
         }
     }
 
@@ -452,14 +618,15 @@ mod tests {
     #[test]
     fn grid_hash_is_stable_and_detects_change() {
         let pixels = vec![0u8; 160 * 160 * 4];
-        let first = grid_hash(&pixels, 160, 160);
-        let second = grid_hash(&pixels, 160, 160);
+        let first = grid_hash(&grid_cells(&pixels, 160, 160));
+        let second = grid_hash(&grid_cells(&pixels, 160, 160));
         assert_eq!(first, second);
         let mut changed = pixels.clone();
+        // top-left пиксель ячейки (0,0) — именно его сэмплирует сетка
         changed[0] = 255;
         changed[1] = 255;
         changed[2] = 255;
-        assert_ne!(first, grid_hash(&changed, 160, 160));
+        assert_ne!(first, grid_hash(&grid_cells(&changed, 160, 160)));
     }
 
     #[test]
@@ -484,6 +651,9 @@ mod tests {
             tree_nodes: 0,
             text: String::new(),
             pixels_hash: pixels,
+            pixels_grid: Vec::new(),
+            pixels_width: 0,
+            pixels_height: 0,
         }
     }
 
