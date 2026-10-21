@@ -140,25 +140,32 @@ impl ResourceManager {
             return LaunchPlan::Approved { unload_first };
         }
 
-        // VRAM: если компонент требует GPU, он должен быть и вмещать модель.
-        // Иначе «одобрено» означало бы падение при загрузке.
+        // VRAM: если компонент требует GPU, он должен быть и вмещать модель
+        // в оставшуюся память (общая минус уже занятая). Иначе «одобрено»
+        // означало бы падение при загрузке.
         if budget.vram_bytes > 0 {
-            match snapshot.gpu.as_ref().and_then(|gpu| gpu.vram_bytes) {
+            let gpu = snapshot.gpu.as_ref();
+            let total = gpu.and_then(|gpu| gpu.vram_bytes);
+            let used = gpu.and_then(|gpu| gpu.used_vram_bytes).unwrap_or(0);
+            match total {
                 None => {
                     return LaunchPlan::Denied {
                         reason: "компонент требует VRAM, а GPU не определён".to_string(),
                     };
                 }
-                Some(vram) if budget.vram_bytes > vram => {
-                    return LaunchPlan::Denied {
-                        reason: format!(
-                            "недостаточно VRAM: требуется {} МБ, доступно {} МБ",
-                            budget.vram_bytes / (1024 * 1024),
-                            vram / (1024 * 1024)
-                        ),
-                    };
+                Some(vram) => {
+                    let available = vram.saturating_sub(used);
+                    if budget.vram_bytes > available {
+                        return LaunchPlan::Denied {
+                            reason: format!(
+                                "недостаточно VRAM: требуется {} МБ, свободно {} МБ из {} МБ",
+                                budget.vram_bytes / (1024 * 1024),
+                                available / (1024 * 1024),
+                                vram / (1024 * 1024)
+                            ),
+                        };
+                    }
                 }
-                Some(_) => {}
             }
         }
 
@@ -326,5 +333,42 @@ mod tests {
         rm.mark_stopped();
         rm.mark_stopped();
         assert_eq!(rm.heavy_running(), 0);
+    }
+
+    #[test]
+    fn tts_denied_when_most_vram_is_occupied() {
+        // RTX 3060 12 ГБ, всё ещё занято LLM (8 ГБ): свободно 4 ГБ, а
+        // TTS требует 4,9 ГБ → отказ, а не падение при загрузке.
+        let rm = ResourceManager::new();
+        let mut snap = snapshot(u64::MAX / 2);
+        snap.gpu = Some(GpuInfo {
+            name: "RTX 3060".into(),
+            vram_bytes: Some(12 * 1024 * 1024 * 1024),
+            used_vram_bytes: Some(8 * 1024 * 1024 * 1024),
+            utilization_pct: None,
+        });
+        let plan = rm.decide_launch(&ComponentBudget::tts(), &snap, &[]);
+        assert!(
+            matches!(plan, LaunchPlan::Denied { .. }),
+            "ожидался отказ по VRAM: {plan:?}"
+        );
+    }
+
+    #[test]
+    fn tts_allowed_when_vram_is_free() {
+        // Свободная карта: 12 ГБ ≥ 4,9 ГБ → одобрено.
+        let rm = ResourceManager::new();
+        let mut snap = snapshot(u64::MAX / 2);
+        snap.gpu = Some(GpuInfo {
+            name: "RTX 3060".into(),
+            vram_bytes: Some(12 * 1024 * 1024 * 1024),
+            used_vram_bytes: Some(0),
+            utilization_pct: None,
+        });
+        let plan = rm.decide_launch(&ComponentBudget::tts(), &snap, &[]);
+        assert!(
+            matches!(plan, LaunchPlan::Approved { .. }),
+            "ожидалось одобрение: {plan:?}"
+        );
     }
 }

@@ -65,6 +65,29 @@ impl ComponentBudget {
         }
     }
 
+    /// Бюджет синтеза речи Qwen3-TTS Base (клон).
+    ///
+    /// Значения — из реального замера 0.12.0: пик VRAM 4,76 ГБ, процесс
+    /// Python + CUDA-контекст ≈ 2 ГБ RAM. VRAM — `Measured` (пик замера +
+    /// запас 3%), RAM — `Approximate`. Синтез не хранит незавершённое
+    /// состояние между запросами, поэтому компонент безопасно выгружаем.
+    pub fn tts() -> Self {
+        Self {
+            name: "qwen-tts".to_string(),
+            ram_bytes: 2 * 1024 * 1024 * 1024,
+            ram_precision: Precision::Approximate,
+            vram_bytes: (4_756_000_000_f64 * 1.03) as u64,
+            vram_precision: Precision::Measured,
+            cpu_share_pct: 60,
+            cold_start: Duration::from_millis(3_500),
+            response_time: Duration::from_millis(20_000),
+            unloadable: true,
+            recoverable: true,
+            holds_state: false,
+            executing_critical: false,
+        }
+    }
+
     /// Валидация бюджета (Шаг 6.2: объявления согласованы).
     ///
     /// # Errors
@@ -132,5 +155,19 @@ mod tests {
         assert!(b.validate().is_err());
         b.cpu_share_pct = 100;
         assert!(b.validate().is_ok());
+    }
+
+    #[test]
+    fn tts_budget_matches_measured_clone_and_is_valid() {
+        let b = ComponentBudget::tts();
+        assert!(b.validate().is_ok());
+        assert!(
+            b.safe_to_unload(),
+            "синтез не хранит незавершённое состояние"
+        );
+        // Пик замера 0.12.0 — 4,76 ГБ; бюджет с запасом 3% > пика.
+        assert!(b.vram_bytes > 4_756_000_000);
+        assert_eq!(b.vram_precision, Precision::Measured);
+        assert_eq!(b.ram_precision, Precision::Approximate);
     }
 }
