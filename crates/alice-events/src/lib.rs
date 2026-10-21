@@ -14,6 +14,7 @@ pub mod correlation;
 pub mod guard;
 pub mod integrity;
 pub mod normalize;
+pub mod reaction;
 pub mod sentinel;
 pub mod store;
 
@@ -21,6 +22,7 @@ pub use correlation::{Correlator, Finding, Severity};
 pub use guard::{Detection, Guard, RiskLevel};
 pub use integrity::{FileState, IntegrityFinding, IntegrityManifest, IntegrityMonitor};
 pub use normalize::{normalize, NormalizeError, NormalizedObservation, SystemEventKind};
+pub use reaction::{policy_for, reactions_for, Reaction, ReactionLevel};
 pub use sentinel::{SentinelConfig, SentinelEngine};
 pub use store::{EventStore, StoreError, StoreStats, StoredEvent};
 
