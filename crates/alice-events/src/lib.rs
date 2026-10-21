@@ -6,6 +6,12 @@
 //!   не подделывают служебные поля;
 //! - потеря события при переполнении — явная, с журналом и счётчиком;
 //! - защита от циклической генерации — ограничение глубины публикаций.
+//!
+//! См. также [`correlation`] — корреляция событий в «сценарии» (Sentinel, Этап 7).
+
+pub mod correlation;
+
+pub use correlation::{Correlator, Finding, Severity};
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
