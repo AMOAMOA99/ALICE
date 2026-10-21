@@ -191,7 +191,7 @@ pub fn uia_match_confidence(name: &str, wanted: &str, enabled: bool) -> Option<u
     if !exact && !name.contains(&wanted) {
         return None;
     }
-    let base: i32 = if exact { 95 } else { 75 };
+    let base: i32 = if exact { 95 } else { 70 };
     let penalty: i32 = if enabled { 0 } else { 20 };
     Some((base - penalty).clamp(0, 100) as u8)
 }
@@ -422,5 +422,49 @@ mod tests {
         };
         assert!(target.is_reliable());
         assert!(started.elapsed() < LIMIT);
+    }
+
+    // ── Детерминированные пороги (grounding-точность без живого экрана) ──
+    // Эти тесты фиксируют, что score-функции не «ожидают» от движка больше,
+    // чем тот может дать, и что порог MIN_CONFIDENCE отсекает слабые находки.
+    // Живой бенчмарк точности на реальном экране требует ground-truth-набора
+    // и делается вручную; здесь проверяется математика оценки.
+
+    #[test]
+    fn uia_exact_enabled_is_above_threshold() {
+        assert!(uia_match_confidence("OK", "ok", true) >= Some(MIN_CONFIDENCE));
+    }
+
+    #[test]
+    fn uia_partial_disabled_drops_below_threshold() {
+        let partial_disabled = uia_match_confidence("OkButton", "ok", false);
+        assert!(partial_disabled < Some(MIN_CONFIDENCE));
+        let partial_enabled = uia_match_confidence("OkButton", "ok", true);
+        assert!(partial_enabled >= Some(MIN_CONFIDENCE));
+    }
+
+    #[test]
+    fn uia_nonmatching_is_none() {
+        assert_eq!(uia_match_confidence("Cancel", "ok", true), None);
+    }
+
+    #[test]
+    fn ocr_exact_high_confidence_clears_threshold() {
+        // 80% * 0.95 = 76 ≥ 55.
+        assert!(ocr_score(true, 95.0) >= MIN_CONFIDENCE);
+    }
+
+    #[test]
+    fn ocr_partial_low_confidence_stays_below_threshold() {
+        // 45% * 0.55 ≈ 25 < 55.
+        assert!(ocr_score(false, 55.0) < MIN_CONFIDENCE);
+    }
+
+    #[test]
+    fn ocr_engine_without_confidence_is_moderate() {
+        // Без уверенности движка — 0.7: exact 56 ≥ 55, partial 32 < 55.
+        // Это честно: «не знаем» не равно «уверены».
+        assert!(ocr_score(true, 0.0) >= MIN_CONFIDENCE);
+        assert!(ocr_score(false, 0.0) < MIN_CONFIDENCE);
     }
 }
