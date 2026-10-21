@@ -449,6 +449,7 @@ mod tests {
                 ssml: true,
                 language: None,
                 instruct: None,
+                seed: None,
             };
                 let wav = engine.synthesize(&request).expect("синтез с латиницей");
                 assert_eq!(&wav[0..4], b"RIFF");

@@ -51,6 +51,7 @@ interface VoiceDraft {
   instruct: string;
   instructRu: string;
   instructEn: string;
+  seed: string;
   language: "auto" | "ru" | "en";
   engine: "auto" | "qwen" | "silero";
   speed: number;
@@ -65,6 +66,7 @@ function draftFrom(settings: VoiceSettings): VoiceDraft {
     instruct: settings.instruct,
     instructRu: settings.instructRu ?? "",
     instructEn: settings.instructEn ?? "",
+    seed: settings.seed === null ? "" : String(settings.seed),
     language: settings.language,
     engine: settings.engine,
     speed: settings.speed,
@@ -173,6 +175,9 @@ export function VoicePage({ state }: { state: SystemState | null }) {
       }
       if (draft.instructEn !== (settings.instructEn ?? "")) {
         updates.push(["voice_instruct_en", draft.instructEn]);
+      }
+      if (draft.seed !== (settings.seed === null ? "" : String(settings.seed))) {
+        updates.push(["voice_seed", draft.seed]);
       }
       if (draft.language !== settings.language) {
         updates.push(["voice_language", draft.language]);
@@ -315,6 +320,10 @@ export function VoicePage({ state }: { state: SystemState | null }) {
                 state?.voice.language ??
                 "—"}
             </strong>
+          </li>
+          <li>
+            <span>Seed VoiceDesign</span>
+            <strong>{state?.voice.seed ?? "—"}</strong>
           </li>
           <li>
             <span>Резерв</span>
@@ -469,11 +478,26 @@ export function VoicePage({ state }: { state: SystemState | null }) {
                   }
                 />
               </label>
+              <label>
+                Seed VoiceDesign
+                <input
+                  type="number"
+                  min={0}
+                  step={1}
+                  placeholder="6 — фиксированный, пусто — случайный"
+                  value={draft.seed}
+                  onChange={(event) =>
+                    setDraft({ ...draft, seed: event.target.value })
+                  }
+                />
+              </label>
             </div>
             <p className="note">
               Скорость и тон применяются Silero. Qwen3-TTS использует темп и
               тембр из описания голоса; это ограничение движка, а не скрытая
-              подмена. Qwen v1 возвращает полный WAV: потокового аудио нет,
+              подмена. Seed фиксирует выбор VoiceDesign и убирает случайную
+              смену пола/тембра, но не обещает абсолютно одинаковый голос на
+              любом тексте. Qwen v1 возвращает полный WAV: потокового аудио нет,
               RTF ~2.8, цель ≤ 800 мс до первого звука не достигнута. Silero
               остаётся быстрым резервом.
             </p>
@@ -489,12 +513,15 @@ export function VoicePage({ state }: { state: SystemState | null }) {
               />
             </label>
             <p className="note">
-              Это описание и резервная русская инструкция: оно уходит в Qwen,
-              только если поле «Для русского текста» ниже пустое. По умолчанию
-              там русская чувственная инструкция: английская «Speak English» в
-              пробе провоцировала английскую речь. Язык речи задаётся отдельно
-              и не зависит от языка инструкции. Любая правка профиля или
-              инструкции меняет ключ кэша.
+              Это описание и резервная инструкция для русского: оно уходит в
+              Qwen, только если поле «Для русского текста» ниже пустое. По умолчанию
+              там английский low-alto style prompt без «Speak English»: язык
+              речи задаётся отдельно и остаётся русским. Русская инструкция в
+              прогонах иногда выбирала мужской тембр, а этот prompt дал женский
+              F0 и полную русскую речь по Vosk. Это кандидат: чувственность и
+              тембр нужно слушать. Если очистить RU-поле, резервное русское
+              описание снова может выбрать мужской тембр. Любая правка профиля
+              или инструкции меняет ключ кэша; seed входит в него отдельно.
             </p>
 
             <details className="voice-advanced">

@@ -12,7 +12,8 @@ Commands
 {"cmd": "status"}
 {"cmd": "load"}
 {"cmd": "say", "text": "...", "language": "Russian|English|Auto",
- "instruct": "...", "temperature": 0.7, "max_new_tokens": 2048}
+ "instruct": "...", "temperature": 0.7, "max_new_tokens": 2048,
+ "seed": 6}
 {"cmd": "cancel"}
 {"cmd": "shutdown"}
 
@@ -81,16 +82,16 @@ DEFAULT_INSTRUCT = (
     "with natural pauses and soft sentence endings. No whisper, no breathiness, "
     "no metallic tone, no theatricality."
 )
-# Russian text gets a Russian instruction: an English instruction containing
-# "Speak English" produced English/garbled Russian in the real probe.  The
-# Russian instruction keeps the target language.  Long-input *text* stability
-# was fixed by the UTF-8 pipe correction; timbre consistency across chunks is
-# still unverified and must be listened to, not assumed.
+# Russian text uses an English style prompt *without* "Speak English": the
+# speech language is a separate `language="Russian"` field.  A Russian prompt
+# sometimes selected a male timbre, while this low-alto prompt produced female
+# F0 and full Russian Vosk transcripts in the probe.  This is a candidate, not
+# a guarantee of sensuality or an identical timbre across every text.
 DEFAULT_INSTRUCT_RU = (
-    "Чувственный взрослый женский голос: мягкий, бархатистый, средне-низкий "
-    "тембр с тёплыми обертонами. Говори по-русски плавно, уверенно, тепло и "
-    "немного интимно, с естественными паузами и мягкими окончаниями фраз. "
-    "Без шёпота, металла и театральности."
+    "A mature adult woman with a low, deep, warm, velvety alto voice; feminine, "
+    "sensual and elegant. Calm, confident and intimate, with natural pauses and "
+    "soft sentence endings. Natural Russian pronunciation. No whisper, no "
+    "breathiness, no metallic tone."
 )
 
 # Keep the allocator below the whole card.  The desktop, LLM and CV modules
@@ -337,6 +338,7 @@ class Engine:
         temperature: float,
         max_new_tokens: int,
         volume: float,
+        seed: int | None,
     ) -> str:
         payload = "|".join(
             [
@@ -346,6 +348,7 @@ class Engine:
                 str(max_new_tokens),
                 f"{volume:.3f}",
                 str(MAX_QWEN_CHARS),
+                "none" if seed is None else str(seed),
                 instruct,
                 text,
             ]
@@ -360,6 +363,7 @@ class Engine:
         temperature: float,
         max_new_tokens: int,
         volume: float,
+        seed: int | None = None,
     ) -> dict[str, Any]:
         import numpy as np  # noqa: PLC0415
         import soundfile as sf  # noqa: PLC0415
@@ -383,7 +387,7 @@ class Engine:
             raise ValueError("empty text")
 
         key = self._cache_key(
-            text, language, instruct, temperature, max_new_tokens, volume
+            text, language, instruct, temperature, max_new_tokens, volume, seed
         )
         cached = self._cache_path(key)
         if cached.is_file():
@@ -395,6 +399,7 @@ class Engine:
                 "engine": "qwen3-tts",
                 "model": "Qwen3-TTS-12Hz-1.7B-VoiceDesign",
                 "language": language,
+                "seed": seed,
                 "cached": True,
                 "chunks": len(chunks),
                 "chunk_ms": [],
@@ -415,6 +420,15 @@ class Engine:
                 # cap also limits runaway generation if EOS is missed.
                 chunk_tokens = max(256, min(1024, len(chunk) * 6))
                 limit = min(max(128, min(8192, max_new_tokens)), chunk_tokens)
+                if seed is not None:
+                    # VoiceDesign samples the speaker; a fixed seed makes a
+                    # chosen profile reproducible instead of re-rolling the
+                    # gender/timbre on every request.  It does not promise an
+                    # identical voice across different texts; that still needs
+                    # listening and, if necessary, a reference sample.
+                    torch.manual_seed(seed)
+                    if torch.cuda.is_available():
+                        torch.cuda.manual_seed_all(seed)
                 chunk_started = time.perf_counter()
                 wavs, sr = self.model.generate_voice_design(
                     text=chunk,
@@ -466,6 +480,7 @@ class Engine:
             "engine": "qwen3-tts",
             "model": "Qwen3-TTS-12Hz-1.7B-VoiceDesign",
             "language": language,
+            "seed": seed,
             "cached": False,
             "chunks": len(chunks),
             "chunk_ms": chunk_ms,
@@ -559,6 +574,7 @@ def main() -> int:
             elif cmd == "load":
                 engine.load()
             elif cmd == "say":
+                seed_value = request.get("seed")
                 result = engine.synthesize(
                     text=str(request.get("text", "")),
                     language=str(request.get("language", "Auto")),
@@ -566,6 +582,7 @@ def main() -> int:
                     temperature=float(request.get("temperature", 0.7)),
                     max_new_tokens=int(request.get("max_new_tokens", 2048)),
                     volume=float(request.get("volume", 1.0)),
+                    seed=int(seed_value) if seed_value is not None else None,
                 )
                 _json_line(result)
             elif cmd == "selftest":

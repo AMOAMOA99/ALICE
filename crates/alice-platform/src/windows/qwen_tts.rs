@@ -454,7 +454,7 @@ impl SpeechService for QwenSpeechService {
             .clone()
             .unwrap_or_else(|| "Auto".to_string());
         let instruct = request.instruct.clone().unwrap_or_default();
-        let response = self.call(&serde_json::json!({
+        let mut payload = serde_json::json!({
             "cmd": "say",
             "text": text,
             "language": language,
@@ -462,7 +462,11 @@ impl SpeechService for QwenSpeechService {
             "temperature": 0.7,
             "max_new_tokens": if text.chars().count() > 260 { 4096 } else { 2048 },
             "volume": request.volume,
-        }))?;
+        });
+        if let Some(seed) = request.seed {
+            payload["seed"] = serde_json::json!(seed);
+        }
+        let response = self.call(&payload)?;
         let encoded = response
             .get("wav")
             .and_then(Value::as_str)
@@ -653,6 +657,7 @@ mod tests {
         ] {
             let mut request = SpeechRequest::new(text);
             request.language = Some(language.to_string());
+            request.seed = Some(6);
             let started = Instant::now();
             let wav = engine.synthesize(&request).expect("синтез Qwen3-TTS");
             let elapsed = started.elapsed();

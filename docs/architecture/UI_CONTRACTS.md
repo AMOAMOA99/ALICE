@@ -64,6 +64,16 @@ interface SystemState {
     speaker: string | null;
     autoSpeak: boolean;       // из общего ui-state.txt
     note: string | null;
+    engine: string;           // qwen3-tts | silero | winrt
+    model: string | null;
+    profile: string | null;
+    language: string | null;
+    seed: number | null;      // VoiceDesign; null — случайный
+    vramMb: number | null;
+    latencyMs: number | null;
+    rtf: number | null;
+    cached: boolean;
+    fallback: string | null;
   };
   memory: {
     status: Status;

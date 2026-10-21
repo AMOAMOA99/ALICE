@@ -660,6 +660,9 @@ pub struct SpeechRequest {
     /// Описание голоса для VoiceDesign (Qwen3-TTS). `None` — профиль движка
     /// по умолчанию.
     pub instruct: Option<String>,
+    /// Seed VoiceDesign. Фиксирует выбор тембра между запросами; `None` —
+    /// случайный выбор. Движки без seed игнорируют поле.
+    pub seed: Option<u64>,
 }
 
 impl SpeechRequest {
@@ -673,6 +676,7 @@ impl SpeechRequest {
             ssml: false,
             language: None,
             instruct: None,
+            seed: None,
         }
     }
 

@@ -42,7 +42,11 @@ class WorkerUnitTests(unittest.TestCase):
         self.assertEqual(russian, qwen_worker.DEFAULT_INSTRUCT_RU)
         self.assertEqual(mixed_ru, russian)
         self.assertEqual(mixed_en, english)
-        self.assertIn("по-русски", russian)
+        # The Russian prompt is intentionally English: language is a separate
+        # field, and "Speak English" is the wording that broke Russian speech.
+        self.assertIn("low, deep, warm", russian)
+        self.assertIn("Natural Russian pronunciation", russian)
+        self.assertNotIn("Speak English", russian)
         self.assertNotIn("по-русски", english)
 
     def test_alice_name_is_localized_for_russian(self) -> None:
@@ -69,6 +73,15 @@ class WorkerUnitTests(unittest.TestCase):
         self.assertGreater(len(chunks), 1)
         self.assertTrue(all(len(chunk) <= 40 for chunk in chunks), chunks)
         self.assertEqual(" ".join(chunks), text)
+
+    def test_seed_changes_cache_key(self) -> None:
+        engine = qwen_worker.Engine()
+        engine.model_fingerprint = "test"
+        common = ("Привет", "Russian", "prompt", 0.7, 2048, 1.0)
+        without_seed = engine._cache_key(*common, None)
+        seed_six = engine._cache_key(*common, 6)
+        self.assertNotEqual(without_seed, seed_six)
+        self.assertEqual(seed_six, engine._cache_key(*common, 6))
 
     def test_fingerprint_changes_with_content(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

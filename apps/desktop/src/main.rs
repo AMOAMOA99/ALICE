@@ -39,14 +39,19 @@ const DEFAULT_VOICE_INSTRUCT: &str = "A sensual adult female voice: soft, velvet
 low-to-mid timbre with warm overtones. Speak smoothly, confidently, warmly and slightly \
 intimately, with natural pauses and soft sentence endings. No whisper, no breathiness, \
 no metallic tone, no theatricality.";
-/// Русская инструкция по умолчанию. Она на русском, потому что английская
-/// инструкция «Speak English» в реальном прогоне провоцировала английскую речь
-/// или неразборчивый результат. Русская инструкция ещё не гарантирует
-/// стабильность длинного текста — это проверяется отдельно.
-const DEFAULT_VOICE_INSTRUCT_RU: &str = "Чувственный взрослый женский голос: мягкий, \
-бархатистый, средне-низкий тембр с тёплыми обертонами. Говори по-русски плавно, \
-уверенно, тепло и немного интимно, с естественными паузами и мягкими окончаниями \
-фраз. Без шёпота, металла и театральности.";
+/// Русская инструкция по умолчанию. Это английский style prompt **без**
+/// «Speak English»: язык речи задаётся отдельно полем `language="Russian"`.
+/// Русская инструкция в прогонах иногда выбирала мужской тембр, а английская
+/// low-alto инструкция дала женский F0 и полную русскую речь. Это выбранный
+/// кандидат, а не доказанное «чувственное» качество: его нужно слушать.
+const DEFAULT_VOICE_INSTRUCT_RU: &str = "A mature adult woman with a low, deep, warm, \
+velvety alto voice; feminine, sensual and elegant. Calm, confident and intimate, with \
+natural pauses and soft sentence endings. Natural Russian pronunciation. No whisper, no \
+breathiness, no metallic tone.";
+/// Фиксированный seed VoiceDesign. Один и тот же seed не даёт абсолютно
+/// одинаковый тембр на любом тексте, но убирает случайную смену пола/тембра
+/// при повторном синтезе. `None` — случайный выбор на каждый запрос.
+const DEFAULT_VOICE_SEED: Option<u64> = Some(6);
 /// Английская инструкция по умолчанию.
 const DEFAULT_VOICE_INSTRUCT_EN: &str = "A sensual adult female voice: soft, velvety, \
 low-to-mid timbre with warm overtones. Speak English smoothly, confidently, warmly and \
@@ -98,6 +103,8 @@ struct VoiceState {
     profile: Option<String>,
     /// Языковой режим: `auto`, `ru` или `en`.
     language: Option<String>,
+    /// Seed VoiceDesign, который применяется к Qwen; `None` — случайный.
+    seed: Option<u64>,
     /// Пик VRAM последнего синтеза, МБ.
     vram_mb: Option<f64>,
     /// Время синтеза последнего ответа, мс.
@@ -328,6 +335,8 @@ struct VoiceSettings {
     instruct: String,
     instruct_ru: Option<String>,
     instruct_en: Option<String>,
+    /// Seed VoiceDesign для воспроизводимого выбора тембра.
+    seed: Option<u64>,
     language: String,
     engine: String,
     speed: u16,
@@ -366,6 +375,7 @@ fn voice_settings_snapshot(desktop: &Desktop) -> VoiceSettings {
         instruct: settings.voice_instruct,
         instruct_ru: settings.voice_instruct_ru,
         instruct_en: settings.voice_instruct_en,
+        seed: settings.voice_seed,
         language: settings.voice_language,
         engine,
         speed: settings.voice_speed,
@@ -434,6 +444,8 @@ struct UiSettings {
     voice_instruct_ru: Option<String>,
     /// Отдельная инструкция для английского текста.
     voice_instruct_en: Option<String>,
+    /// Seed VoiceDesign; `None` — случайный выбор.
+    voice_seed: Option<u64>,
     /// `auto`, `ru` или `en`.
     voice_language: String,
     /// `auto`, `qwen` или `silero`.
@@ -453,6 +465,7 @@ impl Default for UiSettings {
             voice_instruct: DEFAULT_VOICE_INSTRUCT.to_string(),
             voice_instruct_ru: Some(DEFAULT_VOICE_INSTRUCT_RU.to_string()),
             voice_instruct_en: Some(DEFAULT_VOICE_INSTRUCT_EN.to_string()),
+            voice_seed: DEFAULT_VOICE_SEED,
             voice_language: "auto".to_string(),
             tts_engine: "auto".to_string(),
         }
@@ -778,6 +791,11 @@ fn system_state(state: State<'_, Arc<Desktop>>) -> SystemState {
                 .and_then(|status| status.language.clone())
                 .unwrap_or_else(|| settings.voice_language.clone()),
         ),
+        seed: if qwen_ready {
+            settings.voice_seed
+        } else {
+            None
+        },
         vram_mb: qwen.as_ref().and_then(|status| status.vram_mb),
         latency_ms: qwen.as_ref().and_then(|status| status.latency_ms),
         rtf: qwen.as_ref().and_then(|status| status.rtf),
@@ -1048,6 +1066,7 @@ async fn synthesize_speech(
             volume,
             &language,
             &instruct,
+            settings.voice_seed,
         )
     })
     .await
@@ -1105,6 +1124,7 @@ fn synthesize_chunks(
     volume: f32,
     language: &str,
     instruct: &str,
+    seed: Option<u64>,
 ) -> Result<(Vec<u8>, String, bool), String> {
     let total_chars = text.chars().count();
     let truncated = total_chars > MAX_SPEECH_CHARS;
@@ -1145,6 +1165,7 @@ fn synthesize_chunks(
         } else {
             None
         };
+        request.seed = if primary_is_qwen { seed } else { None };
 
         let (wav, used) = match primary.synthesize(&request) {
             Ok(wav) => (wav, primary.name()),
@@ -1399,6 +1420,13 @@ fn read_ui_settings() -> UiSettings {
             "voice_instruct_en" => {
                 settings.voice_instruct_en = (!value.is_empty()).then(|| value.to_string());
             }
+            "voice_seed" => {
+                if value.is_empty() {
+                    settings.voice_seed = None;
+                } else if let Ok(seed) = value.parse::<u64>() {
+                    settings.voice_seed = Some(seed);
+                }
+            }
             "voice_language" => {
                 let value = value.to_ascii_lowercase();
                 if matches!(value.as_str(), "auto" | "ru" | "en") {
@@ -1469,6 +1497,16 @@ fn write_voice_setting(key: &str, value: &str) -> Result<(), String> {
                 return Err("Инструкция голоса длиннее 4000 символов".to_string());
             }
             value.to_string()
+        }
+        "voice_seed" => {
+            if value.is_empty() {
+                String::new()
+            } else {
+                value
+                    .parse::<u64>()
+                    .map_err(|_| "Seed голоса: ожидается целое число ≥ 0".to_string())?
+                    .to_string()
+            }
         }
         "voice_language" => {
             let value = value.to_ascii_lowercase();

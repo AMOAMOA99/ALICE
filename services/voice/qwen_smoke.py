@@ -6,7 +6,7 @@
 полученный WAV и печатает фактические load/synth/RTF/VRAM.
 
 Запуск (Python из venv qwen3tts):
-    python services/voice/qwen_smoke.py --out docs/audit/voice
+    python services/voice/qwen_smoke.py --out docs/audit/voice --seed 6
 """
 
 from __future__ import annotations
@@ -74,7 +74,7 @@ def _read_until(process: subprocess.Popen[str], kinds: set[str], timeout: float)
     raise TimeoutError(f"нет ответа {kinds} за {timeout:.0f} с")
 
 
-def run(python: Path, out_dir: Path, timeout: float) -> int:
+def run(python: Path, out_dir: Path, timeout: float, seed: int | None) -> int:
     if not python.is_file():
         print(f"Python не найден: {python}", file=sys.stderr)
         return 2
@@ -103,18 +103,18 @@ def run(python: Path, out_dir: Path, timeout: float) -> int:
 
         for tag, text, language in PHRASES:
             started = time.perf_counter()
-            _send(
-                process,
-                {
-                    "cmd": "say",
-                    "text": text,
-                    "language": language,
-                    "instruct": "",
-                    "temperature": 0.7,
-                    "max_new_tokens": 2048,
-                    "volume": 1.0,
-                },
-            )
+            request = {
+                "cmd": "say",
+                "text": text,
+                "language": language,
+                "instruct": "",
+                "temperature": 0.7,
+                "max_new_tokens": 2048,
+                "volume": 1.0,
+            }
+            if seed is not None:
+                request["seed"] = seed
+            _send(process, request)
             event = _read_until(process, {"audio", "error", "cancelled"}, timeout)
             elapsed = (time.perf_counter() - started) * 1000.0
             if event.get("type") != "audio":
@@ -175,8 +175,15 @@ def main() -> int:
         default=Path(os.environ.get("TEMP", ".")) / "alice-qwen-smoke",
     )
     parser.add_argument("--timeout", type=float, default=360.0)
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=6,
+        help="seed VoiceDesign; -1 — случайный выбор",
+    )
     arguments = parser.parse_args()
-    return run(arguments.python, arguments.out, arguments.timeout)
+    seed = None if arguments.seed < 0 else arguments.seed
+    return run(arguments.python, arguments.out, arguments.timeout, seed)
 
 
 if __name__ == "__main__":

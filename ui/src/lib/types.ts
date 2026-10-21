@@ -39,6 +39,8 @@ export interface VoiceStatus {
   profile: string | null;
   /** auto, ru или en. */
   language: string | null;
+  /** Seed VoiceDesign; null — случайный выбор. */
+  seed: number | null;
   /** Пик VRAM последнего синтеза, МБ. */
   vramMb: number | null;
   /** Время синтеза последнего ответа, мс. */
@@ -56,6 +58,8 @@ export interface VoiceSettings {
   instruct: string;
   instructRu: string | null;
   instructEn: string | null;
+  /** Seed VoiceDesign; null — случайный выбор. */
+  seed: number | null;
   language: "auto" | "ru" | "en";
   engine: "auto" | "qwen" | "silero";
   speed: number;
