@@ -1104,6 +1104,17 @@ async fn synthesize_speech(
                 format!("Озвучка не выполнена: {message}"),
                 "warn",
             );
+            // Адаптер живых источников: сбой синтеза уходит в Sentinel-историю
+            // как сбой модуля Qwen-TTS.
+            worker.record_sentinel_event(&alice_events::Event {
+                id: 0,
+                kind: alice_events::EventKind::ModuleFailed,
+                timestamp_ms: now_ms(),
+                source: "qwen-tts".to_string(),
+                schema_version: alice_events::EVENT_SCHEMA_VERSION,
+                task_id: None,
+                payload: Some(message.clone()),
+            });
             Err(message)
         }
     }
@@ -1112,6 +1123,41 @@ async fn synthesize_speech(
 /// Предел озвучки одного ответа: длинный ответ не должен надолго занимать
 /// движок. Ограничение честно возвращается флагом `truncated`.
 const MAX_SPEECH_CHARS: usize = 1600;
+
+/// Последние события Sentinel-истории (для будущей панели «События»).
+///
+/// Возвращает факты из хранилища: тип, время, источник, id задачи, payload.
+/// Пустой список — движок Sentinel неактивен или история пуста.
+#[tauri::command]
+fn sentinel_history(
+    state: State<'_, Arc<Desktop>>,
+    limit: Option<usize>,
+) -> Vec<serde_json::Value> {
+    let limit = limit.unwrap_or(50).clamp(1, 500);
+    let desktop = state.inner();
+    let Ok(sentinel) = desktop.sentinel.lock() else {
+        return Vec::new();
+    };
+    let Some(engine) = sentinel.as_ref() else {
+        return Vec::new();
+    };
+    match engine.history_recent(limit) {
+        Ok(events) => events
+            .into_iter()
+            .map(|event| {
+                serde_json::json!({
+                    "id": event.id,
+                    "kind": event.kind_str(),
+                    "timestampMs": event.timestamp_ms,
+                    "source": event.source,
+                    "taskId": event.task_id,
+                    "payload": event.payload,
+                })
+            })
+            .collect(),
+        Err(_) => Vec::new(),
+    }
+}
 const MAX_SPEECH_CHUNKS: usize = 6;
 
 fn synthesize_chunks(
@@ -1225,7 +1271,8 @@ fn main() {
             memory_set_domain,
             memory_import_json,
             memory_prune,
-            memory_export_json
+            memory_export_json,
+            sentinel_history
         ])
         .run(tauri::generate_context!());
 
