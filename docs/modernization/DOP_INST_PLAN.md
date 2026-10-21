@@ -34,7 +34,9 @@ Resource Manager, две системы обучения, два конвейе�
   `alice-tasks`, `alice-fault`, `alice-security`, `alice-resources`,
   `alice-telemetry` уже существуют;
 - зрение: `alice-platform` (screen/window/UIA/Tesseract), `alice-autonomy`
-  (инструменты, snapshot, «до/после»); **самый слабый этап, ~60 %**;
+  (**snapshot, target/grounding, verify, OPAV-цикл** уже есть и покрыты
+  тестами); пробелы — change detection, recovery-повторы, бенчмарк точности
+  и проверка DPI/мультимонитора. См. `docs/audit/DOP_INST_AUDIT.md`;
 - Action Engine: план, шаги, риск, подтверждения; **~50 %**;
 - LLM: **Qwen3-4B-Instruct-2507 Q4_K_M** (llama.cpp), не 9B; VLM отсутствует;
 - STT: Vosk `vosk-model-small-ru-0.22`, VAD, wake word;
@@ -95,11 +97,16 @@ CPU/RAM/VRAM/диск/очереди, последовательность тя�
 задачи; замерено.
 
 ### 4. Computer Vision
-1) capture; 2) change detection; 3) единый snapshot (окно + UIA + OCR +
-уверенность + время + источник); 4) OCR RU/EN и ROI-кэш; 5) grounding;
-6) verification; 7) recovery.
+**Уже есть** (`alice-autonomy`): `snapshot.rs` — единый снимок с источниками и
+временем; `target.rs` — grounding UIA→OCR→координаты с уверенностью и отказом
+при неоднозначности; `verify.rs` — проверка «до/после»; `loop.rs` — OPAV с
+проверкой разрешения. **Не строить заново.**
+
+Добавить: 1) change detection/ROI; 2) сценарный бенчмарк точности grounding и
+OCR (RU/EN); 3) повторы и альтернативный маршрут в OPAV; 4) проверку
+DPI/мультимонитора при масштабе ≠100 %; 5) уверенность/время в снимке.
 **Критерий:** фиксированный набор сценариев, accuracy, p50/p95, доля ошибочных
-действий, масштаб ≠100 % и два монитора.
+действий; координаты совпадают при 2 мониторах и масштабе ≠100 %.
 
 ### 5. Цикл выполнения
 OBSERVE → INTERPRET → PLAN → VALIDATE_ACTION → EXECUTE → VERIFY → RECOVER
