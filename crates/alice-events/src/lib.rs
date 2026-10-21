@@ -11,12 +11,14 @@
 //! [`store`] — персистентная история событий, [`integrity`] — контроль целостности.
 
 pub mod correlation;
+pub mod guard;
 pub mod integrity;
 pub mod normalize;
 pub mod sentinel;
 pub mod store;
 
 pub use correlation::{Correlator, Finding, Severity};
+pub use guard::{Detection, Guard, RiskLevel};
 pub use integrity::{FileState, IntegrityFinding, IntegrityManifest, IntegrityMonitor};
 pub use normalize::{normalize, NormalizeError, NormalizedObservation, SystemEventKind};
 pub use sentinel::{SentinelConfig, SentinelEngine};
