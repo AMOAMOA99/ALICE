@@ -7,12 +7,15 @@
 //! - потеря события при переполнении — явная, с журналом и счётчиком;
 //! - защита от циклической генерации — ограничение глубины публикаций.
 //!
-//! См. также [`correlation`] — корреляция событий в «сценарии» (Sentinel, Этап 7).
+//! См. также [`correlation`] — корреляция событий в «сценарии» (Sentinel, Этап 7),
+//! [`store`] — персистентная история событий, [`integrity`] — контроль целостности.
 
 pub mod correlation;
+pub mod integrity;
 pub mod store;
 
 pub use correlation::{Correlator, Finding, Severity};
+pub use integrity::{FileState, IntegrityFinding, IntegrityManifest, IntegrityMonitor};
 pub use store::{EventStore, StoreError, StoreStats, StoredEvent};
 
 use std::sync::atomic::{AtomicU64, Ordering};
