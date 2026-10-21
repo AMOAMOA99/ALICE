@@ -10,8 +10,10 @@
 //! См. также [`correlation`] — корреляция событий в «сценарии» (Sentinel, Этап 7).
 
 pub mod correlation;
+pub mod store;
 
 pub use correlation::{Correlator, Finding, Severity};
+pub use store::{EventStore, StoreError, StoreStats, StoredEvent};
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
