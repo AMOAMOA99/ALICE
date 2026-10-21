@@ -3,10 +3,13 @@ import type {
   AppEvent,
   CommandResult,
   MemoryEntry,
+  MemoryImportReport,
+  MemoryPruneReport,
   SpeechAudio,
   SystemState,
   TasksSnapshot,
   Telemetry,
+  VoiceSettings,
 } from "./types";
 
 // Оболочка Tauri внедряет __TAURI_INTERNALS__. В обычном браузере (vite dev)
@@ -48,6 +51,11 @@ export const bridge = {
     call<CommandResult>("send_command", { text }),
   synthesizeSpeech: (text: string, voice?: string): Promise<SpeechAudio> =>
     call<SpeechAudio>("synthesize_speech", voice ? { text, voice } : { text }),
+  stopSpeech: (): Promise<void> => call<void>("stop_speech"),
+  voiceSettings: (): Promise<VoiceSettings> =>
+    call<VoiceSettings>("voice_settings"),
+  setVoiceSetting: (key: string, value: string): Promise<VoiceSettings> =>
+    call<VoiceSettings>("set_voice_setting", { key, value }),
   memoryEntries: (options: {
     query?: string;
     category?: string;
@@ -67,5 +75,17 @@ export const bridge = {
     call<boolean>("memory_set_entry_disabled", { id, disabled }),
   memorySetDomain: (domain: string, enabled: boolean): Promise<boolean> =>
     call<boolean>("memory_set_domain", { domain, enabled }),
+  memoryImportJson: (
+    json: string,
+    replace: boolean,
+    confirmReplace: boolean,
+  ): Promise<MemoryImportReport> =>
+    call<MemoryImportReport>("memory_import_json", {
+      json,
+      replace,
+      confirmReplace,
+    }),
+  memoryPrune: (days: number): Promise<MemoryPruneReport> =>
+    call<MemoryPruneReport>("memory_prune", { days }),
   memoryExportJson: (): Promise<string> => call<string>("memory_export_json"),
 };

@@ -1927,6 +1927,43 @@ a {
   gap: 10px;
 }
 
+.memory-retention {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.memory-retention label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.memory-retention input {
+  width: 110px;
+  padding: 6px 9px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+
+.memory-backup {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--violet-bright);
+  font-family: var(--mono);
+  font-size: 10px;
+}
+
 .memory-toolbar {
   display: flex;
   flex-wrap: wrap;
@@ -2019,6 +2056,72 @@ a {
   background: rgba(255, 255, 255, 0.03);
   color: var(--text);
   font-size: 11.5px;
+}
+
+.memory-import {
+  margin-top: 10px;
+}
+
+.memory-import__body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 12px 12px;
+}
+
+.memory-import__body input[type="file"] {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.memory-import__body textarea {
+  min-height: 86px;
+  padding: 8px 9px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  resize: vertical;
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 10.5px;
+}
+
+.memory-import__confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.memory-import__confirm input {
+  width: 150px;
+  padding: 6px 9px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+.memory-import__report {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 10px;
+  border: 1px solid rgba(139, 92, 246, 0.24);
+  border-radius: 9px;
+  background: rgba(139, 92, 246, 0.06);
+  color: var(--muted);
+  font-size: 10.5px;
+}
+
+.memory-import__report strong {
+  color: var(--text-soft);
+  font-size: 11px;
+  font-weight: 500;
 }
 
 .memory-table--entries {
@@ -3312,4 +3415,98 @@ a {
     animation-iteration-count: 1 !important;
     transition-duration: 0.001ms !important;
   }
+}
+
+/* ---------- Голос: профиль VoiceDesign и проверка ---------- */
+
+.voice-form,
+.voice-test {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.voice-form__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.voice-form__row > label {
+  flex: 1 1 180px;
+}
+
+.voice-form__row--numbers > label {
+  flex: 0 1 150px;
+}
+
+.voice-form label,
+.voice-test {
+  flex-direction: column;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.voice-form input[type="number"],
+.voice-form select,
+.voice-form textarea,
+.voice-test textarea {
+  width: 100%;
+  min-width: 0;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 11.5px;
+}
+
+.voice-form textarea,
+.voice-test textarea {
+  resize: vertical;
+  line-height: 1.45;
+}
+
+.voice-form label.voice-check {
+  flex-direction: row;
+  align-items: center;
+  gap: 7px;
+  padding-bottom: 7px;
+  white-space: nowrap;
+}
+
+.voice-check input {
+  accent-color: var(--violet);
+}
+
+.voice-advanced {
+  padding: 0 12px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.018);
+}
+
+.voice-advanced summary {
+  padding: 9px 0;
+  color: var(--violet-bright);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.voice-advanced label {
+  margin-top: 8px;
+}
+
+.voice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.voice-actions .note {
+  flex: 1 1 220px;
 }

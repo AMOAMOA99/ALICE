@@ -11,6 +11,7 @@
 
 mod input;
 pub mod now_playing;
+pub mod qwen_tts;
 mod screen;
 pub mod silero;
 mod speech;
@@ -19,6 +20,7 @@ mod uia;
 mod win32;
 
 pub use input::{Win32ClipboardService, Win32InputService, Win32WindowControl};
+pub use qwen_tts::QwenSpeechService;
 pub use screen::Win32ScreenService;
 pub use silero::SileroSpeechService;
 pub use speech::{PiperSpeechService, SapiSpeechService, WinRtSpeechService};

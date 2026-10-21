@@ -654,6 +654,12 @@ pub struct SpeechRequest {
     pub volume: f32,
     /// `text` содержит SSML (паузы, темп, тон); поддерживает Silero v5_5.
     pub ssml: bool,
+    /// Язык для движков, которые просят его явно (`Russian`, `English`,
+    /// `Auto`). `None` — определить автоматически.
+    pub language: Option<String>,
+    /// Описание голоса для VoiceDesign (Qwen3-TTS). `None` — профиль движка
+    /// по умолчанию.
+    pub instruct: Option<String>,
 }
 
 impl SpeechRequest {
@@ -665,6 +671,8 @@ impl SpeechRequest {
             rate: 1.0,
             volume: 1.0,
             ssml: false,
+            language: None,
+            instruct: None,
         }
     }
 

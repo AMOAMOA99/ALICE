@@ -63,3 +63,7 @@ Promt.txt
 node_modules/
 /ui/dist/
 /apps/desktop/gen/
+
+# Python (воркеры голоса)
+__pycache__/
+*.py[cod]

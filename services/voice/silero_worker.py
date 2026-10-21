@@ -12,9 +12,11 @@
 """
 
 import base64
+import html
 import io
 import json
 import os
+import re
 import sys
 import wave
 
@@ -22,6 +24,28 @@ import wave
 def send(payload):
     sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
     sys.stdout.flush()
+
+
+def strip_ssml(text):
+    """Убрать SSML-разметку: нужна движкам и случаям без поддержки SSML."""
+    plain = re.sub(r"<break[^>]*/>", " ", text, flags=re.IGNORECASE)
+    plain = re.sub(r"<[^>]+>", " ", plain)
+    return " ".join(html.unescape(plain).split())
+
+
+def known_ssml_latin_failure(error):
+    """Silero v5_5 падает на латинице: в SSML-ветке ``ext_alph`` равен None.
+
+    Модель вызывает ``self.ext_alph.keys()`` до проверки языка. Ошибка не
+    означает, что текст плохой: обычный синтез без SSML его принимает (латиница
+    при этом отбрасывается штатным фильтром модели). Поэтому для такого сбоя
+    честно повторяем синтез без разметки, не подменяя латиницу и не уходя с
+    Silero на другой движок.
+    """
+    message = str(error)
+    return "Failed to parse SSML" in message and (
+        "NoneType" in message or "ext_alph" in message
+    )
 
 
 def model_root():
@@ -105,15 +129,20 @@ def main():
                 "put_accent": bool(request.get("accent", True)),
                 "put_yo": bool(request.get("yo", True)),
             }
-            if request.get("ssml") and "v5_5" in os.path.basename(path):
-                audio = model.apply_tts(ssml_text=text, **options)
+            wants_ssml = bool(request.get("ssml"))
+            if wants_ssml and "v5_5" in os.path.basename(path):
+                try:
+                    audio = model.apply_tts(ssml_text=text, **options)
+                except Exception as error:
+                    if not known_ssml_latin_failure(error):
+                        raise
+                    plain = strip_ssml(text)
+                    if not plain:
+                        raise
+                    audio = model.apply_tts(text=plain, **options)
             else:
                 # Старая модель SSML не понимает: разметку убираем, текст читаем.
-                plain = text
-                if request.get("ssml"):
-                    import re
-
-                    plain = re.sub(r"<[^>]+>", " ", text)
+                plain = strip_ssml(text) if wants_ssml else text
                 audio = model.apply_tts(text=plain, **options)
             if isinstance(audio, tuple):
                 audio = audio[0]

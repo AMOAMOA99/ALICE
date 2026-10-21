@@ -16,8 +16,42 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use serde::Serialize;
 use tauri::{Manager, State};
 
+#[cfg(windows)]
+use alice_platform::windows::{qwen_tts, QwenSpeechService};
 use alice_platform::{Platform, SpeechRequest, SpeechService};
 use alice_telemetry::{Metrics, Sampler};
+
+/// Профиль A.L.I.C.E.: взрослый чувственный женский голос. Это описание для
+/// человека и резервная RU-инструкция, если поле RU-инструкции пустое.
+const DEFAULT_VOICE_PROFILE: &str = "Взрослый чувственный женский голос с \
+индивидуальным узнаваемым тембром. Мягкий, бархатистый, средне-низкий тембр с тёплыми \
+обертонами и естественной глубиной; без искусственной хрипоты, металла и завышенного \
+регистра. Спокойная, уверенная, плавная и немного интимная манера, естественные \
+интонации, деликатные паузы, мягкие окончания фраз, выразительная артикуляция; лёгкая \
+игривость и тонкая кокетливость без театральности. В обычном разговоре тёплая и \
+располагающая, при личном общении мягче и кокетливее, при командах собранная и \
+профессиональная. Русская речь: естественное произношение, правильные ударения, \
+чистая дикция, без монотонности и неестественных пауз. Без постоянного шёпота, \
+чрезмерной придыхательности, искусственного скрипучего голоса, слишком медленного \
+темпа и одинаковой эмоциональной окраски.";
+/// Общая английская инструкция VoiceDesign (для английского текста и fallback).
+const DEFAULT_VOICE_INSTRUCT: &str = "A sensual adult female voice: soft, velvety, \
+low-to-mid timbre with warm overtones. Speak smoothly, confidently, warmly and slightly \
+intimately, with natural pauses and soft sentence endings. No whisper, no breathiness, \
+no metallic tone, no theatricality.";
+/// Русская инструкция по умолчанию. Она на русском, потому что английская
+/// инструкция «Speak English» в реальном прогоне провоцировала английскую речь
+/// или неразборчивый результат. Русская инструкция ещё не гарантирует
+/// стабильность длинного текста — это проверяется отдельно.
+const DEFAULT_VOICE_INSTRUCT_RU: &str = "Чувственный взрослый женский голос: мягкий, \
+бархатистый, средне-низкий тембр с тёплыми обертонами. Говори по-русски плавно, \
+уверенно, тепло и немного интимно, с естественными паузами и мягкими окончаниями \
+фраз. Без шёпота, металла и театральности.";
+/// Английская инструкция по умолчанию.
+const DEFAULT_VOICE_INSTRUCT_EN: &str = "A sensual adult female voice: soft, velvety, \
+low-to-mid timbre with warm overtones. Speak English smoothly, confidently, warmly and \
+slightly intimately, with natural pauses and soft sentence endings. No whisper, no \
+breathiness, no metallic tone, no theatricality.";
 
 /// Сколько событий держит кольцевой буфер оболочки.
 const EVENT_CAPACITY: usize = 256;
@@ -56,6 +90,24 @@ struct VoiceState {
     /// Озвучивать ответы (значение из общего ui-state.txt).
     auto_speak: bool,
     note: Option<String>,
+    /// Реально выбранный движок: `qwen3-tts`, `silero` или `winrt`.
+    engine: String,
+    /// Имя модели, если движок её использует.
+    model: Option<String>,
+    /// Текущее описание голоса.
+    profile: Option<String>,
+    /// Языковой режим: `auto`, `ru` или `en`.
+    language: Option<String>,
+    /// Пик VRAM последнего синтеза, МБ.
+    vram_mb: Option<f64>,
+    /// Время синтеза последнего ответа, мс.
+    latency_ms: Option<f64>,
+    /// Real-time factor последнего синтеза.
+    rtf: Option<f64>,
+    /// Последний ответ взят из кэша, а не синтезирован заново.
+    cached: bool,
+    /// Что будет использовано при отказе основного движка.
+    fallback: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -88,6 +140,35 @@ struct MemoryEntryState {
     created_at_ms: i64,
     updated_at_ms: i64,
     disabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MemoryPruneState {
+    cutoff_ms: i64,
+    task_history: usize,
+    tool_results: usize,
+    statistics: usize,
+    entry_history: usize,
+    before_bytes: Option<u64>,
+    after_bytes: Option<u64>,
+    backup_path: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MemoryImportState {
+    mode: &'static str,
+    settings: i64,
+    entries: i64,
+    notes: i64,
+    corrections: i64,
+    rules: i64,
+    task_history: i64,
+    stats: i64,
+    before_bytes: Option<u64>,
+    after_bytes: Option<u64>,
+    backup_path: String,
 }
 
 impl From<alice_memory::MemoryEntry> for MemoryEntryState {
@@ -239,6 +320,98 @@ struct SpeechAudio {
     duration_ms: Option<u64>,
 }
 
+/// Настройки TTS для панели «Голос».
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VoiceSettings {
+    profile: String,
+    instruct: String,
+    instruct_ru: Option<String>,
+    instruct_en: Option<String>,
+    language: String,
+    engine: String,
+    speed: u16,
+    pitch: i16,
+    volume: f32,
+    auto_speak: bool,
+    voice: Option<String>,
+    /// Qwen3-TTS реально установлен (модель + CUDA-окружение)?
+    qwen_available: bool,
+    /// Текущая модель, которую выберет роутер.
+    model: Option<String>,
+}
+
+fn voice_settings_snapshot(desktop: &Desktop) -> VoiceSettings {
+    let settings = read_ui_settings();
+    #[cfg(windows)]
+    let qwen_available = qwen_tts::available();
+    #[cfg(not(windows))]
+    let qwen_available = false;
+    let engine = settings.tts_engine;
+    let model = if engine == "silero" {
+        if desktop.tts_model.is_some() {
+            "Silero v5".to_string()
+        } else {
+            "Windows SAPI".to_string()
+        }
+    } else if qwen_available {
+        qwen_tts_model_label().to_string()
+    } else if desktop.tts_model.is_some() {
+        "Silero v5".to_string()
+    } else {
+        "Windows SAPI".to_string()
+    };
+    VoiceSettings {
+        profile: settings.voice_profile,
+        instruct: settings.voice_instruct,
+        instruct_ru: settings.voice_instruct_ru,
+        instruct_en: settings.voice_instruct_en,
+        language: settings.voice_language,
+        engine,
+        speed: settings.voice_speed,
+        pitch: settings.voice_pitch,
+        volume: settings.voice_volume,
+        auto_speak: settings.voice_enabled,
+        voice: settings.voice,
+        qwen_available,
+        model: Some(model),
+    }
+}
+
+#[tauri::command]
+fn voice_settings(state: State<'_, Arc<Desktop>>) -> VoiceSettings {
+    voice_settings_snapshot(state.inner())
+}
+
+/// Остановить текущий синтез и воспроизведение.
+///
+/// Qwen нельзя прервать внутри CUDA, поэтому его воркер убивается: следующий
+/// синтез лениво загрузит модель. Silero останавливает свой адаптер; WAV в
+/// WebView останавливает интерфейс отдельно.
+#[tauri::command]
+fn stop_speech(state: State<'_, Arc<Desktop>>) -> Result<(), String> {
+    let desktop = state.inner();
+    #[cfg(windows)]
+    if let Some(qwen) = &desktop.qwen {
+        let _ = qwen.stop();
+    }
+    if let Some(engines) = &desktop.speech {
+        let _ = engines.primary.stop();
+        let _ = engines.fallback.stop();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn set_voice_setting(
+    state: State<'_, Arc<Desktop>>,
+    key: String,
+    value: String,
+) -> Result<VoiceSettings, String> {
+    write_voice_setting(&key, &value)?;
+    Ok(voice_settings_snapshot(state.inner()))
+}
+
 // ---------------------------------------------------------------------------
 // Состояние оболочки
 // ---------------------------------------------------------------------------
@@ -253,6 +426,18 @@ struct UiSettings {
     voice_speed: u16,
     voice_pitch: i16,
     voice_volume: f32,
+    /// Русское описание голоса для интерфейса.
+    voice_profile: String,
+    /// Английская инструкция VoiceDesign по умолчанию.
+    voice_instruct: String,
+    /// Отдельная инструкция для русского текста.
+    voice_instruct_ru: Option<String>,
+    /// Отдельная инструкция для английского текста.
+    voice_instruct_en: Option<String>,
+    /// `auto`, `ru` или `en`.
+    voice_language: String,
+    /// `auto`, `qwen` или `silero`.
+    tts_engine: String,
 }
 
 impl Default for UiSettings {
@@ -264,6 +449,12 @@ impl Default for UiSettings {
             voice_speed: 95,
             voice_pitch: -5,
             voice_volume: 1.0,
+            voice_profile: DEFAULT_VOICE_PROFILE.to_string(),
+            voice_instruct: DEFAULT_VOICE_INSTRUCT.to_string(),
+            voice_instruct_ru: Some(DEFAULT_VOICE_INSTRUCT_RU.to_string()),
+            voice_instruct_en: Some(DEFAULT_VOICE_INSTRUCT_EN.to_string()),
+            voice_language: "auto".to_string(),
+            tts_engine: "auto".to_string(),
         }
     }
 }
@@ -273,6 +464,71 @@ impl Default for UiSettings {
 struct SpeechEngines {
     primary: Arc<dyn SpeechService>,
     fallback: Arc<dyn SpeechService>,
+}
+
+/// Снимок Qwen для панели состояния; на Linux движка нет.
+#[derive(Default)]
+struct QwenStatus {
+    language: Option<String>,
+    vram_mb: Option<f64>,
+    latency_ms: Option<f64>,
+    rtf: Option<f64>,
+    cached: bool,
+    error: Option<String>,
+}
+
+fn qwen_tts_model_label() -> &'static str {
+    #[cfg(windows)]
+    {
+        qwen_tts::MODEL_NAME
+    }
+    #[cfg(not(windows))]
+    {
+        "Qwen3-TTS"
+    }
+}
+
+/// Выбрать основной и резервный движки для текущих настроек.
+fn engines_for(
+    desktop: &Desktop,
+    settings: &UiSettings,
+) -> Option<(Arc<dyn SpeechService>, Arc<dyn SpeechService>)> {
+    let base = desktop.speech.as_ref()?;
+    #[cfg(windows)]
+    {
+        if settings.tts_engine != "silero" {
+            if let Some(qwen) = &desktop.qwen {
+                // Резерв — Silero (или WinRT/SAPI, если Silero нет). Это не
+                // скрытая подмена: движок виден в состоянии и событии.
+                return Some((
+                    Arc::clone(qwen) as Arc<dyn SpeechService>,
+                    Arc::clone(&base.primary),
+                ));
+            }
+        }
+    }
+    Some((Arc::clone(&base.primary), Arc::clone(&base.fallback)))
+}
+
+fn qwen_status(_desktop: &Desktop) -> Option<QwenStatus> {
+    #[cfg(windows)]
+    {
+        _desktop.qwen.as_ref().map(|qwen| {
+            let metrics = qwen.metrics();
+            QwenStatus {
+                language: metrics.language,
+                vram_mb: metrics.vram_peak_mb,
+                latency_ms: metrics.synth_ms,
+                rtf: metrics.rtf,
+                cached: metrics.cached,
+                error: metrics.last_error,
+            }
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
 }
 
 struct EventLog {
@@ -316,6 +572,10 @@ struct Desktop {
     platform_ok: bool,
     speech: Option<SpeechEngines>,
     tts_model: Option<PathBuf>,
+    /// Qwen3-TTS, если модель и CUDA-окружение найдены. Тот же экземпляр
+    /// используется как основной движок, поэтому метрики доступны панели.
+    #[cfg(windows)]
+    qwen: Option<Arc<QwenSpeechService>>,
     asr_available: bool,
     uia_available: bool,
     ocr_available: bool,
@@ -335,6 +595,16 @@ impl Desktop {
 
         let platform = Platform::current().ok();
         let platform_ok = platform.is_some();
+        // Qwen выбирается только при явно доступных файлах модели и
+        // Python-окружении; CUDA проверяется первым синтезом, а не при старте.
+        // Пользователь может принудительно вернуть Silero ключом
+        // `tts_engine=silero` в ui-state.txt.
+        #[cfg(windows)]
+        let qwen = (settings.tts_engine != "silero" && qwen_tts::available())
+            .then(|| Arc::new(QwenSpeechService::new()));
+        // Базовый контракт платформы: Silero → WinRT/SAPI. Qwen хранится
+        // отдельно и выбирается на каждый запрос по настройке `tts_engine`,
+        // поэтому переключение движка не требует перезапуска окна.
         let speech = platform.as_ref().map(|platform| {
             let (primary, fallback) = platform.speech_owned();
             SpeechEngines { primary, fallback }
@@ -358,6 +628,8 @@ impl Desktop {
             platform_ok,
             speech,
             tts_model,
+            #[cfg(windows)]
+            qwen,
             asr_available,
             uia_available,
             ocr_available,
@@ -422,7 +694,10 @@ fn system_state(state: State<'_, Arc<Desktop>>) -> SystemState {
         }
     };
 
-    let profile = runtime_profile.unwrap_or_else(|| desktop.settings.profile.clone());
+    // Настройки читаются на каждый снимок: изменения из React применяются
+    // без перезапуска окна.
+    let settings = read_ui_settings();
+    let profile = runtime_profile.unwrap_or_else(|| settings.profile.clone());
     let core_status = core.status;
 
     let ai = AiState {
@@ -437,8 +712,22 @@ fn system_state(state: State<'_, Arc<Desktop>>) -> SystemState {
         note: Some("Модель запускается при первом запросе".to_string()),
     };
 
+    let qwen = if settings.tts_engine == "silero" {
+        None
+    } else {
+        qwen_status(desktop)
+    };
+    let qwen_ready = qwen.is_some();
+    let silero_ready = desktop.tts_model.is_some();
+    let engine = if qwen_ready {
+        "qwen3-tts"
+    } else if silero_ready {
+        "silero"
+    } else {
+        "winrt"
+    };
     let voice = VoiceState {
-        tts: if desktop.tts_model.is_some() {
+        tts: if qwen_ready || silero_ready {
             "ready"
         } else {
             "unavailable"
@@ -448,12 +737,57 @@ fn system_state(state: State<'_, Arc<Desktop>>) -> SystemState {
         } else {
             "unavailable"
         },
-        speaker: desktop.settings.voice.clone(),
-        auto_speak: desktop.settings.voice_enabled,
-        note: Some(if desktop.tts_model.is_some() {
-            "Silero: модель найдена, синтез проверяется при первом запросе".to_string()
+        speaker: Some(if qwen_ready {
+            "A.L.I.C.E. VoiceDesign".to_string()
         } else {
-            "Модель Silero не найдена в runtime".to_string()
+            settings
+                .voice
+                .clone()
+                .unwrap_or_else(|| "системный голос".to_string())
+        }),
+        auto_speak: settings.voice_enabled,
+        note: Some(match (&qwen, qwen_ready, silero_ready) {
+            (Some(status), true, _) => match &status.error {
+                Some(error) => format!(
+                    "Qwen3-TTS: последний синтез не удался ({error}); \
+                     резерв — Silero/WinRT. Модель загрузится при повторе."
+                ),
+                None => format!(
+                    "Qwen3-TTS VoiceDesign · {} · язык {} · профиль задан. \
+                     Модель загружается лениво при первом синтезе.",
+                    qwen_tts_model_label(),
+                    settings.voice_language
+                ),
+            },
+            (None, false, true) => "Silero: модель найдена, Qwen3-TTS недоступен. \
+                 Синтез проверяется при первом запросе."
+                .to_string(),
+            _ => "Локальные TTS-модели не найдены; доступен только WinRT/SAPI.".to_string(),
+        }),
+        engine: engine.to_string(),
+        model: Some(if qwen_ready {
+            qwen_tts_model_label().to_string()
+        } else if silero_ready {
+            "Silero v5".to_string()
+        } else {
+            "Windows SAPI".to_string()
+        }),
+        profile: Some(settings.voice_profile.clone()),
+        language: Some(
+            qwen.as_ref()
+                .and_then(|status| status.language.clone())
+                .unwrap_or_else(|| settings.voice_language.clone()),
+        ),
+        vram_mb: qwen.as_ref().and_then(|status| status.vram_mb),
+        latency_ms: qwen.as_ref().and_then(|status| status.latency_ms),
+        rtf: qwen.as_ref().and_then(|status| status.rtf),
+        cached: qwen.as_ref().map(|status| status.cached).unwrap_or(false),
+        fallback: Some(if qwen_ready {
+            "Silero → WinRT/SAPI".to_string()
+        } else if silero_ready {
+            "WinRT/SAPI".to_string()
+        } else {
+            "нет".to_string()
         }),
     };
 
@@ -656,21 +990,51 @@ async fn synthesize_speech(
     }
 
     let desktop = Arc::clone(state.inner());
-    let Some((primary, fallback)) = desktop
-        .speech
-        .as_ref()
-        .map(|engines| (Arc::clone(&engines.primary), Arc::clone(&engines.fallback)))
-    else {
-        return Err("Синтез речи недоступен: платформа не создала движок".to_string());
-    };
 
     // Настройки читаются на каждый синтез: изменения в текущем интерфейсе
     // применяются без перезапуска Command Center.
     let settings = read_ui_settings();
+    let Some((primary, fallback)) = engines_for(&desktop, &settings) else {
+        return Err("Синтез речи недоступен: платформа не создала движок".to_string());
+    };
     let voice = voice.or(settings.voice.clone());
     let speed = settings.voice_speed.clamp(50, 200);
     let pitch = settings.voice_pitch.clamp(-12, 6);
     let volume = settings.voice_volume.clamp(0.0, 1.0);
+
+    // Язык выбирается явно, если пользователь задал его в настройках; иначе
+    // определяется по тексту. Для Qwen это `Russian`/`English`/`Auto`.
+    let language = match settings.voice_language.as_str() {
+        "ru" => "Russian".to_string(),
+        "en" => "English".to_string(),
+        _ => match alice_voice::language::detect_language(&clean).as_str() {
+            "rus" => "Russian".to_string(),
+            "eng" => "English".to_string(),
+            _ => "Auto".to_string(),
+        },
+    };
+    // Раздельные инструкции RU/EN. Пустая RU-инструкция означает «взять
+    // описание голоса»: именно оно является основным профилем для русского.
+    let instruct = match language.as_str() {
+        "Russian" => settings
+            .voice_instruct_ru
+            .clone()
+            .filter(|text| !text.trim().is_empty())
+            .unwrap_or_else(|| {
+                let profile = settings.voice_profile.trim();
+                if profile.is_empty() {
+                    DEFAULT_VOICE_INSTRUCT_RU.to_string()
+                } else {
+                    profile.to_string()
+                }
+            }),
+        "English" => settings
+            .voice_instruct_en
+            .clone()
+            .filter(|text| !text.trim().is_empty())
+            .unwrap_or_else(|| settings.voice_instruct.clone()),
+        _ => settings.voice_instruct.clone(),
+    };
 
     let worker = Arc::clone(&desktop);
     let outcome = tauri::async_runtime::spawn_blocking(move || {
@@ -682,6 +1046,8 @@ async fn synthesize_speech(
             speed,
             pitch,
             volume,
+            &language,
+            &instruct,
         )
     })
     .await
@@ -737,6 +1103,8 @@ fn synthesize_chunks(
     speed: u16,
     pitch: i16,
     volume: f32,
+    language: &str,
+    instruct: &str,
 ) -> Result<(Vec<u8>, String, bool), String> {
     let total_chars = text.chars().count();
     let truncated = total_chars > MAX_SPEECH_CHARS;
@@ -751,21 +1119,54 @@ fn synthesize_chunks(
     }
     let limited = truncated || phrases.len() > MAX_SPEECH_CHUNKS;
 
+    let primary_is_qwen = primary.name() == "qwen3-tts";
     let mut parts = Vec::new();
     let mut engine = String::new();
     for phrase in phrases.into_iter().take(MAX_SPEECH_CHUNKS) {
-        let mut request = SpeechRequest::new(phrase.text);
-        request.voice = voice.map(str::to_string);
+        // Qwen не понимает SSML и не знает идентификаторы Silero. Ему нужен
+        // обычный текст, явный язык и описание голоса.
+        let text = if primary_is_qwen {
+            alice_voice::text::plain_from_ssml(&phrase.text)
+        } else {
+            phrase.text
+        };
+        let mut request = SpeechRequest::new(text);
+        request.voice = if primary_is_qwen {
+            None
+        } else {
+            voice.map(str::to_string)
+        };
         request.rate = 1.0;
         request.volume = volume;
-        request.ssml = true;
+        request.ssml = !primary_is_qwen;
+        request.language = Some(language.to_string());
+        request.instruct = if primary_is_qwen {
+            Some(instruct.to_string())
+        } else {
+            None
+        };
 
         let (wav, used) = match primary.synthesize(&request) {
             Ok(wav) => (wav, primary.name()),
-            Err(first) => match fallback.synthesize(&request) {
-                Ok(wav) => (wav, fallback.name()),
-                Err(second) => return Err(format!("{first}; резервный движок: {second}")),
-            },
+            Err(first) => {
+                // Резервный движок не понимает SSML и не знает идентификаторы
+                // голосов Silero/Piper: отдаём ему обычный текст. Silero
+                // получает свой голос, WinRT — голос по умолчанию.
+                let mut fallback_request = request.clone();
+                fallback_request.text = alice_voice::text::plain_from_ssml(&request.text);
+                fallback_request.voice = if fallback.name() == "silero" {
+                    voice.map(str::to_string)
+                } else {
+                    None
+                };
+                fallback_request.ssml = false;
+                fallback_request.language = None;
+                fallback_request.instruct = None;
+                match fallback.synthesize(&fallback_request) {
+                    Ok(wav) => (wav, fallback.name()),
+                    Err(second) => return Err(format!("{first}; резервный движок: {second}")),
+                }
+            }
         };
         if engine.is_empty() {
             engine = used.to_string();
@@ -833,11 +1234,16 @@ fn main() {
             tasks,
             send_command,
             synthesize_speech,
+            stop_speech,
+            voice_settings,
+            set_voice_setting,
             memory_entries,
             memory_remember,
             memory_forget,
             memory_set_entry_disabled,
             memory_set_domain,
+            memory_import_json,
+            memory_prune,
             memory_export_json
         ])
         .run(tauri::generate_context!());
@@ -937,12 +1343,16 @@ fn config_path() -> PathBuf {
 }
 
 /// Настройки текущего интерфейса: один файл на оба UI.
-fn read_ui_settings() -> UiSettings {
-    let path = std::env::var_os("LOCALAPPDATA")
+fn ui_state_path() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
         .join("ALICE")
-        .join("ui-state.txt");
+        .join("ui-state.txt")
+}
+
+fn read_ui_settings() -> UiSettings {
+    let path = ui_state_path();
 
     let Ok(text) = std::fs::read_to_string(path) else {
         return UiSettings::default();
@@ -977,10 +1387,143 @@ fn read_ui_settings() -> UiSettings {
                     }
                 }
             }
+            "voice_profile" if !value.is_empty() => {
+                settings.voice_profile = value.to_string();
+            }
+            "voice_instruct" if !value.is_empty() => {
+                settings.voice_instruct = value.to_string();
+            }
+            "voice_instruct_ru" => {
+                settings.voice_instruct_ru = (!value.is_empty()).then(|| value.to_string());
+            }
+            "voice_instruct_en" => {
+                settings.voice_instruct_en = (!value.is_empty()).then(|| value.to_string());
+            }
+            "voice_language" => {
+                let value = value.to_ascii_lowercase();
+                if matches!(value.as_str(), "auto" | "ru" | "en") {
+                    settings.voice_language = value;
+                }
+            }
+            "tts_engine" => {
+                let value = value.to_ascii_lowercase();
+                if matches!(value.as_str(), "auto" | "qwen" | "silero") {
+                    settings.tts_engine = value;
+                }
+            }
             _ => {}
         }
     }
     settings
+}
+
+/// Обновить одну строку `ui-state.txt`, не затирая остальные настройки
+/// старого egui-интерфейса.
+fn update_ui_state(key: &str, value: &str) -> Result<(), String> {
+    let path = ui_state_path();
+    let mut lines: Vec<String> = std::fs::read_to_string(&path)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    let mut found = false;
+    for line in &mut lines {
+        if let Some((existing, _)) = line.split_once('=') {
+            if existing.trim() == key {
+                *line = format!("{key}={value}");
+                found = true;
+                break;
+            }
+        }
+    }
+    if !found {
+        lines.push(format!("{key}={value}"));
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| format!("Каталог настроек: {error}"))?;
+    }
+    let temporary = path.with_extension("txt.tmp");
+    std::fs::write(&temporary, format!("{}\n", lines.join("\n")))
+        .map_err(|error| format!("Запись настроек: {error}"))?;
+    // На Windows rename не заменяет существующий файл.
+    if path.exists() {
+        let _ = std::fs::remove_file(&path);
+    }
+    std::fs::rename(&temporary, &path).map_err(|error| format!("Замена настроек: {error}"))
+}
+
+fn write_voice_setting(key: &str, value: &str) -> Result<(), String> {
+    let value = value.trim();
+    let stored = match key {
+        "voice_profile" => {
+            if value.is_empty() {
+                return Err("Описание голоса не может быть пустым".to_string());
+            }
+            if value.chars().count() > 2_000 {
+                return Err("Описание голоса длиннее 2000 символов".to_string());
+            }
+            value.to_string()
+        }
+        "voice_instruct" | "voice_instruct_ru" | "voice_instruct_en" => {
+            if value.chars().count() > 4_000 {
+                return Err("Инструкция голоса длиннее 4000 символов".to_string());
+            }
+            value.to_string()
+        }
+        "voice_language" => {
+            let value = value.to_ascii_lowercase();
+            if !matches!(value.as_str(), "auto" | "ru" | "en") {
+                return Err("Язык голоса: ожидается auto, ru или en".to_string());
+            }
+            value
+        }
+        "tts_engine" => {
+            let value = value.to_ascii_lowercase();
+            if !matches!(value.as_str(), "auto" | "qwen" | "silero") {
+                return Err("Движок: ожидается auto, qwen или silero".to_string());
+            }
+            value
+        }
+        "speed" => {
+            let speed = value
+                .parse::<u16>()
+                .map_err(|_| "Скорость: ожидается число 50–200".to_string())?;
+            speed.clamp(50, 200).to_string()
+        }
+        "pitch" => {
+            let pitch = value
+                .parse::<i16>()
+                .map_err(|_| "Тон: ожидается число -12…6".to_string())?;
+            pitch.clamp(-12, 6).to_string()
+        }
+        "volume" => {
+            let volume = value
+                .parse::<f32>()
+                .map_err(|_| "Громкость: ожидается число 0.0–1.0".to_string())?;
+            if !volume.is_finite() {
+                return Err("Громкость должна быть конечным числом".to_string());
+            }
+            format!("{:.2}", volume.clamp(0.0, 1.0))
+        }
+        "voice" => {
+            let enabled = value == "1" || value.eq_ignore_ascii_case("true");
+            if enabled { "1" } else { "0" }.to_string()
+        }
+        "voice_name" => {
+            if value.is_empty() {
+                return Err("Имя голоса не может быть пустым".to_string());
+            }
+            if !value
+                .chars()
+                .all(|ch| ch.is_alphanumeric() || matches!(ch, ':' | '-' | '_' | '.'))
+            {
+                return Err("Имя голоса содержит недопустимые символы".to_string());
+            }
+            value.to_string()
+        }
+        _ => return Err(format!("Неизвестная настройка голоса: {key}")),
+    };
+    update_ui_state(key, &stored)
 }
 
 fn runtime_root() -> PathBuf {
@@ -1161,6 +1704,117 @@ fn memory_set_domain(
         "info",
     );
     Ok(true)
+}
+
+#[tauri::command]
+fn memory_import_json(
+    state: State<'_, Arc<Desktop>>,
+    json: String,
+    replace: bool,
+    confirm_replace: bool,
+) -> Result<MemoryImportState, String> {
+    if json.trim().is_empty() {
+        return Err("JSON памяти пуст".to_string());
+    }
+    if json.len() > 8 * 1024 * 1024 {
+        return Err("JSON памяти больше 8 МиБ: импорт отклонён".to_string());
+    }
+    if replace && !confirm_replace {
+        return Err("Замена памяти требует явного подтверждения".to_string());
+    }
+    let desktop = state.inner();
+    let before_bytes = std::fs::metadata(&desktop.memory_path)
+        .ok()
+        .map(|metadata| metadata.len());
+    let db = alice_memory::MemoryDb::open(&desktop.memory_path)
+        .map_err(|error| format!("База памяти недоступна: {error}"))?;
+    // Резервная копия создаётся и для merge, и для replace: импорт может
+    // обновить существующие ключи, поэтому откат должен быть возможен.
+    let backup = db
+        .backup_now()
+        .map_err(|error| format!("Не удалось создать резервную копию: {error}"))?;
+    let mode = if replace {
+        alice_memory::ImportMode::Replace
+    } else {
+        alice_memory::ImportMode::Merge
+    };
+    let report = db
+        .import_json(&json, mode)
+        .map_err(|error| format!("Импорт памяти отклонён: {error}"))?;
+    let after_bytes = std::fs::metadata(&desktop.memory_path)
+        .ok()
+        .map(|metadata| metadata.len());
+    let mode_name = if replace { "replace" } else { "merge" };
+    desktop.event(
+        "memory_imported",
+        "memory",
+        format!(
+            "Импорт {mode_name}: настройки {}, записи {}, заметки {}, правила {}, история {}, статистика {}",
+            report.settings,
+            report.entries,
+            report.notes,
+            report.rules,
+            report.task_history,
+            report.stats
+        ),
+        if replace { "warn" } else { "info" },
+    );
+    Ok(MemoryImportState {
+        mode: mode_name,
+        settings: report.settings,
+        entries: report.entries,
+        notes: report.notes,
+        corrections: report.corrections,
+        rules: report.rules,
+        task_history: report.task_history,
+        stats: report.stats,
+        before_bytes,
+        after_bytes,
+        backup_path: backup.display().to_string(),
+    })
+}
+
+#[tauri::command]
+fn memory_prune(state: State<'_, Arc<Desktop>>, days: u32) -> Result<MemoryPruneState, String> {
+    if !(1..=3650).contains(&days) {
+        return Err("Срок хранения должен быть от 1 до 3650 дней".to_string());
+    }
+    let desktop = state.inner();
+    let before_bytes = std::fs::metadata(&desktop.memory_path)
+        .ok()
+        .map(|metadata| metadata.len());
+    let db = alice_memory::MemoryDb::open(&desktop.memory_path)
+        .map_err(|error| format!("База памяти недоступна: {error}"))?;
+    // Без резервной копии разрушительную очистку не начинаем.
+    let backup = db
+        .backup_now()
+        .map_err(|error| format!("Не удалось создать резервную копию: {error}"))?;
+    let cutoff_ms = alice_memory::now_millis() - i64::from(days) * 24 * 60 * 60 * 1000;
+    let report = db
+        .prune_older_than(cutoff_ms)
+        .map_err(|error| format!("Не удалось очистить память: {error}"))?;
+    let after_bytes = std::fs::metadata(&desktop.memory_path)
+        .ok()
+        .map(|metadata| metadata.len());
+    desktop.event(
+        "memory_pruned",
+        "memory",
+        format!(
+            "Очистка старше {days} дн.: задачи {}, инструменты {}, статистика {}, история {}",
+            report.task_history, report.tool_results, report.statistics, report.entry_history
+        ),
+        "warn",
+    );
+    Ok(MemoryPruneState {
+        cutoff_ms,
+        task_history: report.task_history,
+        tool_results: report.tool_results,
+        statistics: report.statistics,
+        entry_history: report.entry_history,
+        before_bytes,
+        after_bytes,
+        backup_path: backup.display().to_string(),
+    })
 }
 
 #[tauri::command]

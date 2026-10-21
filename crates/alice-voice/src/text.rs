@@ -39,6 +39,9 @@ pub struct Phrase {
 pub fn normalize(input: &str) -> String {
     let text = strip_markup(input);
     let text = expand_abbreviations(&text);
+    // Пути раскрываем до чисел: иначе `C:\folder\2024` уже не будет похож
+    // на путь, а сегменты потеряют границы.
+    let text = crate::language::expand_paths(&text);
     let text = convert_numbers(&text);
     collapse_spaces(&text)
 }
@@ -178,6 +181,35 @@ fn escape_ssml(input: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
 }
+
+/// Убрать SSML-разметку для движков, которые её не понимают.
+///
+/// Нужна резервному движку: он получает тот же текст, но не должен читать
+/// вслух `<speak>` и `<break>`. Сущности возвращаются к исходным символам.
+pub fn plain_from_ssml(input: &str) -> String {
+    let mut output = String::with_capacity(input.len());
+    let mut in_tag = false;
+    for character in input.chars() {
+        match character {
+            '<' => {
+                in_tag = true;
+                if !output.ends_with(' ') {
+                    output.push(' ');
+                }
+            }
+            '>' => in_tag = false,
+            _ if in_tag => {}
+            _ => output.push(character),
+        }
+    }
+    let output = output
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&");
+    output.split_whitespace().collect::<Vec<_>>().join(" ")
+}
 fn strip_markup(input: &str) -> String {
     let mut output = String::new();
     let mut in_code = false;
@@ -250,7 +282,9 @@ fn strip_links(input: &str) -> String {
 
 /// Раскрыть частые сокращения. Неоднозначные (`г.`, `д.`, `в.`) не трогаем.
 fn expand_abbreviations(input: &str) -> String {
-    const PAIRS: [(&str, &str); 21] = [
+    const PAIRS: [(&str, &str); 23] = [
+        ("A.L.I.C.E.", "Алиса"),
+        ("A.L.I.C.E", "Алиса"),
         ("ALICE", "Алиса"),
         ("Alice", "Алиса"),
         ("alice", "Алиса"),
@@ -927,11 +961,15 @@ mod tests {
 
     #[test]
     fn latin_name_is_pronounced_in_russian() {
+        let started = std::time::Instant::now();
         assert_eq!(
             normalize("Я ALICE, твой ассистент."),
             "Я Алиса, твой ассистент."
         );
         assert_eq!(normalize("Alice на связи"), "Алиса на связи");
+        assert_eq!(normalize("A.L.I.C.E. готова."), "Алиса готова.");
+        assert_eq!(normalize("A.L.I.C.E на связи"), "Алиса на связи");
+        assert!(started.elapsed() < std::time::Duration::from_millis(100));
     }
 
     #[test]
@@ -1026,5 +1064,17 @@ mod tests {
     #[test]
     fn ssml_escapes_markup() {
         assert_eq!(escape_ssml("<b> & </b>"), "&lt;b&gt; &amp; &lt;/b&gt;");
+    }
+
+    #[test]
+    fn plain_text_removes_ssml_for_fallback_engines() {
+        let started = std::time::Instant::now();
+        assert_eq!(
+            plain_from_ssml(
+                "<speak><prosody rate=\"95%\">Привет &amp; пока.<break time=\"180ms\"/> Как дела?</prosody></speak>"
+            ),
+            "Привет & пока. Как дела?"
+        );
+        assert!(started.elapsed() < std::time::Duration::from_millis(100));
     }
 }

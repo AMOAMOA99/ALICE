@@ -429,4 +429,32 @@ mod tests {
             assert!(wav.len() > 40_000, "WAV слишком короткий: {}", wav.len());
         });
     }
+
+    #[test]
+    fn real_silero_synthesis_falls_back_to_plain_text_for_latin() {
+        if !available() {
+            return;
+        }
+        bounded(
+            "Silero с латиницей",
+            Duration::from_secs(120),
+            || {
+                let engine = SileroSpeechService::new();
+                let request = SpeechRequest {
+                text: "<speak><prosody rate=\"95%\" pitch=\"-5%\">OpenCode готова.</prosody></speak>"
+                    .to_string(),
+                voice: Some("silero:kseniya".to_string()),
+                rate: 1.0,
+                volume: 1.0,
+                ssml: true,
+                language: None,
+                instruct: None,
+            };
+                let wav = engine.synthesize(&request).expect("синтез с латиницей");
+                assert_eq!(&wav[0..4], b"RIFF");
+                assert_eq!(&wav[8..12], b"WAVE");
+                assert!(wav.len() > 40_000, "WAV слишком короткий: {}", wav.len());
+            },
+        );
+    }
 }

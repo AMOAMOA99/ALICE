@@ -33,6 +33,38 @@ export interface VoiceStatus {
   /** Озвучивать ответы (общая настройка ui-state.txt). */
   autoSpeak: boolean;
   note: string | null;
+  /** Реально выбранный движок: qwen3-tts, silero или winrt. */
+  engine: string;
+  model: string | null;
+  profile: string | null;
+  /** auto, ru или en. */
+  language: string | null;
+  /** Пик VRAM последнего синтеза, МБ. */
+  vramMb: number | null;
+  /** Время синтеза последнего ответа, мс. */
+  latencyMs: number | null;
+  /** Real-time factor последнего синтеза. */
+  rtf: number | null;
+  /** Последний ответ взят из кэша. */
+  cached: boolean;
+  fallback: string | null;
+}
+
+/** Настройки TTS из общего ui-state.txt. */
+export interface VoiceSettings {
+  profile: string;
+  instruct: string;
+  instructRu: string | null;
+  instructEn: string | null;
+  language: "auto" | "ru" | "en";
+  engine: "auto" | "qwen" | "silero";
+  speed: number;
+  pitch: number;
+  volume: number;
+  autoSpeak: boolean;
+  voice: string | null;
+  qwenAvailable: boolean;
+  model: string | null;
 }
 
 export interface MemoryDomain {
@@ -50,6 +82,31 @@ export interface MemoryEntry {
   createdAtMs: number;
   updatedAtMs: number;
   disabled: boolean;
+}
+
+export interface MemoryImportReport {
+  mode: "merge" | "replace";
+  settings: number;
+  entries: number;
+  notes: number;
+  corrections: number;
+  rules: number;
+  taskHistory: number;
+  stats: number;
+  beforeBytes: number | null;
+  afterBytes: number | null;
+  backupPath: string;
+}
+
+export interface MemoryPruneReport {
+  cutoffMs: number;
+  taskHistory: number;
+  toolResults: number;
+  statistics: number;
+  entryHistory: number;
+  beforeBytes: number | null;
+  afterBytes: number | null;
+  backupPath: string;
 }
 
 export interface MemoryStatus {

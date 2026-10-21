@@ -11,6 +11,19 @@ use crate::db::{now_millis, DbError, Domain, MemoryDb};
 use crate::long_term::MemoryEntry;
 use crate::stats::{Stat, TaskRecord};
 
+/// Отчёт об очистке исторических записей.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RetentionReport {
+    /// Удалено записей истории задач.
+    pub task_history: usize,
+    /// Удалено результатов инструментов.
+    pub tool_results: usize,
+    /// Удалено устаревших агрегатов статистики.
+    pub statistics: usize,
+    /// Удалено старых изменений записей памяти.
+    pub entry_history: usize,
+}
+
 /// Пара ключ-значение (домен `settings`).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SettingPair {
@@ -383,6 +396,42 @@ impl MemoryDb {
         self.import_snapshot(&snapshot, mode)
     }
 
+    /// Удалить исторические записи старше `cutoff_ms`.
+    ///
+    /// Предпочтения, правила и заметки не затрагиваются: очищаются только
+    /// история задач, результаты инструментов, агрегаты статистики и журнал
+    /// изменений записей. Операция выполняется одной транзакцией.
+    ///
+    /// # Errors
+    /// Ошибки SQLite (транзакция откатывается).
+    pub fn prune_older_than(&self, cutoff_ms: i64) -> Result<RetentionReport, DbError> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let task_history = tx.execute(
+            "DELETE FROM task_history WHERE created_at_ms < ?1",
+            [cutoff_ms],
+        )?;
+        let tool_results = tx.execute(
+            "DELETE FROM tool_results WHERE created_at_ms < ?1",
+            [cutoff_ms],
+        )?;
+        let statistics = tx.execute(
+            "DELETE FROM statistics WHERE updated_at_ms < ?1",
+            [cutoff_ms],
+        )?;
+        let entry_history = tx.execute(
+            "DELETE FROM memory_entry_history WHERE changed_at_ms < ?1",
+            [cutoff_ms],
+        )?;
+        tx.commit()?;
+        Ok(RetentionReport {
+            task_history,
+            tool_results,
+            statistics,
+            entry_history,
+        })
+    }
+
     /// Импортировать снимок памяти.
     ///
     /// # Errors
@@ -574,6 +623,83 @@ mod tests {
         assert_eq!(preferences.count, 1);
         assert_eq!(rules.count, 1);
         assert_eq!(overview.iter().map(|item| item.count).sum::<i64>(), 2);
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn prune_removes_only_old_transient_rows() {
+        let started = Instant::now();
+        let db = MemoryDb::open_in_memory().unwrap();
+        let old = now_millis() - 10 * 24 * 60 * 60 * 1000;
+        let new = now_millis();
+        db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO task_history (task_id, initiator, summary, status, created_at_ms)\n\
+                 VALUES ('old', 'user', 'старое', 'ok', ?1)",
+                [old],
+            )?;
+            conn.execute(
+                "INSERT INTO task_history (task_id, initiator, summary, status, created_at_ms)\n\
+                 VALUES ('new', 'user', 'новое', 'ok', ?1)",
+                [new],
+            )?;
+            conn.execute(
+                "INSERT INTO tool_results (tool, status, duration_ms, created_at_ms)\n\
+                 VALUES ('old', 'ok', 1, ?1)",
+                [old],
+            )?;
+            conn.execute(
+                "INSERT INTO tool_results (tool, status, duration_ms, created_at_ms)\n\
+                 VALUES ('new', 'ok', 1, ?1)",
+                [new],
+            )?;
+            conn.execute(
+                "INSERT INTO statistics (scope, name, successes, failures, total_duration_ms, samples, updated_at_ms)\n\
+                 VALUES ('tool', 'old', 1, 0, 1, 1, ?1)",
+                [old],
+            )?;
+            conn.execute(
+                "INSERT INTO statistics (scope, name, successes, failures, total_duration_ms, samples, updated_at_ms)\n\
+                 VALUES ('tool', 'new', 1, 0, 1, 1, ?1)",
+                [new],
+            )?;
+            conn.execute(
+                "INSERT INTO memory_entry_history (entry_id, domain, key, old_value, new_value, source, changed_at_ms)\n\
+                 VALUES (1, 'preferences', 'old', NULL, 'v', 'test', ?1)",
+                [old],
+            )?;
+            conn.execute(
+                "INSERT INTO memory_entry_history (entry_id, domain, key, old_value, new_value, source, changed_at_ms)\n\
+                 VALUES (1, 'preferences', 'new', NULL, 'v', 'test', ?1)",
+                [new],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let cutoff = now_millis() - 5 * 24 * 60 * 60 * 1000;
+        let report = db.prune_older_than(cutoff).unwrap();
+        assert_eq!(report.task_history, 1);
+        assert_eq!(report.tool_results, 1);
+        assert_eq!(report.statistics, 1);
+        assert_eq!(report.entry_history, 1);
+
+        let counts = db
+            .with_conn(|conn| {
+                let tasks: i64 =
+                    conn.query_row("SELECT COUNT(*) FROM task_history", [], |row| row.get(0))?;
+                let tools: i64 =
+                    conn.query_row("SELECT COUNT(*) FROM tool_results", [], |row| row.get(0))?;
+                let stats: i64 =
+                    conn.query_row("SELECT COUNT(*) FROM statistics", [], |row| row.get(0))?;
+                let history: i64 =
+                    conn.query_row("SELECT COUNT(*) FROM memory_entry_history", [], |row| {
+                        row.get(0)
+                    })?;
+                Ok((tasks, tools, stats, history))
+            })
+            .unwrap();
+        assert_eq!(counts, (1, 1, 1, 1));
         assert!(started.elapsed() < Duration::from_secs(5));
     }
 

@@ -36,7 +36,7 @@ pub mod stats;
 pub use corrections::{
     AdaptiveRule, Correction, CorrectionStatus, RuleConflict, RuleTestOutcome, CLARIFY_MARKER,
 };
-pub use db::{DbError, Domain, MemoryDb, MAX_BACKUPS, SCHEMA_VERSION};
+pub use db::{now_millis, DbError, Domain, MemoryDb, MAX_BACKUPS, SCHEMA_VERSION};
 pub use evaluation::{ControlCase, Evaluation, RollbackOutcome, VersionComparison};
 pub use long_term::{
     EntryChange, MemoryEntry, CATEGORIES, CATEGORY_ABBREVIATIONS, CATEGORY_APPS,
@@ -44,7 +44,8 @@ pub use long_term::{
     CATEGORY_RULES,
 };
 pub use management::{
-    DomainOverview, ImportMode, ImportReport, MemorySnapshot, Note, SettingPair, SNAPSHOT_FORMAT,
+    DomainOverview, ImportMode, ImportReport, MemorySnapshot, Note, RetentionReport, SettingPair,
+    SNAPSHOT_FORMAT,
 };
 pub use short_term::{ShortTermMemory, Turn, TurnRole};
 pub use stats::{

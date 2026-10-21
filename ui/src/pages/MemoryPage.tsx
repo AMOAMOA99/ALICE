@@ -2,11 +2,13 @@ import {
   useCallback,
   useEffect,
   useState,
+  type ChangeEvent,
   type FormEvent,
 } from "react";
 import {
   Brain,
   Database,
+  Eraser,
   HardDrive,
   Layers,
   Plus,
@@ -14,12 +16,15 @@ import {
   Search,
   ShieldCheck,
   Trash2,
+  Upload,
 } from "lucide-react";
 import { bridge } from "../lib/bridge";
 import { formatBytes, statusLabel } from "../lib/format";
 import type {
   MemoryDomain,
   MemoryEntry,
+  MemoryImportReport,
+  MemoryPruneReport,
   SystemState,
   Telemetry,
 } from "../lib/types";
@@ -135,6 +140,13 @@ export function MemoryPage({
     key: "",
     value: "",
   });
+  const [retentionDays, setRetentionDays] = useState("90");
+  const [pruneReport, setPruneReport] = useState<MemoryPruneReport | null>(null);
+  const [importJson, setImportJson] = useState("");
+  const [importReplace, setImportReplace] = useState(false);
+  const [replaceWord, setReplaceWord] = useState("");
+  const [importReport, setImportReport] =
+    useState<MemoryImportReport | null>(null);
 
   const loadEntries = useCallback(async () => {
     setLoading(true);
@@ -312,6 +324,117 @@ export function MemoryPage({
     } catch (cause) {
       setError(
         cause instanceof Error ? cause.message : "Не удалось экспортировать",
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const pruneOldRecords = async () => {
+    const days = Number.parseInt(retentionDays, 10);
+    if (!Number.isFinite(days) || days < 1 || days > 3650) {
+      setError("Срок хранения должен быть от 1 до 3650 дней.");
+      return;
+    }
+    if (
+      !window.confirm(
+        `Удалить исторические записи старше ${days} дней? Предпочтения, правила и заметки останутся; резервная копия будет создана.`,
+      )
+    ) {
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const report = await bridge.memoryPrune(days);
+      setPruneReport(report);
+      setNotice(
+        `Очистка завершена: удалено ${
+          report.taskHistory +
+          report.toolResults +
+          report.statistics +
+          report.entryHistory
+        } записей.`,
+      );
+      onRefresh?.();
+    } catch (cause) {
+      setError(
+        cause instanceof Error ? cause.message : "Не удалось очистить память",
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const readImportFile = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) {
+      return;
+    }
+    if (file.size > 8 * 1024 * 1024) {
+      setError("Файл больше 8 МиБ: импорт отклонён.");
+      return;
+    }
+    try {
+      setImportJson(await file.text());
+      setError(null);
+      setNotice(`Файл «${file.name}» прочитан. Проверьте режим и подтвердите.`);
+    } catch (cause) {
+      setError(
+        cause instanceof Error ? cause.message : "Не удалось прочитать файл",
+      );
+    }
+  };
+
+  const importMemory = async () => {
+    if (!importJson.trim()) {
+      setError("Вставьте JSON или выберите файл.");
+      return;
+    }
+    if (importReplace && replaceWord.trim() !== "ЗАМЕНИТЬ") {
+      setError("Для замены памяти введите слово ЗАМЕНИТЬ.");
+      return;
+    }
+    if (
+      !window.confirm(
+        importReplace
+          ? "Заменить всю память содержимым JSON? Текущие записи будут удалены; резервная копия будет создана."
+          : "Импортировать JSON в режиме слияния? Совпадающие ключи обновятся; резервная копия будет создана.",
+      )
+    ) {
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const report = await bridge.memoryImportJson(
+        importJson,
+        importReplace,
+        importReplace,
+      );
+      setImportReport(report);
+      setImportJson("");
+      setReplaceWord("");
+      setImportReplace(false);
+      const changed =
+        report.settings +
+        report.entries +
+        report.notes +
+        report.corrections +
+        report.rules +
+        report.taskHistory +
+        report.stats;
+      setNotice(
+        `Импорт (${report.mode === "replace" ? "замена" : "слияние"}) применён: ${changed} объектов.`,
+      );
+      await loadEntries();
+      onRefresh?.();
+    } catch (cause) {
+      setError(
+        cause instanceof Error ? cause.message : "Не удалось импортировать память",
       );
     } finally {
       setBusy(false);
@@ -700,6 +823,160 @@ export function MemoryPage({
             Телеметрия и таблица читают один и тот же SQLite. Расхождение
             означает, что снимки сделаны в разные моменты, а не разные базы.
           </p>
+        </Panel>
+
+        <Panel title="Обслуживание" icon={<Eraser size={16} />}>
+          <div className="memory-retention">
+            <label htmlFor="retention-days">
+              Хранить историю, дней
+              <input
+                id="retention-days"
+                type="number"
+                min={1}
+                max={3650}
+                value={retentionDays}
+                onChange={(event) => setRetentionDays(event.target.value)}
+              />
+            </label>
+            <button
+              type="button"
+              className="button"
+              disabled={busy}
+              onClick={() => void pruneOldRecords()}
+            >
+              Очистить старые
+            </button>
+          </div>
+          <p className="note">
+            Удаляет историю задач, результаты инструментов, устаревшие агрегаты
+            статистики и журнал изменений записей. Предпочтения, правила и
+            заметки не затрагиваются; перед очисткой создаётся резервная копия.
+          </p>
+          {pruneReport ? (
+            <ul className="facts">
+              <li>
+                <span>Старше</span>
+                <strong>{formatWhen(pruneReport.cutoffMs)}</strong>
+              </li>
+              <li>
+                <span>Задачи</span>
+                <strong>{pruneReport.taskHistory}</strong>
+              </li>
+              <li>
+                <span>Инструменты</span>
+                <strong>{pruneReport.toolResults}</strong>
+              </li>
+              <li>
+                <span>Статистика</span>
+                <strong>{pruneReport.statistics}</strong>
+              </li>
+              <li>
+                <span>История записей</span>
+                <strong>{pruneReport.entryHistory}</strong>
+              </li>
+              <li>
+                <span>Размер базы</span>
+                <strong>
+                  {formatBytes(pruneReport.beforeBytes)} →{" "}
+                  {formatBytes(pruneReport.afterBytes)}
+                </strong>
+              </li>
+              <li>
+                <span>Резервная копия</span>
+                <strong
+                  className="memory-backup"
+                  title={pruneReport.backupPath}
+                >
+                  {pruneReport.backupPath.split(/[\\/]/).pop() ?? "создана"}
+                </strong>
+              </li>
+            </ul>
+          ) : (
+            <p className="note">
+              Отчёт появится после очистки. Без подтверждения и резервной копии
+              удаление не выполняется.
+            </p>
+          )}
+
+          <details className="memory-add memory-import">
+            <summary>
+              <Upload size={14} /> Импорт JSON
+            </summary>
+            <div className="memory-import__body">
+              <input
+                type="file"
+                accept=".json,application/json"
+                onChange={(event) => void readImportFile(event)}
+                aria-label="Файл JSON памяти"
+              />
+              <textarea
+                value={importJson}
+                onChange={(event) => setImportJson(event.target.value)}
+                rows={4}
+                placeholder="Или вставьте JSON снимка alice.memory.snapshot.v1"
+                aria-label="JSON для импорта"
+              />
+              <label className="memory-check">
+                <input
+                  type="checkbox"
+                  checked={importReplace}
+                  onChange={(event) => {
+                    setImportReplace(event.target.checked);
+                    if (!event.target.checked) {
+                      setReplaceWord("");
+                    }
+                  }}
+                />
+                Заменить память целиком
+              </label>
+              {importReplace ? (
+                <label className="memory-import__confirm">
+                  Введите ЗАМЕНИТЬ
+                  <input
+                    value={replaceWord}
+                    onChange={(event) => setReplaceWord(event.target.value)}
+                    aria-label="Подтверждение замены памяти"
+                    autoComplete="off"
+                  />
+                </label>
+              ) : null}
+              <button
+                type="button"
+                className="button"
+                disabled={
+                  busy ||
+                  !importJson.trim() ||
+                  (importReplace && replaceWord.trim() !== "ЗАМЕНИТЬ")
+                }
+                onClick={() => void importMemory()}
+              >
+                Импортировать
+              </button>
+              <p className="note">
+                Слияние обновляет совпадающие ключи и добавляет новые. Замена
+                удаляет текущие записи. В обоих случаях сначала создаётся
+                резервная копия; формат проверяется до изменения базы.
+              </p>
+              {importReport ? (
+                <div className="memory-import__report">
+                  <strong>
+                    Импорт: {importReport.mode === "replace" ? "замена" : "слияние"}
+                  </strong>
+                  <span>
+                    Настройки {importReport.settings} · записи{" "}
+                    {importReport.entries} · заметки {importReport.notes} ·
+                    правила {importReport.rules} · задачи{" "}
+                    {importReport.taskHistory} · статистика {importReport.stats}
+                  </span>
+                  <span>
+                    Размер: {formatBytes(importReport.beforeBytes)} →{" "}
+                    {formatBytes(importReport.afterBytes)} · копия:{" "}
+                    {importReport.backupPath.split(/[\\/]/).pop() ?? "создана"}
+                  </span>
+                </div>
+              ) : null}
+            </div>
+          </details>
         </Panel>
       </div>
 

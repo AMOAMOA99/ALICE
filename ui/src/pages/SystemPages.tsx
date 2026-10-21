@@ -13,19 +13,271 @@ import {
   Mic,
   MousePointer2,
   NotebookPen,
+  Play,
   Plug,
+  RefreshCw,
+  Save,
   Settings,
   ShieldCheck,
   Sparkles,
+  Square,
   Volume2,
   X,
 } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { bridge, isTauri } from "../lib/bridge";
 import { statusLabel } from "../lib/format";
-import type { SystemState } from "../lib/types";
+import type { SystemState, VoiceSettings } from "../lib/types";
 import { Panel, StatusPill } from "../components/Panel";
 import { UnavailablePage } from "../components/UnavailableCard";
 
+const ENGINE_LABEL: Record<string, string> = {
+  "qwen3-tts": "Qwen3-TTS VoiceDesign",
+  silero: "Silero",
+  winrt: "WinRT/SAPI",
+};
+
+const LANGUAGE_LABEL: Record<string, string> = {
+  auto: "Авто (по тексту)",
+  ru: "Русский",
+  en: "English",
+  Auto: "Авто",
+  Russian: "Русский",
+  English: "English",
+};
+
+interface VoiceDraft {
+  profile: string;
+  instruct: string;
+  instructRu: string;
+  instructEn: string;
+  language: "auto" | "ru" | "en";
+  engine: "auto" | "qwen" | "silero";
+  speed: number;
+  pitch: number;
+  volume: number;
+  autoSpeak: boolean;
+}
+
+function draftFrom(settings: VoiceSettings): VoiceDraft {
+  return {
+    profile: settings.profile,
+    instruct: settings.instruct,
+    instructRu: settings.instructRu ?? "",
+    instructEn: settings.instructEn ?? "",
+    language: settings.language,
+    engine: settings.engine,
+    speed: settings.speed,
+    pitch: settings.pitch,
+    volume: settings.volume,
+    autoSpeak: settings.autoSpeak,
+  };
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function numberOr(value: string, fallback: number): number {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
 export function VoicePage({ state }: { state: SystemState | null }) {
+  const [settings, setSettings] = useState<VoiceSettings | null>(null);
+  const [draft, setDraft] = useState<VoiceDraft | null>(null);
+  const [testText, setTestText] = useState(
+    "Привет. Меня зовут A.L.I.C.E. Это проверка естественного голоса: мягко, тепло и разборчиво.",
+  );
+  const [busy, setBusy] = useState(false);
+  const [playing, setPlaying] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [lastEngine, setLastEngine] = useState<string | null>(null);
+  const [lastDuration, setLastDuration] = useState<number | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const audioUrlRef = useRef<string | null>(null);
+  const requestRef = useRef(0);
+
+  const stopAudio = useCallback(() => {
+    const audio = audioRef.current;
+    if (audio) {
+      audio.onended = null;
+      audio.pause();
+      audio.removeAttribute("src");
+      audio.load();
+    }
+    if (audioUrlRef.current) {
+      URL.revokeObjectURL(audioUrlRef.current);
+      audioUrlRef.current = null;
+    }
+    audioRef.current = null;
+    setPlaying(false);
+  }, []);
+
+  const stopAll = useCallback(() => {
+    // Invalidate the current synthesis request. Qwen is blocked inside CUDA,
+    // so Rust kills its worker; the next request reloads the model.
+    requestRef.current += 1;
+    setBusy(false);
+    stopAudio();
+    if (isTauri()) {
+      void bridge.stopSpeech().catch(() => {
+        // Остановка — вспомогательное действие; ошибку синтеза покажет сам
+        // запрос, если он ещё актуален.
+      });
+    }
+  }, [stopAudio]);
+
+  const load = useCallback(async () => {
+    if (!isTauri()) {
+      setError("Оболочка Tauri не запущена: настройки голоса недоступны.");
+      return;
+    }
+    try {
+      const next = await bridge.voiceSettings();
+      setSettings(next);
+      setDraft(draftFrom(next));
+      setError(null);
+    } catch (cause) {
+      setError(messageOf(cause));
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+    return () => stopAudio();
+  }, [load, stopAudio]);
+
+  const save = async () => {
+    if (!draft || !settings) {
+      return;
+    }
+    if (!draft.profile.trim()) {
+      setError("Описание голоса не может быть пустым.");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const updates: Array<[string, string]> = [];
+      if (draft.profile !== settings.profile) {
+        updates.push(["voice_profile", draft.profile]);
+      }
+      if (draft.instruct !== settings.instruct) {
+        updates.push(["voice_instruct", draft.instruct]);
+      }
+      if (draft.instructRu !== (settings.instructRu ?? "")) {
+        updates.push(["voice_instruct_ru", draft.instructRu]);
+      }
+      if (draft.instructEn !== (settings.instructEn ?? "")) {
+        updates.push(["voice_instruct_en", draft.instructEn]);
+      }
+      if (draft.language !== settings.language) {
+        updates.push(["voice_language", draft.language]);
+      }
+      if (draft.engine !== settings.engine) {
+        updates.push(["tts_engine", draft.engine]);
+      }
+      if (draft.speed !== settings.speed) {
+        updates.push(["speed", String(draft.speed)]);
+      }
+      if (draft.pitch !== settings.pitch) {
+        updates.push(["pitch", String(draft.pitch)]);
+      }
+      if (draft.volume !== settings.volume) {
+        updates.push(["volume", String(draft.volume)]);
+      }
+      if (draft.autoSpeak !== settings.autoSpeak) {
+        updates.push(["voice", draft.autoSpeak ? "1" : "0"]);
+      }
+      for (const [key, value] of updates) {
+        await bridge.setVoiceSetting(key, value);
+      }
+      const next = await bridge.voiceSettings();
+      setSettings(next);
+      setDraft(draftFrom(next));
+      setNotice(
+        updates.length
+          ? `Сохранено настроек: ${updates.length}.`
+          : "Изменений нет.",
+      );
+    } catch (cause) {
+      setError(messageOf(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const testVoice = async () => {
+    const clean = testText.trim();
+    if (!clean) {
+      setError("Введите фразу для проверки голоса.");
+      return;
+    }
+    const request = requestRef.current + 1;
+    requestRef.current = request;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    stopAudio();
+    try {
+      const speech = await bridge.synthesizeSpeech(clean);
+      if (request !== requestRef.current) {
+        return;
+      }
+      setLastEngine(speech.engine);
+      setLastDuration(speech.durationMs ?? null);
+      const binary = atob(speech.wavBase64);
+      const bytes = new Uint8Array(binary.length);
+      for (let index = 0; index < binary.length; index += 1) {
+        bytes[index] = binary.charCodeAt(index);
+      }
+      const url = URL.createObjectURL(
+        new Blob([bytes], { type: "audio/wav" }),
+      );
+      const audio = new Audio(url);
+      audioUrlRef.current = url;
+      audioRef.current = audio;
+      audio.onended = () => {
+        URL.revokeObjectURL(url);
+        if (audioUrlRef.current === url) {
+          audioUrlRef.current = null;
+        }
+        setPlaying(false);
+      };
+      audio.onerror = () => {
+        stopAudio();
+        setError("WebView не смог воспроизвести полученный WAV.");
+      };
+      await audio.play();
+      if (request !== requestRef.current) {
+        stopAudio();
+        return;
+      }
+      setPlaying(true);
+      setNotice(
+        `Синтез выполнен через ${
+          ENGINE_LABEL[speech.engine] ?? speech.engine
+        }${speech.truncated ? " (текст сокращён)" : ""}.`,
+      );
+    } catch (cause) {
+      if (request !== requestRef.current) {
+        return;
+      }
+      stopAudio();
+      setError(messageOf(cause));
+    } finally {
+      if (request === requestRef.current) {
+        setBusy(false);
+      }
+    }
+  };
+
+  const engine = state?.voice.engine ?? "unavailable";
+  const profile = state?.voice.profile ?? null;
+
   return (
     <div className="page-grid">
       <Panel
@@ -35,20 +287,337 @@ export function VoicePage({ state }: { state: SystemState | null }) {
       >
         <ul className="facts">
           <li>
+            <span>Движок</span>
+            <strong>{ENGINE_LABEL[engine] ?? engine}</strong>
+          </li>
+          <li>
+            <span>Модель</span>
+            <strong>{state?.voice.model ?? "—"}</strong>
+          </li>
+          <li>
             <span>Голос</span>
             <strong>{state?.voice.speaker ?? "не выбран"}</strong>
           </li>
           <li>
-            <span>Движок</span>
-            <strong>{state?.voice.tts === "ready" ? "Silero" : "недоступен"}</strong>
+            <span>Профиль</span>
+            <strong title={profile ?? undefined}>
+              {profile
+                ? profile.length > 48
+                  ? `${profile.slice(0, 48)}…`
+                  : profile
+                : "—"}
+            </strong>
           </li>
           <li>
-            <span>Состояние</span>
-            <strong>{statusLabel(state?.voice.tts ?? "initializing")}</strong>
+            <span>Язык</span>
+            <strong>
+              {LANGUAGE_LABEL[state?.voice.language ?? ""] ??
+                state?.voice.language ??
+                "—"}
+            </strong>
+          </li>
+          <li>
+            <span>Резерв</span>
+            <strong>{state?.voice.fallback ?? "—"}</strong>
+          </li>
+          <li>
+            <span>VRAM (пик синтеза)</span>
+            <strong>
+              {state?.voice.vramMb
+                ? `${Math.round(state.voice.vramMb)} МБ`
+                : "—"}
+            </strong>
+          </li>
+          <li>
+            <span>Задержка синтеза</span>
+            <strong>
+              {state?.voice.latencyMs
+                ? `${Math.round(state.voice.latencyMs)} мс`
+                : "—"}
+            </strong>
+          </li>
+          <li>
+            <span>RTF</span>
+            <strong>
+              {state?.voice.rtf ? state.voice.rtf.toFixed(2) : "—"}
+            </strong>
+          </li>
+          <li>
+            <span>Источник</span>
+            <strong>
+              {state?.voice.cached
+                ? "кэш"
+                : state?.voice.latencyMs
+                  ? "модель"
+                  : "—"}
+            </strong>
           </li>
         </ul>
         <p className="note">
           {state?.voice.note ?? "Данные о голосе ещё не получены."}
+        </p>
+      </Panel>
+
+      <Panel
+        title="Голос и профиль"
+        icon={<Sparkles size={16} />}
+        className="span-2"
+        aside={<span className="tag mono">VoiceDesign</span>}
+      >
+        {draft ? (
+          <form
+            className="voice-form"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void save();
+            }}
+          >
+            <div className="voice-form__row">
+              <label>
+                Движок
+                <select
+                  value={draft.engine}
+                  onChange={(event) =>
+                    setDraft({
+                      ...draft,
+                      engine: event.target.value as VoiceDraft["engine"],
+                    })
+                  }
+                >
+                  <option value="auto">Авто: Qwen → Silero → WinRT</option>
+                  <option value="qwen">
+                    Qwen3-TTS
+                    {settings?.qwenAvailable ? "" : " (не установлен)"}
+                  </option>
+                  <option value="silero">Silero (резерв)</option>
+                </select>
+              </label>
+              <label>
+                Язык
+                <select
+                  value={draft.language}
+                  onChange={(event) =>
+                    setDraft({
+                      ...draft,
+                      language: event.target.value as VoiceDraft["language"],
+                    })
+                  }
+                >
+                  <option value="auto">Авто (по тексту)</option>
+                  <option value="ru">Русский</option>
+                  <option value="en">English</option>
+                </select>
+              </label>
+              <label className="voice-check">
+                <input
+                  type="checkbox"
+                  checked={draft.autoSpeak}
+                  onChange={(event) =>
+                    setDraft({ ...draft, autoSpeak: event.target.checked })
+                  }
+                />
+                Озвучивать ответы
+              </label>
+            </div>
+
+            <div className="voice-form__row voice-form__row--numbers">
+              <label>
+                Скорость Silero, %
+                <input
+                  type="number"
+                  min={50}
+                  max={200}
+                  step={1}
+                  value={draft.speed}
+                  onChange={(event) =>
+                    setDraft({
+                      ...draft,
+                      speed: numberOr(event.target.value, draft.speed),
+                    })
+                  }
+                />
+              </label>
+              <label>
+                Тон Silero, %
+                <input
+                  type="number"
+                  min={-12}
+                  max={6}
+                  step={1}
+                  value={draft.pitch}
+                  onChange={(event) =>
+                    setDraft({
+                      ...draft,
+                      pitch: numberOr(event.target.value, draft.pitch),
+                    })
+                  }
+                />
+              </label>
+              <label>
+                Громкость
+                <input
+                  type="number"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={draft.volume}
+                  onChange={(event) =>
+                    setDraft({
+                      ...draft,
+                      volume: numberOr(event.target.value, draft.volume),
+                    })
+                  }
+                />
+              </label>
+            </div>
+            <p className="note">
+              Скорость и тон применяются Silero. Qwen3-TTS использует темп и
+              тембр из описания голоса; это ограничение движка, а не скрытая
+              подмена. Qwen v1 возвращает полный WAV: потокового аудио нет,
+              RTF ~2.8, цель ≤ 800 мс до первого звука не достигнута. Silero
+              остаётся быстрым резервом.
+            </p>
+
+            <label>
+              Описание голоса (для человека)
+              <textarea
+                rows={3}
+                value={draft.profile}
+                onChange={(event) =>
+                  setDraft({ ...draft, profile: event.target.value })
+                }
+              />
+            </label>
+            <p className="note">
+              Это описание и резервная русская инструкция: оно уходит в Qwen,
+              только если поле «Для русского текста» ниже пустое. По умолчанию
+              там русская чувственная инструкция: английская «Speak English» в
+              пробе провоцировала английскую речь. Язык речи задаётся отдельно
+              и не зависит от языка инструкции. Любая правка профиля или
+              инструкции меняет ключ кэша.
+            </p>
+
+            <details className="voice-advanced">
+              <summary>Инструкции VoiceDesign (RU/EN)</summary>
+              <label>
+                Общая инструкция
+                <textarea
+                  rows={4}
+                  value={draft.instruct}
+                  onChange={(event) =>
+                    setDraft({ ...draft, instruct: event.target.value })
+                  }
+                />
+              </label>
+              <label>
+                Для русского текста (style prompt; может быть на английском)
+                <textarea
+                  rows={3}
+                  placeholder="Пусто — используется описание голоса"
+                  value={draft.instructRu}
+                  onChange={(event) =>
+                    setDraft({ ...draft, instructRu: event.target.value })
+                  }
+                />
+              </label>
+              <label>
+                Для английского текста (переопределяет общую)
+                <textarea
+                  rows={3}
+                  placeholder="Пусто — используется общая инструкция"
+                  value={draft.instructEn}
+                  onChange={(event) =>
+                    setDraft({ ...draft, instructEn: event.target.value })
+                  }
+                />
+              </label>
+            </details>
+
+            <div className="voice-actions">
+              <button
+                type="submit"
+                className="button button--primary"
+                disabled={busy}
+              >
+                <Save size={13} /> Сохранить
+              </button>
+              <button
+                type="button"
+                className="button"
+                disabled={busy}
+                onClick={() => void load()}
+              >
+                <RefreshCw size={13} /> Обновить
+              </button>
+              <span className="note">
+                {settings?.qwenAvailable
+                  ? `Qwen3-TTS установлен: ${settings.model ?? "модель найдена"}`
+                  : "Qwen3-TTS не установлен: будет использован Silero/WinRT"}
+              </span>
+            </div>
+          </form>
+        ) : (
+          <p className="note">
+            Настройки голоса не загружены. Проверьте, что Command Center запущен
+            внутри Tauri.
+          </p>
+        )}
+      </Panel>
+
+      <Panel
+        title="Проверка голоса"
+        icon={<Play size={16} />}
+        className="span-2"
+        aside={
+          <span className="tag mono">
+            {lastEngine ? (ENGINE_LABEL[lastEngine] ?? lastEngine) : "нет прогона"}
+          </span>
+        }
+      >
+        <label className="voice-test">
+          Тестовая фраза
+          <textarea
+            rows={3}
+            value={testText}
+            onChange={(event) => setTestText(event.target.value)}
+          />
+        </label>
+        <div className="voice-actions">
+          <button
+            type="button"
+            className="button button--primary"
+            disabled={busy}
+            onClick={() => void testVoice()}
+          >
+            <Play size={13} /> {busy ? "Синтез…" : "Синтезировать и прослушать"}
+          </button>
+          <button
+            type="button"
+            className="button"
+            disabled={!busy && !playing}
+            onClick={stopAll}
+          >
+            <Square size={13} /> Стоп
+          </button>
+          {lastDuration !== null ? (
+            <span className="note">Длительность WAV: {lastDuration} мс.</span>
+          ) : null}
+        </div>
+        {error ? (
+          <div className="notice notice--error" role="alert">
+            {error}
+          </div>
+        ) : null}
+        {notice ? (
+          <div className="notice notice--ok" role="status">
+            {notice}
+          </div>
+        ) : null}
+        <p className="note">
+          Кнопка вызывает реальный TTS-движок и проигрывает полученный WAV.
+          Если Qwen3-TTS падает или не хватает VRAM, срабатывает резерв, а
+          причина показывается выше. «Стоп» во время синтеза убивает
+          CUDA-воркер; следующая фраза загрузит модель заново.
         </p>
       </Panel>
 
