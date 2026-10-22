@@ -13,43 +13,51 @@ use crate::long_term::MemoryEntry;
 pub const DIMS: usize = 256;
 
 /// FNV-1a: стабильный хэш между запусками.
-fn hash64(bytes: &[u8]) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+
+fn hash_bytes(mut hash: u64, bytes: &[u8]) -> u64 {
     for byte in bytes {
         hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        hash = hash.wrapping_mul(FNV_PRIME);
     }
     hash
 }
 
-/// Нормализованные токены: буквы/цифры в нижнем регистре.
-fn tokens(text: &str) -> Vec<String> {
-    text.to_lowercase()
-        .split(|ch: char| !ch.is_alphanumeric())
-        .filter(|token| !token.is_empty())
-        .map(ToString::to_string)
-        .collect()
+fn hash64(bytes: &[u8]) -> u64 {
+    hash_bytes(FNV_OFFSET, bytes)
 }
 
-fn add_term(vector: &mut [f32], term: &str, weight: f32) {
-    if term.is_empty() {
-        return;
-    }
-    let hash = hash64(term.as_bytes());
+/// Добавляет вклад в измерение по хэшу.
+fn add_hash(vector: &mut [f32], hash: u64, weight: f32) {
     let index = (hash as usize) % vector.len();
     let sign = if hash & (1 << 63) == 0 { 1.0 } else { -1.0 };
     vector[index] += sign * weight;
 }
 
+fn add_term(vector: &mut [f32], term: &str, weight: f32) {
+    if !term.is_empty() {
+        add_hash(vector, hash64(term.as_bytes()), weight);
+    }
+}
+
 /// Эмбеддинг текста: слова и пары слов, L2-нормализация.
 pub fn embed(text: &str) -> Vec<f32> {
     let mut vector = vec![0.0_f32; DIMS];
-    let tokens = tokens(text);
-    for token in &tokens {
+    let lowered = text.to_lowercase();
+    let mut previous: Option<&str> = None;
+    for token in lowered
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|token| !token.is_empty())
+    {
         add_term(&mut vector, token, 1.0);
-    }
-    for pair in tokens.windows(2) {
-        add_term(&mut vector, &format!("{} {}", pair[0], pair[1]), 0.5);
+        if let Some(previous) = previous {
+            let hash = hash_bytes(FNV_OFFSET, previous.as_bytes());
+            let hash = hash_bytes(hash, b" ");
+            let hash = hash_bytes(hash, token.as_bytes());
+            add_hash(&mut vector, hash, 0.5);
+        }
+        previous = Some(token);
     }
     let norm = vector.iter().map(|value| value * value).sum::<f32>().sqrt();
     if norm > 0.0 {
