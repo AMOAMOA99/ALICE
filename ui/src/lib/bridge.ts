@@ -17,6 +17,7 @@ import type {
   TrainingSample,
   ScoredMemoryEntry,
   SentinelIntegrityEntry,
+  SentinelPolicy,
 } from "./types";
 
 // Оболочка Tauri внедряет __TAURI_INTERNALS__. В обычном браузере (vite dev)
@@ -67,6 +68,8 @@ export const bridge = {
     call<SentinelEvent[]>("sentinel_history", { limit }),
   sentinelIntegrity: (): Promise<SentinelIntegrityEntry[]> =>
     call<SentinelIntegrityEntry[]>("sentinel_integrity"),
+  sentinelPolicy: (): Promise<SentinelPolicy> =>
+    call<SentinelPolicy>("sentinel_policy"),
   learningSkills: (): Promise<LearningSkill[]> =>
     call<LearningSkill[]>("learning_skills"),
   learningExperiments: (): Promise<LearningExperiment[]> =>

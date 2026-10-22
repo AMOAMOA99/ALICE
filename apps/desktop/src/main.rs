@@ -1159,6 +1159,28 @@ fn sentinel_history(
     }
 }
 
+/// Политика защитного контура: число детекторов и соответствие риск → реакция.
+#[tauri::command]
+fn sentinel_policy() -> serde_json::Value {
+    use alice_events::{policy_for, RiskLevel};
+    let guard = alice_events::Guard::new();
+    let policy = [RiskLevel::Info, RiskLevel::Suspicious, RiskLevel::High]
+        .into_iter()
+        .map(|risk| {
+            let level = policy_for(risk);
+            serde_json::json!({
+                "risk": risk.as_str(),
+                "level": level.number(),
+                "action": level.description(),
+            })
+        })
+        .collect::<Vec<_>>();
+    serde_json::json!({
+        "detectors": guard.len(),
+        "policy": policy,
+    })
+}
+
 /// Состояние целостности ключевых файлов (проверка выполняется сейчас).
 #[tauri::command]
 fn sentinel_integrity(state: State<'_, Arc<Desktop>>) -> Vec<serde_json::Value> {
@@ -1456,6 +1478,7 @@ fn main() {
             memory_export_json,
             sentinel_history,
             sentinel_integrity,
+            sentinel_policy,
             learning_skills,
             learning_experiments,
             learning_candidates,

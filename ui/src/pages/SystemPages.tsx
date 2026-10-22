@@ -32,6 +32,7 @@ import type {
   VoiceSettings,
   SentinelEvent,
   SentinelIntegrityEntry,
+  SentinelPolicy,
   LearningSkill,
   LearningExperiment,
   TrainingCandidate,
@@ -735,6 +736,7 @@ export function SettingsPage({ state }: { state: SystemState | null }) {
         {state?.core.message ? <p className="note">Сообщение: {state.core.message}</p> : null}
       </Panel>
       <SentinelIntegrityPanel />
+      <SentinelPolicyPanel />
       <SentinelEventsPanel />
     </div>
   );
@@ -1449,6 +1451,74 @@ function SentinelIntegrityPanel() {
             ))}
           </tbody>
         </table>
+      )}
+    </Panel>
+  );
+}
+
+/** Панель «Безопасность»: реальная политика риск → реакция. */
+function SentinelPolicyPanel() {
+  const [policy, setPolicy] = useState<SentinelPolicy | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(() => {
+    if (!isTauri()) {
+      setError("Оболочка Tauri не запущена: политика Sentinel недоступна.");
+      return;
+    }
+    bridge
+      .sentinelPolicy()
+      .then((next) => {
+        setPolicy(next);
+        setError(null);
+      })
+      .catch((cause) => setError(messageOf(cause)));
+  }, []);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const riskLabel = (risk: SentinelPolicy["policy"][number]["risk"]) =>
+    risk === "info" ? "наблюдение" : risk === "suspicious" ? "подозрение" : "высокий риск";
+
+  return (
+    <Panel
+      title="Безопасность"
+      icon={<ShieldCheck size={16} />}
+      className="span-2"
+      aside={<span className="tag mono">детекторов: {policy?.detectors ?? "—"}</span>}
+    >
+      {error ? (
+        <p className="note">{error}</p>
+      ) : policy === null ? (
+        <p className="note">Загрузка политики…</p>
+      ) : (
+        <>
+          <table className="sentinel-table">
+            <thead>
+              <tr>
+                <th>Риск</th>
+                <th>Уровень</th>
+                <th>Действие</th>
+              </tr>
+            </thead>
+            <tbody>
+              {policy.policy.map((row) => (
+                <tr key={row.risk}>
+                  <td>{riskLabel(row.risk)}</td>
+                  <td className="mono">{row.level}</td>
+                  <td>{row.action}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p className="note">
+            Датчики ETW/Defender/журнала событий не подключены: обнаружения
+            начнут попадать в историю, когда источники будут включены. Уровень 6
+            всегда требует подтверждения и не выполняется автоматически.
+          </p>
+        </>
       )}
     </Panel>
   );

@@ -48,6 +48,18 @@ impl ReactionLevel {
             Self::AskConfirm => "ask_confirm",
         }
     }
+
+    /// Человекочитаемое описание уровня.
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Log => "записать событие",
+            Self::Notify => "уведомить пользователя",
+            Self::CollectDiagnostics => "собрать дополнительную диагностику",
+            Self::ProposeFix => "предложить исправление",
+            Self::ExecuteApproved => "выполнить предварительно разрешённое обратимое действие",
+            Self::AskConfirm => "запросить подтверждение перед потенциально опасным действием",
+        }
+    }
 }
 
 /// Политика реакции детерминирована по уровню риска.

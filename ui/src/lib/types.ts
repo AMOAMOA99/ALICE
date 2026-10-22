@@ -179,6 +179,16 @@ export interface SentinelIntegrityEntry {
   actualHash: string;
 }
 
+/** Политика защитного контура Sentinel. */
+export interface SentinelPolicy {
+  detectors: number;
+  policy: Array<{
+    risk: "info" | "suspicious" | "high";
+    level: number;
+    action: string;
+  }>;
+}
+
 export interface MemoryStatus {
   status: Status;
   domains: number | null;
