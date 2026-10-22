@@ -12,7 +12,7 @@ use crate::message::{ChatRequest, ChatResponse, Message, ToolCall, ToolSpec};
 use crate::provider::AiProvider;
 use alice_core::cancel::CancelScope;
 use alice_core::result::OperationStatus;
-use alice_security::{Decision, PermissionPolicy, PermissionRequest, RiskClass};
+use alice_security::{Decision, PermissionLedger, PermissionPolicy, PermissionRequest, RiskClass};
 use alice_tools::contract::{ContractedTool, ToolContract};
 use alice_tools::safety::check_schema;
 use serde_json::{json, Map, Value};
@@ -57,6 +57,8 @@ pub struct ToolBridge {
     /// Подтверждённые рискованные действия (имя × класс) на текущий сеанс.
     /// Повторный рискованный вызов того же инструмента за сеанс не переспрашивает.
     session_confirmed: Mutex<BTreeSet<(String, RiskClass)>>,
+    /// Журнал решений о разрешениях (для панели разрешений и истории действий).
+    ledger: PermissionLedger,
 }
 
 /// Подтверждение рискованного действия у пользователя.
@@ -81,7 +83,18 @@ impl ToolBridge {
             policy,
             confirmer: None,
             session_confirmed: Mutex::new(BTreeSet::new()),
+            ledger: PermissionLedger::new(),
         }
+    }
+
+    /// Журнал решений о разрешениях (копия; для UI).
+    pub fn permission_ledger(&self) -> Vec<alice_security::PermissionDecisionRecord> {
+        self.ledger.records()
+    }
+
+    /// Очистить журнал решений.
+    pub fn clear_permission_ledger(&self) {
+        self.ledger.clear();
     }
 
     /// Пометить действие как подтверждённое на текущий сеанс: повторный
@@ -188,7 +201,11 @@ impl ToolBridge {
             false,
             false,
         );
-        let pending = match self.policy.decide(&request) {
+        let decision = self.policy.decide(&request);
+        // Пишем решение в журнал (для панели разрешений и истории действий).
+        self.ledger
+            .record(call.name.clone(), request.risk, decision.clone(), "ai");
+        let pending = match decision {
             Decision::Deny { reason } => return fail(OperationStatus::Fail, reason),
             Decision::Allow => None,
             Decision::Confirm { reason } => {
@@ -457,6 +474,34 @@ mod tests {
         assert_eq!(specs[0].name, "echo");
         assert_eq!(specs[0].parameters["required"][0], "text");
         assert_eq!(bridge.names(), vec!["echo".to_string()]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn permission_decisions_are_recorded_in_the_ledger() {
+        let result = tokio::time::timeout(LIMIT, async {
+            let (bridge, _calls) = bridge_with(&["filesystem.read"], RiskLevel::Low, None);
+            let outcome = bridge
+                .execute(&call("привет"), &CancellationToken::new())
+                .await;
+            assert!(outcome.is_success(), "{outcome:?}");
+            let records = bridge.permission_ledger();
+            assert_eq!(records.len(), 1);
+            assert_eq!(records[0].action, "echo");
+            assert_eq!(records[0].source, "ai");
+            assert!(matches!(records[0].decision, Decision::Allow));
+
+            // Deny тоже попадает в журнал.
+            let (deny_bridge, _) = bridge_with(&[], RiskLevel::Low, None);
+            deny_bridge
+                .execute(&call("x"), &CancellationToken::new())
+                .await;
+            let records = deny_bridge.permission_ledger();
+            assert!(records
+                .iter()
+                .any(|r| matches!(r.decision, Decision::Deny { .. })));
+        })
+        .await;
+        result.expect("верхняя граница времени");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

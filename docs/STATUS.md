@@ -268,8 +268,9 @@ Ignored — ручные/средовые сценарии: бенчмарк FTS
     77 unit по alice-autonomy, clippy чисто.
 22. **Журнал решений о разрешениях:** `alice_security::PermissionLedger` —
     кольцевой, ограниченный журнал (действие, класс риска, решение, источник,
-    время); данные для панели разрешений UI. 11 unit по alice-security,
-    clippy чисто.
+    время). `ToolBridge` пишет в него каждое решение (Allow/Deny/Confirm) и
+    отдаёт через `permission_ledger()`. 61 unit по alice-ai + 11 по
+    alice-security, clippy чисто.
 23. **Подтверждение разрушающего импорта:** `import_json_confirmed` — `Replace`
     без `confirmed=true` отклоняется, защищая память от случайной перезаписи.
     42 unit по alice-memory, clippy чисто.
