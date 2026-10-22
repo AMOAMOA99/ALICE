@@ -1159,6 +1159,34 @@ fn sentinel_history(
     }
 }
 
+/// Состояние целостности ключевых файлов (проверка выполняется сейчас).
+#[tauri::command]
+fn sentinel_integrity(state: State<'_, Arc<Desktop>>) -> Vec<serde_json::Value> {
+    let desktop = state.inner();
+    let Ok(sentinel) = desktop.sentinel.lock() else {
+        return Vec::new();
+    };
+    let Some(engine) = sentinel.as_ref() else {
+        return Vec::new();
+    };
+    engine
+        .integrity_status()
+        .into_iter()
+        .map(|finding| {
+            let state = match finding.state {
+                alice_events::FileState::Ok => "ok",
+                alice_events::FileState::Changed => "changed",
+                alice_events::FileState::Missing => "missing",
+            };
+            serde_json::json!({
+                "path": finding.path.to_string_lossy(),
+                "state": state,
+                "actualHash": finding.actual_hash,
+            })
+        })
+        .collect()
+}
+
 /// JSON одного навыка (для списка и после изменения статуса).
 fn skill_json(skill: &alice_memory::Skill) -> serde_json::Value {
     serde_json::json!({
@@ -1427,6 +1455,7 @@ fn main() {
             memory_prune,
             memory_export_json,
             sentinel_history,
+            sentinel_integrity,
             learning_skills,
             learning_experiments,
             learning_candidates,

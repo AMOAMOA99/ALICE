@@ -90,6 +90,16 @@ impl SentinelEngine {
         self.integrity.violations()
     }
 
+    /// Полное состояние целостности (включая совпавшие файлы).
+    pub fn integrity_status(&self) -> Vec<IntegrityFinding> {
+        self.integrity.check()
+    }
+
+    /// Сколько файлов под наблюдением.
+    pub fn integrity_files(&self) -> usize {
+        self.integrity.len()
+    }
+
     /// Последние события истории.
     pub fn history_recent(&self, limit: usize) -> Result<Vec<StoredEvent>, StoreError> {
         self.store.recent(limit)

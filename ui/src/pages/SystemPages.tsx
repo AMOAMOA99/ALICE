@@ -31,6 +31,7 @@ import type {
   SystemState,
   VoiceSettings,
   SentinelEvent,
+  SentinelIntegrityEntry,
   LearningSkill,
   LearningExperiment,
   TrainingCandidate,
@@ -733,6 +734,7 @@ export function SettingsPage({ state }: { state: SystemState | null }) {
         <pre className="diagnostics">{state?.core.diagnostics ?? "Диагностика недоступна."}</pre>
         {state?.core.message ? <p className="note">Сообщение: {state.core.message}</p> : null}
       </Panel>
+      <SentinelIntegrityPanel />
       <SentinelEventsPanel />
     </div>
   );
@@ -1376,4 +1378,78 @@ function modeLabel(mode: NonNullable<SystemState["ai"]["mode"]>): string {
     case "unavailable":
       return "недоступен";
   }
+}
+
+/** Панель «Целостность»: фактическое состояние файлов манифеста. */
+function SentinelIntegrityPanel() {
+  const [items, setItems] = useState<SentinelIntegrityEntry[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(() => {
+    if (!isTauri()) {
+      setError("Оболочка Tauri не запущена: целостность недоступна.");
+      return;
+    }
+    bridge
+      .sentinelIntegrity()
+      .then((next) => {
+        setItems(next);
+        setError(null);
+      })
+      .catch((cause) => setError(messageOf(cause)));
+  }, []);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  return (
+    <Panel
+      title="Целостность"
+      icon={<Lock size={16} />}
+      className="span-2"
+      aside={
+        <button className="button" onClick={load}>
+          <RefreshCw size={13} /> Проверить
+        </button>
+      }
+    >
+      {error ? (
+        <p className="note">{error}</p>
+      ) : items === null ? (
+        <p className="note">Проверка целостности…</p>
+      ) : items.length === 0 ? (
+        <p className="note">
+          Манифест пуст: Sentinel неактивен или эталоны ещё не созданы.
+        </p>
+      ) : (
+        <table className="sentinel-table">
+          <thead>
+            <tr>
+              <th>Файл</th>
+              <th>Состояние</th>
+              <th>Фактический хеш</th>
+            </tr>
+          </thead>
+          <tbody>
+            {items.map((item) => (
+              <tr key={item.path}>
+                <td className="mono">{item.path}</td>
+                <td>
+                  {item.state === "ok"
+                    ? "в порядке"
+                    : item.state === "changed"
+                      ? "изменён"
+                      : "отсутствует"}
+                </td>
+                <td className="mono sentinel-table__payload">
+                  {item.actualHash || "—"}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </Panel>
+  );
 }

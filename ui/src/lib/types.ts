@@ -172,6 +172,13 @@ export interface ScoredMemoryEntry {
   score: number;
 }
 
+/** Состояние файла из манифеста целостности. */
+export interface SentinelIntegrityEntry {
+  path: string;
+  state: "ok" | "changed" | "missing";
+  actualHash: string;
+}
+
 export interface MemoryStatus {
   status: Status;
   domains: number | null;
