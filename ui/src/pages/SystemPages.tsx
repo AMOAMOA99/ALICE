@@ -33,6 +33,8 @@ import type {
   SentinelEvent,
   SentinelIntegrityEntry,
   SentinelPolicy,
+  LearningRule,
+  RuleEvaluationOutcome,
   LearningSkill,
   LearningExperiment,
   TrainingCandidate,
@@ -870,6 +872,9 @@ export function LearningPage({ state }: { state: SystemState | null }) {
   const [skills, setSkills] = useState<LearningSkill[] | null>(null);
   const [experiments, setExperiments] = useState<LearningExperiment[] | null>(null);
   const [candidates, setCandidates] = useState<TrainingCandidate[] | null>(null);
+  const [rules, setRules] = useState<LearningRule[] | null>(null);
+  const [ruleOutcome, setRuleOutcome] = useState<RuleEvaluationOutcome | null>(null);
+  const [evaluating, setEvaluating] = useState<string | null>(null);
   const [learningError, setLearningError] = useState<string | null>(null);
   const loadLearning = useCallback(() => {
     if (!isTauri()) {
@@ -880,11 +885,13 @@ export function LearningPage({ state }: { state: SystemState | null }) {
       bridge.learningSkills(),
       bridge.learningExperiments(),
       bridge.learningCandidates(),
+      bridge.learningRules(),
     ])
-      .then(([nextSkills, nextExperiments, nextCandidates]) => {
+      .then(([nextSkills, nextExperiments, nextCandidates, nextRules]) => {
         setSkills(nextSkills);
         setExperiments(nextExperiments);
         setCandidates(nextCandidates);
+        setRules(nextRules);
         setLearningError(null);
       })
       .catch((cause) => setLearningError(messageOf(cause)));
@@ -938,6 +945,18 @@ export function LearningPage({ state }: { state: SystemState | null }) {
       .catch((cause) => setLearningError(messageOf(cause)))
       .finally(() => setBusySkill(null));
   };
+  const evaluateRule = (name: string) => {
+    setEvaluating(name);
+    bridge
+      .learningEvaluateRule(name)
+      .then((outcome) => {
+        setRuleOutcome(outcome);
+        setLearningError(null);
+        loadLearning();
+      })
+      .catch((cause) => setLearningError(messageOf(cause)))
+      .finally(() => setEvaluating(null));
+  };
   const candidateStats = new Map<string, { ready: number; total: number }>();  for (const candidate of candidates ?? []) {
     const stats = candidateStats.get(candidate.category) ?? { ready: 0, total: 0 };
     stats.total += 1;
@@ -966,7 +985,7 @@ export function LearningPage({ state }: { state: SystemState | null }) {
       ready: stateReady,
       note: stateReady ? "доступен" : "нет",
     },
-    { title: "Оценка и откат", ready: false, note: "есть в ядре, не подключены" },
+    { title: "Оценка и откат", ready: true, note: "на исправлениях" },
     { title: "Политика данных", ready: false, note: "не утверждена" },
   ];
   const readyCount = checks.filter((check) => check.ready).length;
@@ -1259,6 +1278,70 @@ export function LearningPage({ state }: { state: SystemState | null }) {
               </table>
             </div>
           )}
+        </Panel>
+
+        <Panel title="Правила и оценка" icon={<ListChecks size={16} />} className="span-2">
+          {learningError ? (
+            <p className="note">{learningError}</p>
+          ) : rules === null ? (
+            <p className="note">Загрузка правил…</p>
+          ) : rules.length === 0 ? (
+            <p className="note">
+              Правил нет: адаптивные правила появляются из исправлений
+              пользователя.
+            </p>
+          ) : (
+            <div className="table-wrap">
+              <table className="memory-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Правило</th>
+                    <th scope="col">Область</th>
+                    <th scope="col" className="memory-table__num">
+                      Версий
+                    </th>
+                    <th scope="col">Активная</th>
+                    <th scope="col" />
+                  </tr>
+                </thead>
+                <tbody>
+                  {rules.map((rule) => (
+                    <tr key={rule.name}>
+                      <td>
+                        <strong>{rule.name}</strong>
+                      </td>
+                      <td className="mono">{rule.scope}</td>
+                      <td className="memory-table__num mono">{rule.versions}</td>
+                      <td className="mono">{rule.activeVersion ?? "—"}</td>
+                      <td>
+                        <button
+                          className="button button--tiny"
+                          disabled={
+                            rule.activeVersion === null || evaluating !== null
+                          }
+                          onClick={() => evaluateRule(rule.name)}
+                          title="Оценить на исправлениях пользователя; при ухудшении — откат"
+                        >
+                          {evaluating === rule.name ? "Оценка…" : "Оценить"}
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {ruleOutcome ? (
+            <p className="note">
+              Последняя оценка: точность{" "}
+              {Math.round(ruleOutcome.accuracy * 100)} % (
+              {ruleOutcome.correct} из {ruleOutcome.total});{" "}
+              {ruleOutcome.rolledBack
+                ? `откат выполнен, активна версия ${ruleOutcome.activeVersion}`
+                : "откат не потребовался"}
+              ; эксперимент записан.
+            </p>
+          ) : null}
         </Panel>
 
         <Panel title="Критерии запуска" icon={<ListChecks size={16} />}>          <ul className="learning-checks">

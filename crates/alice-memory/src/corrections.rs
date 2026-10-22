@@ -153,6 +153,21 @@ fn rule_from_row(row: &Row<'_>) -> rusqlite::Result<AdaptiveRule> {
 }
 
 impl MemoryDb {
+    /// Имена всех версионированных правил.
+    ///
+    /// # Errors
+    /// Ошибка SQLite.
+    pub fn rule_names(&self) -> Result<Vec<String>, DbError> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare("SELECT DISTINCT name FROM adaptive_rules ORDER BY name")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let mut names = Vec::new();
+        for row in rows {
+            names.push(row?);
+        }
+        Ok(names)
+    }
+
     /// Шаг 8.4.1: зафиксировать исправление с областью действия.
     ///
     /// # Errors

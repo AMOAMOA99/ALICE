@@ -190,6 +190,25 @@ export interface SentinelPolicy {
   }>;
 }
 
+/** Адаптивное правило с версиями. */
+export interface LearningRule {
+  name: string;
+  versions: number;
+  activeVersion: number | null;
+  scope: string;
+}
+
+/** Итог оценки правила на исправлениях. */
+export interface RuleEvaluationOutcome {
+  rolledBack: boolean;
+  activeVersion: number;
+  worse: boolean;
+  accuracy: number;
+  correct: number;
+  total: number;
+  experiment: LearningExperiment;
+}
+
 export interface MemoryStatus {
   status: Status;
   domains: number | null;

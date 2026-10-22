@@ -1239,6 +1239,48 @@ fn experiment_json(experiment: &alice_memory::Experiment) -> serde_json::Value {
     })
 }
 
+/// Правила с версиями и активной версией (для оценки).
+#[tauri::command]
+fn learning_rules(state: State<'_, Arc<Desktop>>) -> Result<Vec<serde_json::Value>, String> {
+    let desktop = state.inner();
+    let db = alice_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let names = db.rule_names().map_err(|e| e.to_string())?;
+    let mut rules = Vec::new();
+    for name in names {
+        let versions = db.rule_versions(&name).map_err(|e| e.to_string())?;
+        let active = db.active_rule(&name).map_err(|e| e.to_string())?;
+        rules.push(serde_json::json!({
+            "name": name,
+            "versions": versions.len(),
+            "activeVersion": active.as_ref().map(|rule| rule.version),
+            "scope": versions.last().map(|rule| rule.scope.clone()).unwrap_or_default(),
+        }));
+    }
+    Ok(rules)
+}
+
+/// Оценить активную версию правила на исправлениях и записать эксперимент.
+#[tauri::command]
+fn learning_evaluate_rule(
+    state: State<'_, Arc<Desktop>>,
+    name: String,
+) -> Result<serde_json::Value, String> {
+    let desktop = state.inner();
+    let db = alice_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let (outcome, experiment) = db
+        .evaluate_rule_from_corrections(&name)
+        .map_err(|e| e.to_string())?;
+    Ok(serde_json::json!({
+        "rolledBack": outcome.rolled_back,
+        "activeVersion": outcome.active_version,
+        "worse": outcome.comparison.worse,
+        "accuracy": outcome.comparison.new.accuracy,
+        "correct": outcome.comparison.new.correct,
+        "total": outcome.comparison.new.total,
+        "experiment": experiment_json(&experiment),
+    }))
+}
+
 /// Навыки Learning Core из памяти (только факты, без выдуманных метрик).
 #[tauri::command]
 fn learning_skills(state: State<'_, Arc<Desktop>>) -> Result<Vec<serde_json::Value>, String> {
@@ -1506,6 +1548,8 @@ fn main() {
             learning_dataset,
             learning_skill_transition,
             learning_skill_rollback,
+            learning_rules,
+            learning_evaluate_rule,
             learning_record_experiment
         ])
         .run(tauri::generate_context!());

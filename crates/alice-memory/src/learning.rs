@@ -10,7 +10,9 @@
 //! Модуль не запускает обучение и не меняет веса: он фиксирует правила,
 //! по которым это станет возможным.
 
+use crate::corrections::CorrectionStatus;
 use crate::db::{now_millis, DbError, MemoryDb};
+use crate::evaluation::{ControlCase, RollbackOutcome};
 use rusqlite::OptionalExtension;
 
 /// Достоверность записи.
@@ -463,6 +465,63 @@ impl MemoryDb {
         Ok(restored)
     }
 
+    /// Оценить активную версию правила на реальных исправлениях пользователя
+    /// и записать эксперимент. При ухудшении правило откатывается, а
+    /// эксперимент получает решение `Rejected`.
+    ///
+    /// # Errors
+    /// Нет активной версии, нет исправлений в области правила или ошибка SQLite.
+    pub fn evaluate_rule_from_corrections(
+        &self,
+        name: &str,
+    ) -> Result<(RollbackOutcome, Experiment), DbError> {
+        let active = self
+            .active_rule(name)?
+            .ok_or_else(|| DbError::Logic(format!("правило '{name}' не активно")))?;
+        let cases: Vec<ControlCase> = self
+            .corrections(Some(&active.scope))?
+            .into_iter()
+            .filter(|correction| {
+                matches!(
+                    CorrectionStatus::parse(&correction.status),
+                    Ok(CorrectionStatus::Proposed | CorrectionStatus::Active)
+                )
+            })
+            .map(|correction| ControlCase::new(correction.original, correction.corrected))
+            .collect();
+        if cases.is_empty() {
+            return Err(DbError::Logic(format!(
+                "нет исправлений для оценки правила '{name}'"
+            )));
+        }
+        let outcome = self.evaluate_and_maybe_rollback(name, &cases)?;
+        let baseline = outcome
+            .comparison
+            .previous
+            .as_ref()
+            .map_or(0.0, |evaluation| evaluation.accuracy);
+        let candidate = outcome.comparison.new.accuracy;
+        let mut experiment = Experiment::new(
+            format!("eval-{name}-{}", now_millis()),
+            format!(
+                "версия {} правила «{name}» не хуже предыдущей",
+                outcome.comparison.new_version
+            ),
+            "accuracy",
+            baseline,
+            candidate,
+            true,
+            0.0,
+        );
+        experiment.decision = if outcome.comparison.worse {
+            ExperimentDecision::Rejected
+        } else {
+            ExperimentDecision::Accepted
+        };
+        self.save_experiment(&experiment)?;
+        Ok((outcome, experiment))
+    }
+
     /// Сохранить эксперимент (вставка или обновление по id).
     ///
     /// # Errors
@@ -794,5 +853,23 @@ mod tests {
         assert_eq!(dataset[0].key, "theme");
         assert_eq!(dataset[0].value, "dark");
         assert!(db.training_dataset(0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn rule_evaluation_uses_corrections_and_records_experiment() {
+        let db = MemoryDb::open_in_memory().unwrap();
+        db.record_correction(None, "открыть браузер", "открыть firefox", "tools")
+            .unwrap();
+        let (v1, _) = db.propose_rule("r", "tools", "браузер", "firefox").unwrap();
+        db.activate_rule("r", v1.version).unwrap();
+        let (v2, _) = db.propose_rule("r", "tools", "браузер", "chrome").unwrap();
+        db.activate_rule("r", v2.version).unwrap();
+
+        let (outcome, experiment) = db.evaluate_rule_from_corrections("r").unwrap();
+        assert!(outcome.rolled_back);
+        assert_eq!(experiment.decision, ExperimentDecision::Rejected);
+        assert_eq!(db.active_rule("r").unwrap().unwrap().version, v1.version);
+        assert_eq!(db.list_experiments().unwrap().len(), 1);
+        assert_eq!(db.rule_names().unwrap(), vec!["r".to_string()]);
     }
 }
