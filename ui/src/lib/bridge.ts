@@ -15,6 +15,7 @@ import type {
   LearningExperiment,
   TrainingCandidate,
   TrainingSample,
+  ScoredMemoryEntry,
 } from "./types";
 
 // Оболочка Tauri внедряет __TAURI_INTERNALS__. В обычном браузере (vite dev)
@@ -92,6 +93,8 @@ export const bridge = {
     limit?: number;
   } = {}): Promise<MemoryEntry[]> =>
     call<MemoryEntry[]>("memory_entries", options),
+  memorySimilar: (query: string, limit = 50): Promise<ScoredMemoryEntry[]> =>
+    call<ScoredMemoryEntry[]>("memory_similar", { query, limit }),
   memoryRemember: (
     category: string,
     key: string,

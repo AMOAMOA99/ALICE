@@ -34,6 +34,7 @@ pub mod management;
 pub mod search;
 pub mod short_term;
 pub mod stats;
+pub mod vector;
 
 pub use corrections::{
     AdaptiveRule, Correction, CorrectionStatus, RuleConflict, RuleTestOutcome, CLARIFY_MARKER,

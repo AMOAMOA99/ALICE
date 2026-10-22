@@ -166,6 +166,12 @@ export interface TrainingSample {
   source: string;
 }
 
+/** Запись памяти с оценкой векторной близости. */
+export interface ScoredMemoryEntry {
+  entry: MemoryEntry;
+  score: number;
+}
+
 export interface MemoryStatus {
   status: Status;
   domains: number | null;

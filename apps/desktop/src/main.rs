@@ -1418,6 +1418,7 @@ fn main() {
             voice_settings,
             set_voice_setting,
             memory_entries,
+            memory_similar,
             memory_remember,
             memory_forget,
             memory_set_entry_disabled,
@@ -1848,6 +1849,30 @@ fn memory_entries(
         include_disabled.unwrap_or(false),
         limit.unwrap_or(200),
     )
+}
+
+/// Похожие записи по локальному hashing-эмбеддингу (без нейромодели).
+#[tauri::command]
+fn memory_similar(
+    state: State<'_, Arc<Desktop>>,
+    query: String,
+    limit: Option<usize>,
+) -> Result<Vec<serde_json::Value>, String> {
+    let desktop = state.inner();
+    let db = alice_memory::MemoryDb::open(&desktop.memory_path)
+        .map_err(|error| format!("База памяти недоступна: {error}"))?;
+    let hits = db
+        .semantic_search(&query, limit.unwrap_or(50))
+        .map_err(|error| format!("Поиск похожих: {error}"))?;
+    Ok(hits
+        .into_iter()
+        .map(|hit| {
+            serde_json::json!({
+                "entry": MemoryEntryState::from(hit.entry),
+                "score": hit.score,
+            })
+        })
+        .collect())
 }
 
 #[tauri::command]

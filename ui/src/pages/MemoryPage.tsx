@@ -105,12 +105,14 @@ interface MemoryFilters {
   query: string;
   category: string;
   includeDisabled: boolean;
+  similar: boolean;
 }
 
 const INITIAL_FILTERS: MemoryFilters = {
   query: "",
   category: "",
   includeDisabled: false,
+  similar: false,
 };
 
 export function MemoryPage({
@@ -152,12 +154,19 @@ export function MemoryPage({
     setLoading(true);
     setError(null);
     try {
-      const data = await bridge.memoryEntries({
-        query: filters.query,
-        category: filters.category,
-        includeDisabled: filters.includeDisabled,
-        limit: 200,
-      });
+      const data =
+        filters.similar && filters.query.trim()
+          ? (await bridge.memorySimilar(filters.query, 200))
+              .map((hit) => hit.entry)
+              .filter(
+                (entry) => !filters.category || entry.category === filters.category,
+              )
+          : await bridge.memoryEntries({
+              query: filters.query,
+              category: filters.category,
+              includeDisabled: filters.includeDisabled,
+              limit: 200,
+            });
       setEntries(data);
     } catch (cause) {
       setError(
@@ -179,6 +188,7 @@ export function MemoryPage({
       query: queryDraft.trim(),
       category: categoryDraft,
       includeDisabled: filters.includeDisabled,
+      similar: filters.similar,
     });
   };
 
@@ -194,6 +204,14 @@ export function MemoryPage({
     setFilters((current) => ({
       ...current,
       includeDisabled: !current.includeDisabled,
+    }));
+  };
+
+  const toggleSimilar = () => {
+    setNotice(null);
+    setFilters((current) => ({
+      ...current,
+      similar: !current.similar,
     }));
   };
 
@@ -604,6 +622,17 @@ export function MemoryPage({
               onChange={toggleIncludeDisabled}
             />
             отключённые
+          </label>
+          <label
+            className="memory-check"
+            title="Локальный hashing-эмбеддинг: совпадения слов и пар, без нейромодели"
+          >
+            <input
+              type="checkbox"
+              checked={filters.similar}
+              onChange={toggleSimilar}
+            />
+            похожие
           </label>
           <button type="submit" className="button button--primary" disabled={loading}>
             Найти
