@@ -17,7 +17,7 @@ use alice_core::cancel::CancelScope;
 use alice_core::result::OperationResult;
 
 use crate::executor::{StepRunner, StepVerdict, ToolExecutor, ToolLookupOnly};
-use crate::plan::{Plan, PlanApproval};
+use crate::plan::{ensure_startable, validate_plan, Plan, PlanApproval, ToolLookup};
 use crate::task::{Task, TaskState};
 
 /// Реестр инструментов на время исполнения.
@@ -58,6 +58,18 @@ impl ToolRegistry {
 impl ToolLookupOnly for ToolRegistry {
     fn lookup(&self, name: &str) -> Option<&dyn ToolExecutor> {
         self.tools.get(name).map(|t| &**t as &dyn ToolExecutor)
+    }
+}
+
+impl ToolLookup for ToolRegistry {
+    fn has_tool(&self, name: &str) -> bool {
+        self.tools.contains_key(name)
+    }
+
+    fn has_dependency(&self, name: &str) -> bool {
+        self.dependencies
+            .iter()
+            .any(|dependency| dependency == name)
     }
 }
 
@@ -163,6 +175,14 @@ impl TaskManager {
         plan: Plan,
         cancel: CancelScope,
     ) -> Result<OperationResult<String>, String> {
+        // Шаг 4.3: даже если планировщик уже проверял план, исполнитель
+        // повторно проверяет его на актуальном реестре и требует одобрения.
+        {
+            let tools = self.tools.read().await;
+            let check = validate_plan(&plan, &*tools);
+            ensure_startable(&plan, &check).map_err(|error| error.to_string())?;
+        }
+
         let token = cancel.token();
         {
             let mut active = self.lock_active().await;
@@ -302,7 +322,7 @@ mod tests {
     use alice_core::cancel::CancelScope;
     use alice_core::result::OperationResult;
 
-    use crate::plan::{ActionStep, Completion, OnError, RetryPolicy, RiskLevel};
+    use crate::plan::{ActionStep, Completion, OnError, PlanApproval, RetryPolicy, RiskLevel};
     use crate::task::Priority;
 
     use super::*;
@@ -345,48 +365,56 @@ mod tests {
         let mgr = TaskManager::new();
         let calls = Arc::new(AtomicU32::new(0));
         let seen = Arc::new(AtomicU32::new(0));
-        mgr.tools_mut().await.put(Arc::new(EchoTool {
-            name: "echo".to_string(),
-            calls: Arc::clone(&calls),
-            fail_first: 0,
-            seen_calls: Arc::clone(&seen),
-        }));
+        {
+            let mut tools = mgr.tools_mut().await;
+            tools.put(Arc::new(EchoTool {
+                name: "echo".to_string(),
+                calls: Arc::clone(&calls),
+                fail_first: 0,
+                seen_calls: Arc::clone(&seen),
+            }));
+            tools.add_dependency("echo");
+        }
 
         let task = Task::new("cli", "три шага", Priority(1));
         let id = mgr.submit(task).await.unwrap();
 
-        let plan = Plan::new(vec![
-            ActionStep {
-                index: 0,
-                tool: "echo".to_string(),
-                args: "a".to_string(),
-                expected: "готово".to_string(),
-                completion_condition: Completion::SuccessOrPartial,
-                risk: RiskLevel::Low,
-                on_error: OnError::StopTask,
-                retry: RetryPolicy::Idempotent { max_retries: 1 },
-            },
-            ActionStep {
-                index: 1,
-                tool: "echo".to_string(),
-                args: "b".to_string(),
-                expected: "готово".to_string(),
-                completion_condition: Completion::StrictSuccess,
-                risk: RiskLevel::Low,
-                on_error: OnError::StopTask,
-                retry: RetryPolicy::Idempotent { max_retries: 1 },
-            },
-            ActionStep {
-                index: 2,
-                tool: "echo".to_string(),
-                args: "c".to_string(),
-                expected: "готово".to_string(),
-                completion_condition: Completion::StrictSuccess,
-                risk: RiskLevel::Low,
-                on_error: OnError::StopTask,
-                retry: RetryPolicy::Idempotent { max_retries: 1 },
-            },
-        ]);
+        let plan = Plan {
+            approval: PlanApproval::Approved,
+            steps: vec![
+                ActionStep {
+                    index: 0,
+                    tool: "echo".to_string(),
+                    args: "a".to_string(),
+                    expected: "готово".to_string(),
+                    completion_condition: Completion::SuccessOrPartial,
+                    risk: RiskLevel::Low,
+                    on_error: OnError::StopTask,
+                    retry: RetryPolicy::Idempotent { max_retries: 1 },
+                },
+                ActionStep {
+                    index: 1,
+                    tool: "echo".to_string(),
+                    args: "b".to_string(),
+                    expected: "готово".to_string(),
+                    completion_condition: Completion::StrictSuccess,
+                    risk: RiskLevel::Low,
+                    on_error: OnError::StopTask,
+                    retry: RetryPolicy::Idempotent { max_retries: 1 },
+                },
+                ActionStep {
+                    index: 2,
+                    tool: "echo".to_string(),
+                    args: "c".to_string(),
+                    expected: "готово".to_string(),
+                    completion_condition: Completion::StrictSuccess,
+                    risk: RiskLevel::Low,
+                    on_error: OnError::StopTask,
+                    retry: RetryPolicy::Idempotent { max_retries: 1 },
+                },
+            ],
+            ..Plan::new(Vec::new())
+        };
 
         let result = mgr.execute(&id, plan, CancelScope::new()).await.unwrap();
         assert_eq!(result.status, alice_core::result::OperationStatus::Ok);
@@ -408,20 +436,25 @@ mod tests {
             fail_first: u32::MAX,
             seen_calls: seen,
         }));
+        mgr.tools_mut().await.add_dependency("broken");
 
         let task = Task::new("cli", "ободжание", Priority(1));
         let id = mgr.submit(task).await.unwrap();
 
-        let plan = Plan::new(vec![ActionStep {
-            index: 0,
-            tool: "broken".to_string(),
-            args: "x".to_string(),
-            expected: "готово".to_string(),
-            completion_condition: Completion::StrictSuccess,
-            risk: RiskLevel::Low,
-            on_error: OnError::StopTask,
-            retry: RetryPolicy::Idempotent { max_retries: 2 },
-        }]);
+        let plan = Plan {
+            approval: PlanApproval::Approved,
+            steps: vec![ActionStep {
+                index: 0,
+                tool: "broken".to_string(),
+                args: "x".to_string(),
+                expected: "готово".to_string(),
+                completion_condition: Completion::StrictSuccess,
+                risk: RiskLevel::Low,
+                on_error: OnError::StopTask,
+                retry: RetryPolicy::Idempotent { max_retries: 2 },
+            }],
+            ..Plan::new(Vec::new())
+        };
 
         let result = mgr.execute(&id, plan, CancelScope::new()).await.unwrap();
         // Критическая ошибка → Fail, а не «успех» (запрет спеки).
@@ -439,31 +472,36 @@ mod tests {
             fail_first: 1,
             seen_calls: Arc::clone(&seen),
         }));
+        mgr.tools_mut().await.add_dependency("flaky");
 
         let task = Task::new("cli", "пропуск шага", Priority(1));
         let id = mgr.submit(task).await.unwrap();
-        let plan = Plan::new(vec![
-            ActionStep {
-                index: 0,
-                tool: "flaky".to_string(),
-                args: "a".to_string(),
-                expected: "готово".to_string(),
-                completion_condition: Completion::StrictSuccess,
-                risk: RiskLevel::Low,
-                on_error: OnError::Skip,
-                retry: RetryPolicy::Idempotent { max_retries: 0 },
-            },
-            ActionStep {
-                index: 1,
-                tool: "flaky".to_string(),
-                args: "b".to_string(),
-                expected: "готово".to_string(),
-                completion_condition: Completion::StrictSuccess,
-                risk: RiskLevel::Low,
-                on_error: OnError::StopTask,
-                retry: RetryPolicy::Idempotent { max_retries: 0 },
-            },
-        ]);
+        let plan = Plan {
+            approval: PlanApproval::Approved,
+            steps: vec![
+                ActionStep {
+                    index: 0,
+                    tool: "flaky".to_string(),
+                    args: "a".to_string(),
+                    expected: "готово".to_string(),
+                    completion_condition: Completion::StrictSuccess,
+                    risk: RiskLevel::Low,
+                    on_error: OnError::Skip,
+                    retry: RetryPolicy::Idempotent { max_retries: 0 },
+                },
+                ActionStep {
+                    index: 1,
+                    tool: "flaky".to_string(),
+                    args: "b".to_string(),
+                    expected: "готово".to_string(),
+                    completion_condition: Completion::StrictSuccess,
+                    risk: RiskLevel::Low,
+                    on_error: OnError::StopTask,
+                    retry: RetryPolicy::Idempotent { max_retries: 0 },
+                },
+            ],
+            ..Plan::new(Vec::new())
+        };
 
         let result = mgr.execute(&id, plan, CancelScope::new()).await.unwrap();
         assert_eq!(result.status, alice_core::result::OperationStatus::Partial);
@@ -503,6 +541,7 @@ mod tests {
             fail_first: 0,
             seen_calls: seen,
         }));
+        mgr.tools_mut().await.add_dependency("slow");
 
         let task = Task::new("cli", "отменяемая", Priority(1));
         let id = mgr.submit(task).await.unwrap();
@@ -510,16 +549,20 @@ mod tests {
         let cancel = CancelScope::new();
         cancel.cancel(); // отмена уже требуется
 
-        let plan = Plan::new(vec![ActionStep {
-            index: 0,
-            tool: "slow".to_string(),
-            args: "x".to_string(),
-            expected: "готово".to_string(),
-            completion_condition: Completion::StrictSuccess,
-            risk: RiskLevel::Low,
-            on_error: OnError::StopTask,
-            retry: RetryPolicy::Idempotent { max_retries: 0 },
-        }]);
+        let plan = Plan {
+            approval: PlanApproval::Approved,
+            steps: vec![ActionStep {
+                index: 0,
+                tool: "slow".to_string(),
+                args: "x".to_string(),
+                expected: "готово".to_string(),
+                completion_condition: Completion::StrictSuccess,
+                risk: RiskLevel::Low,
+                on_error: OnError::StopTask,
+                retry: RetryPolicy::Idempotent { max_retries: 0 },
+            }],
+            ..Plan::new(Vec::new())
+        };
 
         // Отмена восстанавливает факт: результат зависит от того,
         // успел ли инструмент выполнить работу.

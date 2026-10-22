@@ -79,7 +79,9 @@ admission control для LLM и TTS, `MetricsLedger`.
 OPAV и Action Engine есть (`Plan`, `ActionStep`, риск, подтверждения, отмена).
 Добавлены `ExecutionStats` (completed/partial/failed и доли) и корректная
 семантика `OnError::Skip`: пропущенный шаг фиксируется отдельно, итог задачи —
-`Partial`, а не `Fail`; повторно шаг не исполняется.
+`Partial`, а не `Fail`; повторно шаг не исполняется. `TaskManager::execute` теперь
+сам повторно проверяет план (`validate_plan` + `ensure_startable`) на актуальном
+реестре и требует одобрения — исполнение непроверенного плана невозможно.
 
 Осталось:
 

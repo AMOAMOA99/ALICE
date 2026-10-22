@@ -69,6 +69,7 @@ async fn multi_step_task_full_cycle_with_progress() {
         calls: Arc::clone(&call_counter),
         fail_all: false,
     }));
+    mgr.tools_mut().await.add_dependency("probe");
     let lookup = TestLookup {
         tools: vec!["probe".to_string()],
         deps: vec!["probe".to_string()],
@@ -143,6 +144,7 @@ async fn cancellation_mid_flight_reports_fact() {
         calls: Arc::new(AtomicU32::new(0)),
         fail_all: false,
     }));
+    mgr.tools_mut().await.add_dependency("probe");
 
     let task = Task::new("cli", "отмена до выполнения шага", Priority(3));
     let id = mgr.submit(task).await.unwrap();

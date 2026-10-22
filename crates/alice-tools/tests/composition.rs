@@ -67,6 +67,7 @@ async fn custom_tool_runs_through_scheduler_unchanged() {
     // Планировщик: единственный TaskManager — никакого специального пути.
     let mgr = TaskManager::new();
     mgr.tools_mut().await.put(Arc::new(GreetTool));
+    mgr.tools_mut().await.add_dependency("greet.custom");
 
     let task = Task::new("cli", "приветствие", alice_tasks::task::Priority(1));
     let id = mgr.submit(task).await.unwrap();
