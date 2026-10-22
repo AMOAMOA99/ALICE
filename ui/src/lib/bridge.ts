@@ -26,11 +26,18 @@ import type {
   WeatherState,
 } from "./types";
 
-// Оболочка Tauri внедряет __TAURI_INTERNALS__. В обычном браузере (vite dev)
-// его нет: интерфейс должен честно показать, что ядро недоступно, а не
-// подставлять демонстрационные данные.
+// Две оболочки на время миграции (ADR-0023): Tauri внедряет
+// __TAURI_INTERNALS__, Electron — window.alice из preload. В обычном браузере
+// (vite dev) нет ни того, ни другого: интерфейс должен честно показать, что
+// ядро недоступно, а не подставлять демонстрационные данные.
 export const isTauri = (): boolean =>
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+export const isElectron = (): boolean =>
+  typeof window !== "undefined" && window.alice?.shell === "electron";
+
+// «Ядро доступно» для страниц: не важно, какая оболочка запущена.
+export const hasCore = (): boolean => isElectron() || isTauri();
 
 export class BridgeError extends Error {
   constructor(message: string) {
@@ -39,20 +46,31 @@ export class BridgeError extends Error {
   }
 }
 
+function reason(error: unknown): string {
+  return typeof error === "string"
+    ? error
+    : error instanceof Error
+      ? error.message
+      : "Неизвестная ошибка IPC";
+}
+
 async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  if (isElectron()) {
+    try {
+      return await window.alice!.invoke<T>(command, args);
+    } catch (error) {
+      throw new BridgeError(reason(error));
+    }
+  }
   if (!isTauri()) {
-    throw new BridgeError("Оболочка Tauri не запущена: ядро ALICE недоступно");
+    throw new BridgeError(
+      "Оболочка Tauri/Electron не запущена: ядро ALICE недоступно",
+    );
   }
   try {
     return await invoke<T>(command, args);
   } catch (error) {
-    const message =
-      typeof error === "string"
-        ? error
-        : error instanceof Error
-          ? error.message
-          : "Неизвестная ошибка IPC";
-    throw new BridgeError(message);
+    throw new BridgeError(reason(error));
   }
 }
 

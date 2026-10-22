@@ -1,5 +1,5 @@
 import { useCallback, useState } from "react";
-import { bridge, isTauri } from "../lib/bridge";
+import { bridge, hasCore } from "../lib/bridge";
 import type { CommandResult } from "../lib/types";
 
 export interface ChatMessage {
@@ -50,10 +50,10 @@ export function useChat(onAnswer?: (text: string) => void): ChatState {
         at: Date.now(),
       });
 
-      if (!isTauri()) {
+      if (!hasCore()) {
         push({
           role: "system",
-          text: "Ядро недоступно: интерфейс открыт вне оболочки Tauri.",
+          text: "Ядро недоступно: интерфейс открыт вне оболочки Tauri/Electron.",
           actions: [],
           error: true,
           at: Date.now(),

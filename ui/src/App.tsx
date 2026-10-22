@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState } from "react";
-import { bridge, isTauri } from "./lib/bridge";
+import { bridge, hasCore } from "./lib/bridge";
 import { usePolled, useNow } from "./hooks/usePolled";
 import { useChat } from "./hooks/useChat";
 import { useVoice } from "./hooks/useVoice";
@@ -127,11 +127,11 @@ export function App() {
           state={state}
           now={now}
         />
-        {!isTauri() ? (
+        {!hasCore() ? (
           <div className="notice notice--warn" role="status">
             <strong>Предпросмотр интерфейса.</strong> Окно открыто в браузере, а не в
-            оболочке Tauri: живые данные ядра недоступны, панели показывают
-            состояние «нет связи».
+            оболочке (Tauri или Electron): живые данные ядра недоступны, панели
+            показывают состояние «нет связи».
           </div>
         ) : null}
         <main className="content" id="content">

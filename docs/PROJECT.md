@@ -257,6 +257,7 @@ waveIn → VAD/буфер → asr_worker (Vosk) → активация по им
 ```
 crates/            20 крейтов ядра и интерфейсов
 apps/desktop/      Tauri-оболочка (Rust); после Electron удаляется
+apps/electron/     Electron-оболочка (этап 13): main, preload, IPC-контракт; ядро — отдельным процессом
 ui/                React + TypeScript Command Center; после Electron — только его renderer
 services/          Python-воркеры: voice, desktop, browser
 config/            alice.example.toml

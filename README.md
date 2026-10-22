@@ -75,8 +75,17 @@ cargo run -p alice-cli -- --self-check --config config/alice.toml
 cargo run -p alice-cli -- ask "который час?"   # ответ без окна
 ```
 
+Electron-оболочка (этап 13, миграция идёт; ядро ещё не подключено, поэтому
+панели честно показывают «нет связи»):
+
+```powershell
+npm --prefix apps/electron install
+npm --prefix apps/electron run start
+npm --prefix apps/electron run smoke    # дымовой прогон без показа окна
+```
+
 Полный набор тестов — `cargo test --workspace --locked`; фактический прогон:
-**816 passed, 0 failed, 5 ignored** (75 наборов; см. `docs/STATUS.md`).
+**855 passed, 0 failed, 5 ignored** (84 набора; см. `docs/STATUS.md`).
 Точечные прогоны:
 
 ```powershell

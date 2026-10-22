@@ -59,6 +59,7 @@ Workspace: 20 крейтов + `apps/desktop` (Tauri-оболочка).
 | `alice-cli` | CLI: `--self-check`, `ask`, `--config`, `--profile`, `--help`; подкоманд `status`/`tasks`/`tools`/`memory`/`events` в 0.12.0 нет |
 | `alice-services` | DI-контейнер служб |
 | `apps/desktop` | Tauri-команды, мост к runtime и подсистемам, владение процессами |
+| `apps/electron` | Electron-оболочка (этап 13): main, sandbox-preload, IPC-контракт; ядро отдельным процессом |
 
 Правило зависимостей: только вниз по слоям, без циклов. `ui → runtime → {ai,
 autonomy, memory, resources, tools, core}`; обратных зависимостей нет.
@@ -69,6 +70,9 @@ autonomy, memory, resources, tools, core}`; обратных зависимос�
 `serde(rename_all = "camelCase")`. Время — Unix-миллисекунды; отсутствие данных —
 `null`; ошибка — `{ "ok": false, "error": "..." }`.
 
+На время миграции этот же набор (34 команды) — белый список IPC в
+`apps/electron/src/core.ts`; renderer не может вызвать ничего вне его.
+
 | Группа | Команды |
 |---|---|
 | Состояние | `system_state`, `telemetry`, `events`, `tasks` |
@@ -78,6 +82,7 @@ autonomy, memory, resources, tools, core}`; обратных зависимос�
 | Sentinel | `sentinel_history`, `sentinel_integrity`, `sentinel_defender`, `sentinel_policy` |
 | Обучение | `learning_skills`, `learning_experiments`, `learning_candidates`, `learning_dataset`, `learning_skill_transition`, `learning_skill_rollback`, `learning_rules`, `learning_evaluate_rule`, `learning_record_experiment` |
 | Метрики | `performance_metrics` |
+| Медиа/погода | `media_now_playing`, `weather` |
 
 `stop_speech` реально останавливает синтез: убивает CUDA-воркер Qwen; следующий
 синтез лениво загружает модель заново. UI вызывает `bridge.stopSpeech()` и
@@ -98,6 +103,39 @@ autonomy, memory, resources, tools, core}`; обратных зависимос�
 - После успешной финальной приёмки Electron Tauri-оболочка, её команды и
   конфиги, а также egui-окно удаляются полностью (ADR-0021/0022). React-страницы
   могут быть перенесены в Electron renderer, но без Tauri-моста.
+
+### 4.1. Electron-оболочка (этап 13, подэтапы 1–3)
+
+`apps/electron` — main + sandbox-preload; React-рендерер общий с Tauri (`ui/`).
+Ядро к Electron пока не подключено: любая команда возвращает честную ошибку
+«Ядро ALICE не подключено» (подэтап 4), без фиктивных данных.
+
+- `main.ts` — окно 1600×1000 (мин. 1100×700), тёмный фон, `contextIsolation`,
+  `sandbox`, `nodeIntegration=false`, `webviewTag=false`, меню убрано;
+- локальные файлы `ui/dist` раздаются по схеме `alice://app/`; CSP ставится
+  заголовком на каждый ответ, `file://` не используется;
+- `preload.ts` — только `window.alice`: `invoke`, `coreStatus`, `version`.
+  Ответ main — `{ok:true,value}` / `{ok:false,error}`, поэтому renderer получает
+  чистый текст ошибки без служебного префикса Electron;
+- IPC: `alice:invoke` проверяет имя команды по белому списку (34 команды) и
+  отклоняет неизвестную; отдельно `alice:core-status`, `alice:app-version`;
+- навигация и новые окна запрещены, браузерные разрешения (микрофон, камера,
+  уведомления) отклоняются: голос и захват экрана живут в Rust;
+- `--smoke` — дымовой прогон: загружает окно и проверяет, что React смонтирован,
+  мост есть, неизвестная команда отклонена, обращение к ядру даёт честную
+  ошибку; печатает JSON и выходит с кодом 0/1.
+
+```powershell
+npm --prefix ui run build
+npm --prefix apps/electron install
+npm --prefix apps/electron run start
+npm --prefix apps/electron run smoke   # без показа окна
+```
+
+Dev-режим: `ALICE_DEV_URL=http://127.0.0.1:1420` при запущенном
+`npm --prefix ui run dev`; CSP dev-режима разрешает только локальный HMR.
+В сети с закрытым GitHub бинарник Electron ставится через
+`ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/`.
 
 ## 5. Голос
 

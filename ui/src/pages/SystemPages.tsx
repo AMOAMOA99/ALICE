@@ -25,7 +25,7 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { bridge, isTauri } from "../lib/bridge";
+import { bridge, hasCore } from "../lib/bridge";
 import { formatBytes, statusLabel } from "../lib/format";
 import type {
   SystemState,
@@ -124,7 +124,7 @@ export function VoicePage({ state }: { state: SystemState | null }) {
     requestRef.current += 1;
     setBusy(false);
     stopAudio();
-    if (isTauri()) {
+    if (hasCore()) {
       void bridge.stopSpeech().catch(() => {
         // Остановка — вспомогательное действие; ошибку синтеза покажет сам
         // запрос, если он ещё актуален.
@@ -133,8 +133,8 @@ export function VoicePage({ state }: { state: SystemState | null }) {
   }, [stopAudio]);
 
   const load = useCallback(async () => {
-    if (!isTauri()) {
-      setError("Оболочка Tauri не запущена: настройки голоса недоступны.");
+    if (!hasCore()) {
+      setError("Оболочка Tauri/Electron не запущена: настройки голоса недоступны.");
       return;
     }
     try {
@@ -485,7 +485,7 @@ export function VoicePage({ state }: { state: SystemState | null }) {
         ) : (
           <p className="note">
             Настройки голоса не загружены. Проверьте, что Command Center запущен
-            внутри Tauri.
+            внутри оболочки Tauri или Electron.
           </p>
         )}
       </Panel>
@@ -761,8 +761,8 @@ function DefenderPanel() {
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(() => {
-    if (!isTauri()) {
-      setError("Оболочка Tauri не запущена: статус Defender недоступен.");
+    if (!hasCore()) {
+      setError("Оболочка Tauri/Electron не запущена: статус Defender недоступен.");
       return;
     }
     setStatus(null);
@@ -844,8 +844,8 @@ function PerformancePanel() {
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(() => {
-    if (!isTauri()) {
-      setError("Оболочка Tauri не запущена: измерения недоступны.");
+    if (!hasCore()) {
+      setError("Оболочка Tauri/Electron не запущена: измерения недоступны.");
       return;
     }
     bridge
@@ -950,8 +950,8 @@ function SentinelEventsPanel() {
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(() => {
-    if (!isTauri()) {
-      setError("Оболочка Tauri не запущена: история Sentinel недоступна.");
+    if (!hasCore()) {
+      setError("Оболочка Tauri/Electron не запущена: история Sentinel недоступна.");
       return;
     }
     bridge
@@ -1077,8 +1077,8 @@ export function LearningPage({ state }: { state: SystemState | null }) {
   const [evaluating, setEvaluating] = useState<string | null>(null);
   const [learningError, setLearningError] = useState<string | null>(null);
   const loadLearning = useCallback(() => {
-    if (!isTauri()) {
-      setLearningError("Оболочка Tauri не запущена: данные обучения недоступны.");
+    if (!hasCore()) {
+      setLearningError("Оболочка Tauri/Electron не запущена: данные обучения недоступны.");
       return;
     }
     Promise.all([
@@ -1689,8 +1689,8 @@ function SentinelIntegrityPanel() {
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(() => {
-    if (!isTauri()) {
-      setError("Оболочка Tauri не запущена: целостность недоступна.");
+    if (!hasCore()) {
+      setError("Оболочка Tauri/Electron не запущена: целостность недоступна.");
       return;
     }
     bridge
@@ -1763,8 +1763,8 @@ function SentinelPolicyPanel() {
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(() => {
-    if (!isTauri()) {
-      setError("Оболочка Tauri не запущена: политика Sentinel недоступна.");
+    if (!hasCore()) {
+      setError("Оболочка Tauri/Electron не запущена: политика Sentinel недоступна.");
       return;
     }
     bridge

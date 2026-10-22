@@ -1,0 +1,19 @@
+{
+  "name": "alice-electron",
+  "private": true,
+  "version": "0.12.0",
+  "description": "A.L.I.C.E. Command Center — оболочка Electron (этап 13, ADR-0023)",
+  "type": "commonjs",
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "npm run build && electron .",
+    "smoke": "npm run build && electron . --smoke",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "electron": "^45.0.0",
+    "typescript": "^5.8.3"
+  }
+}
