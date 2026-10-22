@@ -227,7 +227,7 @@ Windows SMTC, честный «ничего не играет») и «Погод
 Сделано:
 
 - lib-регрессия 18 крейтов (историческая): **583 passed, 0 failed, 4 ignored**;
-- промежуточный полный `cargo test --workspace --locked`: **863 passed, 0 failed,
+- промежуточный полный `cargo test --workspace --offline`: **863 passed, 0 failed,
   5 ignored**, `EXIT=0` (2026-10-23, этап 13, подэтапы 1–6); финальный — после
   всех этапов;
 - нагрузка `EventStore`: 20 000 вставок за **985 мс** (≈ 20 300 событий/с),
