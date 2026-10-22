@@ -183,7 +183,7 @@ Ignored — ручные/средовые сценарии: бенчмарк FTS
 | 3. ResourceManager | 100 % |
 | 4.1. Change detection / ROI | 50 % |
 | 4.2. Grounding | 35 % |
-| 5. Цикл выполнения | Частично |
+| 5. Цикл выполнения | Частично (skip и метрика) |
 | 6. STT и диалог | Частично |
 | 7. Sentinel | 100 % |
 | 8. Защитный контур | Частично (нет живого ETW/журнала) |
@@ -225,6 +225,9 @@ Ignored — ручные/средовые сценарии: бенчмарк FTS
     `KILL_ON_JOB_CLOSE` проверен.
 11. **Сеть/платформа:** громкость 61,0 % → 37,0 % и обратно; 10 окон; закрытый
     loopback-порт → `TimedOut`.
+12. **Task Manager:** `OnError::Skip` даёт `Partial`, а не `Fail`; пропущенный
+    шаг не повторяется; `ExecutionStats` считает completed/partial/failed.
+    Прогон: 25 unit + 3 integration, clippy `-D warnings`.
 
 ## 7. Что НЕ проверено
 

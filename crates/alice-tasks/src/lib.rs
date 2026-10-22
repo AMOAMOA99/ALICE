@@ -21,7 +21,7 @@ pub mod recovery;
 pub mod task;
 
 pub use executor::{StepRunner, StepVerdict, ToolExecutor, ToolLookupOnly};
-pub use manager::{TaskManager, ToolRegistry};
+pub use manager::{ExecutionStats, TaskManager, ToolRegistry};
 pub use plan::{
     ensure_startable, validate_plan, ActionStep, Completion, OnError, Plan, PlanApproval,
     PlanCheck, PlanError, RetryPolicy, RiskLevel, ToolLookup,

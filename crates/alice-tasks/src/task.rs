@@ -110,6 +110,8 @@ pub struct Task {
     pub priority: Priority,
     /// Выполненные этапы (индексы шагов плана, завершённые успешно).
     pub completed_steps: Vec<usize>,
+    /// Пропущенные шаги (`OnError::Skip`): план продолжен, но шаг не выполнен.
+    pub skipped_steps: Vec<usize>,
     /// Результат задачи (Result-модель ядра).
     pub result: Option<OperationResult<String>>,
     /// Накопленные ошибки.
@@ -139,6 +141,7 @@ impl Task {
             state: TaskState::Created,
             priority,
             completed_steps: Vec::new(),
+            skipped_steps: Vec::new(),
             result: None,
             errors: Vec::new(),
             deadline: None,
@@ -196,11 +199,34 @@ impl Task {
             self.completed_steps.push(index);
             self.completed_steps.sort_unstable();
         }
+        // Успешное выполнение отменяет более ранний пропуск.
+        self.skipped_steps.retain(|&skipped| skipped != index);
     }
 
     /// Сделан ли шаг ранее (идемпотентность повтора — Шаг 4.4).
     pub fn is_step_completed(&self, index: usize) -> bool {
         self.completed_steps.contains(&index)
+    }
+
+    /// Зафиксировать пропуск шага по `OnError::Skip`.
+    ///
+    /// Пропуск — не успех: он не попадает в `completed_steps`, но исключает
+    /// повторный запуск шага и делает итог задачи частичным.
+    pub fn skip_step(&mut self, index: usize) {
+        if !self.is_step_completed(index) && !self.is_step_skipped(index) {
+            self.skipped_steps.push(index);
+            self.skipped_steps.sort_unstable();
+        }
+    }
+
+    /// Был ли шаг пропущен.
+    pub fn is_step_skipped(&self, index: usize) -> bool {
+        self.skipped_steps.contains(&index)
+    }
+
+    /// Шаг уже обработан (выполнен или пропущен).
+    pub fn is_step_processed(&self, index: usize) -> bool {
+        self.is_step_completed(index) || self.is_step_skipped(index)
     }
 
     /// Фиксация ошибки шага.
@@ -284,6 +310,21 @@ mod tests {
         t.commit_step(2);
         t.commit_step(0);
         assert_eq!(t.completed_steps, vec![0, 2]);
+    }
+
+    #[test]
+    fn skipped_step_is_processed_but_not_completed() {
+        let mut t = Task::new("cli", "задача", Priority(1));
+        t.skip_step(1);
+        t.skip_step(1);
+        t.commit_step(1); // выполненный шаг не должен остаться пропущенным
+        t.skip_step(0);
+        assert_eq!(t.skipped_steps, vec![0]);
+        assert!(t.is_step_skipped(0));
+        assert!(!t.is_step_skipped(1));
+        assert!(t.is_step_processed(0));
+        assert!(t.is_step_processed(1));
+        assert_eq!(t.progress_percent(2), 50);
     }
 
     #[test]

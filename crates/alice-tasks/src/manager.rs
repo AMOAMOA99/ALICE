@@ -61,6 +61,39 @@ impl ToolLookupOnly for ToolRegistry {
     }
 }
 
+/// Агрегированная статистика завершённых задач.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ExecutionStats {
+    /// Всего завершённых задач.
+    pub total: usize,
+    /// Завершены полностью.
+    pub completed: usize,
+    /// Завершены частично (включая пропущенные шаги).
+    pub partial: usize,
+    /// Завершены ошибкой.
+    pub failed: usize,
+}
+
+impl ExecutionStats {
+    /// Доля полностью успешных задач; пустой набор даёт 0, а не NaN.
+    pub fn success_ratio(&self) -> f64 {
+        if self.total == 0 {
+            0.0
+        } else {
+            self.completed as f64 / self.total as f64
+        }
+    }
+
+    /// Доля задач, завершённых без критической ошибки (успех + частично).
+    pub fn processed_ratio(&self) -> f64 {
+        if self.total == 0 {
+            0.0
+        } else {
+            (self.completed + self.partial) as f64 / self.total as f64
+        }
+    }
+}
+
 /// Task Manager (Шаг 4.1).
 #[derive(Default)]
 pub struct TaskManager {
@@ -139,8 +172,9 @@ impl TaskManager {
             task.transition(TaskState::Running)?;
         }
 
+        let mut halted = false;
         loop {
-            // Выбор минимального незавершённого шага.
+            // Выбор минимального необработанного шага.
             let step = {
                 let active = self.lock_active().await;
                 let task = active
@@ -148,12 +182,12 @@ impl TaskManager {
                     .ok_or_else(|| format!("задача '{task_id}' не найдена"))?;
                 plan.steps
                     .iter()
-                    .filter(|s| !task.is_step_completed(s.index))
+                    .filter(|s| !task.is_step_processed(s.index))
                     .min_by_key(|s| s.index)
                     .cloned()
             };
             let Some(step) = step else {
-                break; // все шаги завершены
+                break; // все шаги выполнены или пропущены
             };
 
             // Guard'ы локов удерживаются через await — tokio::sync безопасен.
@@ -167,8 +201,20 @@ impl TaskManager {
             };
 
             match verdict {
-                StepVerdict::Proceed | StepVerdict::Skipped => continue,
-                StepVerdict::RolledBack(_) | StepVerdict::Halted => break,
+                StepVerdict::Proceed => continue,
+                StepVerdict::Skipped => {
+                    // Пропуск фиксируется отдельно: это не успех и не ошибка,
+                    // после которой весь план обязан остановиться.
+                    let mut active = self.lock_active().await;
+                    let task = active
+                        .get_mut(task_id)
+                        .ok_or_else(|| format!("задача '{task_id}' не найдена"))?;
+                    task.skip_step(step.index);
+                }
+                StepVerdict::RolledBack(_) | StepVerdict::Halted => {
+                    halted = true;
+                    break;
+                }
             }
         }
 
@@ -179,28 +225,28 @@ impl TaskManager {
             .remove(task_id)
             .ok_or_else(|| format!("задача '{task_id}' не найдена"))?;
 
-        let result = if final_task.completed_steps.len() == plan.steps.len() {
-            OperationResult::success(format!(
-                "выполнено шагов: {}",
-                final_task.completed_steps.len()
-            ))
+        let total = plan.steps.len();
+        let completed = final_task.completed_steps.len();
+        let skipped = final_task.skipped_steps.len();
+        let processed = completed + skipped;
+        let result = if processed == total && skipped == 0 {
+            OperationResult::success(format!("выполнено шагов: {completed}"))
+        } else if processed == total {
+            // Все шаги обработаны, но часть пропущена: честно Partial.
+            OperationResult::partial(
+                format!("выполнено: {completed}, пропущено: {skipped}"),
+                format!("обработано {processed}/{total} шагов, пропущено {skipped}"),
+            )
+        } else if halted || !final_task.errors.is_empty() {
+            OperationResult::failure(
+                format!("выполнено {completed}/{total} шагов, плановая остановка"),
+                "критическая ошибка шага (Шаг 4.4: остановись при критической ошибке)",
+            )
         } else {
-            let completed = final_task.completed_steps.len();
-            let failed = !final_task.errors.is_empty();
-            if failed {
-                OperationResult::failure(
-                    format!(
-                        "выполнено {completed}/{} шагов, плановая остановка",
-                        plan.steps.len()
-                    ),
-                    "критическая ошибка шага (Шаг 4.4: остановись при критической ошибке)",
-                )
-            } else {
-                OperationResult::partial(
-                    format!("выполнено шагов: {completed}"),
-                    format!("выполнено {completed}/{} шагов", plan.steps.len()),
-                )
-            }
+            OperationResult::partial(
+                format!("выполнено шагов: {completed}"),
+                format!("выполнено {completed}/{total} шагов"),
+            )
         };
 
         final_task.finish(result.clone())?;
@@ -214,6 +260,27 @@ impl TaskManager {
             self.lock_active().await.len(),
             self.finished.lock().await.len(),
         )
+    }
+
+    /// Статистика завершённых задач: успех, частичный итог, ошибка.
+    ///
+    /// Это метрика «доля завершённых задач», а не число нажатий: успех
+    /// считается только по `TaskState::Completed`.
+    pub async fn execution_stats(&self) -> ExecutionStats {
+        let finished = self.finished.lock().await;
+        let mut stats = ExecutionStats {
+            total: finished.len(),
+            ..ExecutionStats::default()
+        };
+        for task in finished.iter() {
+            match task.state {
+                TaskState::Completed => stats.completed += 1,
+                TaskState::PartiallyCompleted => stats.partial += 1,
+                TaskState::Failed => stats.failed += 1,
+                _ => {}
+            }
+        }
+        stats
     }
 }
 
@@ -359,6 +426,70 @@ mod tests {
         let result = mgr.execute(&id, plan, CancelScope::new()).await.unwrap();
         // Критическая ошибка → Fail, а не «успех» (запрет спеки).
         assert_eq!(result.status, alice_core::result::OperationStatus::Fail);
+    }
+
+    #[tokio::test]
+    async fn skipped_step_is_partial_not_failure() {
+        let mgr = TaskManager::new();
+        let calls = Arc::new(AtomicU32::new(0));
+        let seen = Arc::new(AtomicU32::new(0));
+        mgr.tools_mut().await.put(Arc::new(EchoTool {
+            name: "flaky".to_string(),
+            calls,
+            fail_first: 1,
+            seen_calls: Arc::clone(&seen),
+        }));
+
+        let task = Task::new("cli", "пропуск шага", Priority(1));
+        let id = mgr.submit(task).await.unwrap();
+        let plan = Plan::new(vec![
+            ActionStep {
+                index: 0,
+                tool: "flaky".to_string(),
+                args: "a".to_string(),
+                expected: "готово".to_string(),
+                completion_condition: Completion::StrictSuccess,
+                risk: RiskLevel::Low,
+                on_error: OnError::Skip,
+                retry: RetryPolicy::Idempotent { max_retries: 0 },
+            },
+            ActionStep {
+                index: 1,
+                tool: "flaky".to_string(),
+                args: "b".to_string(),
+                expected: "готово".to_string(),
+                completion_condition: Completion::StrictSuccess,
+                risk: RiskLevel::Low,
+                on_error: OnError::StopTask,
+                retry: RetryPolicy::Idempotent { max_retries: 0 },
+            },
+        ]);
+
+        let result = mgr.execute(&id, plan, CancelScope::new()).await.unwrap();
+        assert_eq!(result.status, alice_core::result::OperationStatus::Partial);
+        assert_eq!(seen.load(Ordering::Relaxed), 2, "пропуск не повторяет шаг");
+        let stats = mgr.execution_stats().await;
+        assert_eq!(stats.total, 1);
+        assert_eq!(stats.partial, 1);
+        assert_eq!(stats.failed, 0);
+        assert_eq!(stats.success_ratio(), 0.0);
+        assert_eq!(stats.processed_ratio(), 1.0);
+    }
+
+    #[test]
+    fn execution_stats_ratios_are_honest_for_empty_and_mixed_sets() {
+        let empty = ExecutionStats::default();
+        assert_eq!(empty.success_ratio(), 0.0);
+        assert_eq!(empty.processed_ratio(), 0.0);
+
+        let mixed = ExecutionStats {
+            total: 4,
+            completed: 2,
+            partial: 1,
+            failed: 1,
+        };
+        assert_eq!(mixed.success_ratio(), 0.5);
+        assert_eq!(mixed.processed_ratio(), 0.75);
     }
 
     #[tokio::test]
