@@ -39,7 +39,9 @@
   admission control для LLM и TTS, журнал метрик.
 
 Легаси-окно на egui (`crates/alice-ui`) остаётся рабочим до паритета, но не
-развивается. Продуктовый интерфейс — Tauri + React.
+развивается. Продуктовый интерфейс — Tauri + React. После подтверждённого
+перехода на Electron оба старых интерфейса и их код удаляются полностью
+(ADR-0021), без сохранения как резерва.
 
 Linux не заявлен: проект Windows-first, реального прогона на Linux нет.
 
@@ -141,8 +143,8 @@ VRAM при бюджете 8 ГБ.
 
 ```
 crates/            20 крейтов: ядро, ИИ, голос, зрение, память, ресурсы
-apps/desktop/      Tauri 2: команды и мост к ядру
-ui/                React + TypeScript Command Center
+apps/desktop/      Tauri 2: команды и мост к ядру (после Electron удаляется)
+ui/                React + TypeScript Command Center (после Electron — его renderer)
 services/          Python-воркеры: Vosk, Qwen3-TTS, UIA, браузер
 scripts/           сборка, версия, загрузка runtime, установщик
 docs/              PROJECT, PLAN, IMPLEMENTATION, STATUS, DECISIONS
@@ -164,7 +166,9 @@ docs/              PROJECT, PLAN, IMPLEMENTATION, STATUS, DECISIONS
 - Координаты при масштабе экрана ≠ 100 % и точность grounding живьём не
   проверены.
 - Linux, многочасовой соак и полный workspace-прогон — не выполнялись.
-- Electron не начат: это отдельный гейт после этапов 1–12.
+- Electron не начат: это отдельный гейт после этапов 1–12. После перехода
+  Tauri- и egui-интерфейсы и их код удаляются полностью, без резерва
+  (ADR-0021).
 
 Подробности и точные цифры — в `docs/STATUS.md`; планы — в `docs/PLAN.md`.
 

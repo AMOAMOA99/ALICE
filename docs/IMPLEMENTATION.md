@@ -93,6 +93,9 @@ autonomy, memory, resources, tools, core}`; обратных зависимос�
   push-канала нет.
 - Недоступное показывается через `UnavailableCard`, без выдуманных значений.
 - Статусы: `ready`, `degraded`, `initializing`, `paused`, `unavailable`, `failed`.
+- После подтверждённого перехода на Electron Tauri-оболочка, её команды и
+  конфиги, а также egui-окно удаляются полностью (ADR-0021). React-страницы
+  могут быть перенесены в Electron renderer, но без Tauri-моста.
 
 ## 5. Голос
 

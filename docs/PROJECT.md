@@ -37,8 +37,8 @@ ALICE — локальная персональная ИИ-система: яз�
 | Слой | Технология |
 |---|---|
 | Ядро | Rust 2021, 20 крейтов, Tokio, `rusqlite` (bundled SQLite) |
-| Интерфейс | Tauri 2 + React 19 + TypeScript strict + Vite 7 |
-| Легаси-интерфейс | `alice-ui` на eframe/egui 0.37 — до паритета, не развивается |
+| Интерфейс | Сейчас Tauri 2 + React 19 + TypeScript strict + Vite 7; после гейта X — Electron |
+| Легаси-интерфейс | `alice-ui` на eframe/egui 0.37 — до паритета, не развивается; после Electron удаляется |
 | LLM | `llama-server` + GGUF, OpenAI-совместимый HTTP/SSE |
 | STT | Vosk в Python-воркере, 16 кГц/моно/16 бит |
 | TTS | Qwen3-TTS-12Hz-1.7B-Base, zero-shot клон, Python + CUDA |
@@ -204,6 +204,10 @@ VAD (минимум речи 200 мс, тишина 400 мс, предыстор
 - Недоступные интеграции (почта, календарь, заметки, реестр интеграций)
   показываются как «Не подключено».
 - Легаси egui-окно остаётся рабочим до паритета; установщик пока собирает его.
+- После подтверждённого перехода на Electron Tauri- и egui-интерфейсы, их код,
+  конфиги и ассеты удаляются полностью; резервом они не сохраняются (ADR-0021).
+  React-компоненты, перенесённые в Electron, остаются только в Electron-дереве,
+  без Tauri-обвязки.
 
 ## 5. Потоки данных
 
@@ -252,8 +256,8 @@ waveIn → VAD/буфер → asr_worker (Vosk) → активация по им
 
 ```
 crates/            20 крейтов ядра и интерфейсов
-apps/desktop/      Tauri-оболочка (Rust)
-ui/                React + TypeScript Command Center
+apps/desktop/      Tauri-оболочка (Rust); после Electron удаляется
+ui/                React + TypeScript Command Center; после Electron — только его renderer
 services/          Python-воркеры: voice, desktop, browser
 config/            alice.example.toml
 scripts/           сборка, версия, загрузка runtime, установщик
