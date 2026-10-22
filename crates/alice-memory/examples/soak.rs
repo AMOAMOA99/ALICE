@@ -30,11 +30,12 @@ fn process_rss_bytes() -> u64 {
 }
 
 fn main() {
+    // До 24 часов: многочасовой соак не должен упираться в 5-минутный лимит.
     let seconds: u64 = std::env::args()
         .nth(1)
         .and_then(|value| value.parse().ok())
         .unwrap_or(20)
-        .clamp(5, 300);
+        .clamp(5, 86_400);
     let directory = tempfile::tempdir().expect("временный каталог");
     let path = directory.path().join("soak.sqlite");
     let db = MemoryDb::open(&path).expect("открытие базы");
