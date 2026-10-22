@@ -88,11 +88,11 @@ pub use traits::{
     CaptureTarget, ClipboardService, Contract, DiskInfo, FileEntry, FileService, HotkeyModifiers,
     HotkeyRegistration, HotkeyService, HotkeySpec, InputAction, InputDevice, InputService,
     LaunchOutcome, LaunchRequest, LogService, MicrophoneService, MonitorInfo, MouseButton,
-    NetworkService, OcrService, OcrText, OcrWord, PcmFormat, ProbeOutcome, ProcessInfo,
-    ProcessService, ScreenCapture, ScreenService, ServiceControl, SpeechRequest, SpeechService,
-    SpeechVoice, SystemInfo, SystemInfoService, UiAutomationService, UiNode, UiQuery, UiRect,
-    UiTree, UnitStatus, VoiceReference, VolumeState, WindowInfo, WindowService, WindowState,
-    CONTRACTS,
+    NetworkService, OcrService, OcrText, OcrWord, OutputDevice, PcmFormat, ProbeOutcome,
+    ProcessInfo, ProcessService, ScreenCapture, ScreenService, ServiceControl, SpeechRequest,
+    SpeechService, SpeechVoice, SystemInfo, SystemInfoService, UiAutomationService, UiNode,
+    UiQuery, UiRect, UiTree, UnitStatus, VoiceReference, VolumeState, WindowInfo, WindowService,
+    WindowState, CONTRACTS,
 };
 
 /// Переменная окружения, которой отмечаются подтверждённые прогоны на других ОС.

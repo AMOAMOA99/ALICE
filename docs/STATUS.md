@@ -243,7 +243,13 @@ Ignored — ручные/средовые сценарии: бенчмарк FTS
     FAST/NORMAL/ACCURATE/LOW_RESOURCE/OFFLINE, сейчас все → Vosk, `Accurate`/
     `Fast` ждут бенчмарка (гейт D5); `dialog::VoiceDialogState` — явный автомат
     IDLE/LISTENING/PROCESSING/SPEAKING/INTERRUPTED с проверкой переходов.
-    Прогон: 73 unit по alice-voice, clippy чисто.
+16. **Защита от самопрослушивания:** `SelfListenGuard` отбрасывает порции
+    микрофона в состояниях Speaking/Processing, пропускает barge-in; доступ к
+    источнику через `source()`/`into_inner()`.
+17. **Восстановление микрофона:** `MicRecovery` — повторы с задержкой до лимита,
+    затем честный `GiveUp` с причиной. `OutputDevice` + `SpeechService::output_devices`
+    (контракт; маршрутизация воспроизведения на устройство ещё не подключена).
+    Прогон: 79 unit по alice-voice, clippy чисто.
 
 ## 7. Что НЕ проверено
 

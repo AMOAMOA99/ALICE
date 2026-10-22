@@ -450,6 +450,17 @@ pub struct InputDevice {
     pub is_default: bool,
 }
 
+/// Выходное аудиоустройство (для воспроизведения речи).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutputDevice {
+    /// Идентификатор для [`SpeechRequest::output_device`].
+    pub id: String,
+    /// Человекочитаемое имя устройства.
+    pub name: String,
+    /// Это устройство используется по умолчанию?
+    pub is_default: bool,
+}
+
 /// Порция захваченного звука.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AudioChunk {
@@ -755,6 +766,14 @@ pub trait SpeechService: Send + Sync {
     /// Доступные голоса. Пустой список допустим только вместе с ошибкой
     /// в [`SpeechService::synthesize`]; «успешно, но без голосов» не бывает.
     fn voices(&self) -> Result<Vec<SpeechVoice>>;
+
+    /// Доступные выходные аудиоустройства.
+    ///
+    /// Пустой список означает «выбор устройства не поддерживается», а не
+    /// ошибку: движок воспроизводит на устройстве по умолчанию.
+    fn output_devices(&self) -> Result<Vec<OutputDevice>> {
+        Ok(Vec::new())
+    }
 
     /// Синтезировать текст в WAV (PCM). Ошибка — не пустой звук.
     fn synthesize(&self, request: &SpeechRequest) -> Result<Vec<u8>>;
