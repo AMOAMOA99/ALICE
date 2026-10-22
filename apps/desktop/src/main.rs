@@ -1210,7 +1210,7 @@ fn sentinel_integrity(state: State<'_, Arc<Desktop>>) -> Vec<serde_json::Value> 
 }
 
 /// JSON одного навыка (для списка и после изменения статуса).
-fn skill_json(skill: &alice_memory::Skill) -> serde_json::Value {
+fn skill_json(skill: &alice_memory::Skill, has_history: bool) -> serde_json::Value {
     serde_json::json!({
         "id": skill.id,
         "purpose": skill.purpose,
@@ -1220,6 +1220,7 @@ fn skill_json(skill: &alice_memory::Skill) -> serde_json::Value {
         "version": skill.version,
         "status": skill.status.as_str(),
         "publishable": skill.can_publish(),
+        "hasHistory": has_history,
     })
 }
 
@@ -1244,7 +1245,13 @@ fn learning_skills(state: State<'_, Arc<Desktop>>) -> Result<Vec<serde_json::Val
     let desktop = state.inner();
     let db = alice_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
     let skills = db.list_skills().map_err(|e| e.to_string())?;
-    Ok(skills.iter().map(skill_json).collect())
+    Ok(skills
+        .iter()
+        .map(|skill| {
+            let has_history = db.skill_history_count(&skill.id).unwrap_or(0) > 0;
+            skill_json(skill, has_history)
+        })
+        .collect())
 }
 
 /// Эксперименты Learning Core: гипотеза, база, кандидат, решение.
@@ -1328,7 +1335,21 @@ fn learning_skill_transition(
         other => return Err(format!("неизвестное действие: {other}")),
     };
     db.save_skill(&updated).map_err(|e| e.to_string())?;
-    Ok(skill_json(&updated))
+    let has_history = db.skill_history_count(&updated.id).unwrap_or(0) > 0;
+    Ok(skill_json(&updated, has_history))
+}
+
+/// Откатить навык к предыдущей версии (текущая уходит в историю).
+#[tauri::command]
+fn learning_skill_rollback(
+    state: State<'_, Arc<Desktop>>,
+    id: String,
+) -> Result<serde_json::Value, String> {
+    let desktop = state.inner();
+    let db = alice_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let restored = db.rollback_skill(&id).map_err(|e| e.to_string())?;
+    let has_history = db.skill_history_count(&restored.id).unwrap_or(0) > 0;
+    Ok(skill_json(&restored, has_history))
 }
 
 /// Записать эксперимент и сразу принять решение по порогу выигрыша.
@@ -1484,6 +1505,7 @@ fn main() {
             learning_candidates,
             learning_dataset,
             learning_skill_transition,
+            learning_skill_rollback,
             learning_record_experiment
         ])
         .run(tauri::generate_context!());

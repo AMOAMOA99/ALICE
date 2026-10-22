@@ -11,6 +11,7 @@
 //! по которым это станет возможным.
 
 use crate::db::{now_millis, DbError, MemoryDb};
+use rusqlite::OptionalExtension;
 
 /// Достоверность записи.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -310,6 +311,13 @@ impl MemoryDb {
         let now = now_millis();
         self.with_conn(|conn| {
             conn.execute(
+                "INSERT INTO learning_skill_history
+                 (skill_id, purpose, steps, permissions, verification, version, status, saved_at_ms)
+                 SELECT id, purpose, steps, permissions, verification, version, status, ?2
+                 FROM learning_skills WHERE id = ?1",
+                rusqlite::params![skill.id, now],
+            )?;
+            conn.execute(
                 "INSERT INTO learning_skills
                  (id, purpose, steps, permissions, verification, version, status, updated_at_ms)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
@@ -386,6 +394,73 @@ impl MemoryDb {
             .into_iter()
             .find(|skill| skill.id == id)
             .ok_or_else(|| DbError::Logic(format!("навык не найден: {id}")))
+    }
+
+    /// Сколько сохранённых версий есть у навыка.
+    ///
+    /// # Errors
+    /// Ошибка SQLite.
+    pub fn skill_history_count(&self, id: &str) -> Result<u32, DbError> {
+        self.with_conn(|conn| {
+            let count: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM learning_skill_history WHERE skill_id = ?1",
+                [id],
+                |row| row.get(0),
+            )?;
+            Ok(u32::try_from(count).unwrap_or(u32::MAX))
+        })
+    }
+
+    /// Откатить навык к предыдущей сохранённой версии.
+    ///
+    /// Текущее состояние уходит в историю, поэтому откат обратим.
+    ///
+    /// # Errors
+    /// Ошибка SQLite или истории нет.
+    pub fn rollback_skill(&self, id: &str) -> Result<Skill, DbError> {
+        let restored = self.with_conn(|conn| {
+            let row = conn
+                .query_row(
+                    "SELECT purpose, steps, permissions, verification, version, status
+                     FROM learning_skill_history WHERE skill_id = ?1
+                     ORDER BY history_id DESC LIMIT 1",
+                    [id],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, String>(2)?,
+                            row.get::<_, String>(3)?,
+                            row.get::<_, u32>(4)?,
+                            row.get::<_, String>(5)?,
+                        ))
+                    },
+                )
+                .optional()?;
+            let (purpose, steps, permissions, verification, version, status) =
+                row.ok_or_else(|| DbError::Logic(format!("нет сохранённых версий навыка: {id}")))?;
+            let status = SkillStatus::parse(&status)
+                .ok_or_else(|| DbError::Logic(format!("неизвестный статус навыка: {status}")))?;
+            conn.execute(
+                "DELETE FROM learning_skill_history
+                 WHERE history_id = (
+                     SELECT history_id FROM learning_skill_history
+                     WHERE skill_id = ?1 ORDER BY history_id DESC LIMIT 1
+                 )",
+                [id],
+            )?;
+            Ok(Skill {
+                id: id.to_string(),
+                purpose,
+                steps: parse_list(&steps)?,
+                permissions: parse_list(&permissions)?,
+                verification,
+                version,
+                status,
+            })
+        })?;
+        self.save_skill(&restored)?;
+        Ok(restored)
     }
 
     /// Сохранить эксперимент (вставка или обновление по id).
@@ -674,6 +749,15 @@ mod tests {
 
         let stored = db.list_skills().unwrap();
         assert_eq!(stored, vec![skill.clone()]);
+        assert_eq!(db.skill("open-app").unwrap(), skill);
+        assert_eq!(db.skill_history_count("open-app").unwrap(), 0);
+
+        let mut changed = skill.clone();
+        changed.purpose = "открыть приложение и показать окно".to_string();
+        changed.version = 2;
+        db.save_skill(&changed).unwrap();
+        assert_eq!(db.skill_history_count("open-app").unwrap(), 1);
+        assert_eq!(db.rollback_skill("open-app").unwrap(), skill);
         assert_eq!(db.skill("open-app").unwrap(), skill);
 
         let mut experiment = Experiment::new("e1", "быстрее", "ms", 100.0, 80.0, false, 5.0);

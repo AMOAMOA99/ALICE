@@ -131,6 +131,7 @@ export interface LearningSkill {
   version: number;
   status: "draft" | "tested" | "approved" | "disabled";
   publishable: boolean;
+  hasHistory: boolean;
 }
 
 /** Эксперимент Learning Core. */

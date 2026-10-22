@@ -930,6 +930,14 @@ export function LearningPage({ state }: { state: SystemState | null }) {
       .catch((cause) => setLearningError(messageOf(cause)))
       .finally(() => setBusySkill(null));
   };
+  const rollbackSkill = (id: string) => {
+    setBusySkill(id);
+    bridge
+      .learningSkillRollback(id)
+      .then(() => loadLearning())
+      .catch((cause) => setLearningError(messageOf(cause)))
+      .finally(() => setBusySkill(null));
+  };
   const candidateStats = new Map<string, { ready: number; total: number }>();  for (const candidate of candidates ?? []) {
     const stats = candidateStats.get(candidate.category) ?? { ready: 0, total: 0 };
     stats.total += 1;
@@ -1185,6 +1193,16 @@ export function LearningPage({ state }: { state: SystemState | null }) {
                       onClick={() => transitionSkill(skill.id, "disable")}
                     >
                       Отключить
+                    </button>
+                  ) : null}
+                  {skill.hasHistory ? (
+                    <button
+                      className="button button--tiny"
+                      disabled={busySkill !== null}
+                      onClick={() => rollbackSkill(skill.id)}
+                      title="Вернуть предыдущую сохранённую версию"
+                    >
+                      Откатить
                     </button>
                   ) : null}
                 </li>

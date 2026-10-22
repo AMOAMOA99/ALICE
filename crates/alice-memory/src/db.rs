@@ -15,7 +15,7 @@ use std::sync::{Mutex, MutexGuard};
 use rusqlite::{Connection, OptionalExtension};
 
 /// Текущая версия схемы (последняя применённая миграция).
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 /// Сколько резервных копий хранится (старые вытесняются).
 pub const MAX_BACKUPS: usize = 5;
@@ -290,6 +290,26 @@ CREATE TRIGGER IF NOT EXISTS memory_entries_au AFTER UPDATE ON memory_entries BE
 END;
 
 INSERT INTO memory_fts(memory_fts) VALUES('rebuild');
+"#,
+        },
+        Migration {
+            version: 4,
+            sql: r#"
+-- История версий навыков: откат к предыдущему состоянию.
+CREATE TABLE IF NOT EXISTS learning_skill_history (
+    history_id    INTEGER PRIMARY KEY AUTOINCREMENT,
+    skill_id      TEXT NOT NULL,
+    purpose       TEXT NOT NULL,
+    steps         TEXT NOT NULL,
+    permissions   TEXT NOT NULL,
+    verification  TEXT NOT NULL,
+    version       INTEGER NOT NULL,
+    status        TEXT NOT NULL,
+    saved_at_ms   INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS learning_skill_history_skill
+    ON learning_skill_history(skill_id, history_id);
 "#,
         },
     ]

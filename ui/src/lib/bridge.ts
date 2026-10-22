@@ -83,6 +83,8 @@ export const bridge = {
     action: "test" | "approve" | "disable",
   ): Promise<LearningSkill> =>
     call<LearningSkill>("learning_skill_transition", { id, action }),
+  learningSkillRollback: (id: string): Promise<LearningSkill> =>
+    call<LearningSkill>("learning_skill_rollback", { id }),
   learningRecordExperiment: (input: {
     hypothesis: string;
     metric: string;
