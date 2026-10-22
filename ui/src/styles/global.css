@@ -2375,7 +2375,56 @@ a {
   font-weight: 500;
 }
 
-.metrics-pair {
+/* ---------- Сейчас играет / Погода ---------- */
+
+.now-playing {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.now-playing__icon {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+  flex: none;
+}
+
+.now-playing__text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.weather {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.weather__temp {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.weather__temp strong {
+  font-family: var(--mono);
+  font-size: 26px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.weather .muted {
+  font-size: 12px;
+}
+
+.notes-pair {
   display: flex;
   align-items: flex-end;
   gap: 22px;

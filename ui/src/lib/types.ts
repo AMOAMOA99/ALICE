@@ -292,6 +292,21 @@ export interface NowPlaying {
   app: string;
 }
 
+export interface MediaNowPlaying {
+  title: string;
+  artist: string;
+  app: string;
+  playing: boolean;
+}
+
+export interface WeatherState {
+  status: "ready" | "unavailable";
+  city: string | null;
+  temperatureC: number | null;
+  condition: string | null;
+  note: string | null;
+}
+
 export interface Telemetry {
   cpuRatio: number;
   cpuCores: number;

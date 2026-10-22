@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   AppEvent,
   CommandResult,
+  MediaNowPlaying,
   MemoryEntry,
   MemoryImportReport,
   MemoryPruneReport,
@@ -22,6 +23,7 @@ import type {
   RuleEvaluationOutcome,
   PerformanceMetrics,
   DefenderStatus,
+  WeatherState,
 } from "./types";
 
 // Оболочка Tauri внедряет __TAURI_INTERNALS__. В обычном браузере (vite dev)
@@ -140,4 +142,7 @@ export const bridge = {
   memoryPrune: (days: number): Promise<MemoryPruneReport> =>
     call<MemoryPruneReport>("memory_prune", { days }),
   memoryExportJson: (): Promise<string> => call<string>("memory_export_json"),
+  mediaNowPlaying: (): Promise<MediaNowPlaying | null> =>
+    call<MediaNowPlaying | null>("media_now_playing"),
+  weather: (): Promise<WeatherState> => call<WeatherState>("weather"),
 };

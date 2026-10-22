@@ -1611,6 +1611,79 @@ fn concat_wav(parts: &[Vec<u8>]) -> Option<Vec<u8>> {
 }
 
 // ---------------------------------------------------------------------------
+// Медиа-сеанс и погода (панели Командного центра)
+// ---------------------------------------------------------------------------
+
+/// Текущий медиасеанс системы (SMTC): музыка/видео/браузер.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MediaNowPlaying {
+    /// Название трека или видео.
+    title: String,
+    /// Исполнитель / канал.
+    artist: String,
+    /// Приложение-источник (например, `chrome.exe`).
+    app: String,
+    /// Идёт ли воспроизведение прямо сейчас.
+    playing: bool,
+}
+
+#[cfg(windows)]
+fn read_now_playing() -> Option<MediaNowPlaying> {
+    alice_platform::windows::now_playing::now_playing().map(|np| MediaNowPlaying {
+        title: np.title,
+        artist: np.artist,
+        app: np.app,
+        playing: np.playing,
+    })
+}
+
+#[cfg(not(windows))]
+fn read_now_playing() -> Option<MediaNowPlaying> {
+    None
+}
+
+/// Текущий медиасеанс. `None` — честное «ничего не играет»/недоступно.
+#[tauri::command]
+fn media_now_playing() -> Option<MediaNowPlaying> {
+    read_now_playing()
+}
+
+/// Состояние погоды.
+///
+/// Сетевой источник погоды не подключён (нужен API-ключ; офлайн-принцип без
+/// фиктивных данных). Всегда возвращает `unavailable` с объяснением; как только
+/// источник будет подключён, панель начнёт показывать реальные данные.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WeatherState {
+    /// `unavailable` (источник не подключён) или `ready`.
+    status: &'static str,
+    /// Город, если известен.
+    city: Option<String>,
+    /// Температура, °C.
+    temperature_c: Option<f32>,
+    /// Условие (ясно, облачно, …).
+    condition: Option<String>,
+    /// Причина, если недоступно.
+    note: Option<String>,
+}
+
+#[tauri::command]
+fn weather() -> WeatherState {
+    WeatherState {
+        status: "unavailable",
+        city: None,
+        temperature_c: None,
+        condition: None,
+        note: Some(
+            "Погода не подключена: нужен сетевой источник с ключом. Офлайн — без фиктивных данных."
+                .to_string(),
+        ),
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Запуск
 // ---------------------------------------------------------------------------
 
@@ -1654,7 +1727,9 @@ fn main() {
             learning_rules,
             learning_evaluate_rule,
             performance_metrics,
-            learning_record_experiment
+            learning_record_experiment,
+            media_now_playing,
+            weather
         ])
         .run(tauri::generate_context!());
 

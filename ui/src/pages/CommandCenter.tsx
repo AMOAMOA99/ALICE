@@ -2,20 +2,24 @@ import {
   Activity,
   Brain,
   CalendarDays,
+  CloudSun,
   Cpu,
   Eye,
   ListTodo,
   Mail,
   Mic,
+  Music,
   NotebookPen,
   ScrollText,
   Sparkles,
   Timer,
+  Volume2,
+  VolumeX,
   Zap,
 } from "lucide-react";
 import type { ChatState } from "../hooks/useChat";
 import type { VoiceController } from "../hooks/useVoice";
-import { useNow } from "../hooks/usePolled";
+import { useNow, usePolled } from "../hooks/usePolled";
 import {
   clockTime,
   gib,
@@ -31,6 +35,7 @@ import type {
   Telemetry,
 } from "../lib/types";
 import type { SectionId } from "../navigation";
+import { bridge } from "../lib/bridge";
 import { CommandInput } from "../components/CommandInput";
 import { EventFeed } from "../components/EventFeed";
 import { Gauge } from "../components/Gauge";
@@ -66,6 +71,8 @@ export function CommandCenter({
   onNavigate,
 }: CommandCenterProps) {
   const clock = useNow(1000);
+  const nowPlaying = usePolled(() => bridge.mediaNowPlaying(), 5000);
+  const weatherState = usePolled(() => bridge.weather(), 300000);
   const coreStatus = state?.core.status ?? "initializing";
   const visual = visualFor(coreStatus, chat.busy);
   const label = labelFor(visual, chat.busy);
@@ -383,6 +390,64 @@ export function CommandCenter({
           onOpen={() => onNavigate("events")}
         >
           <EventFeed events={events} limit={6} />
+        </Panel>
+
+        <Panel
+          title="Сейчас играет"
+          icon={<Music size={16} />}
+          aside={
+            nowPlaying.data ? (
+              <StatusPill
+                status={nowPlaying.data.playing ? "ready" : "initializing"}
+                label={nowPlaying.data.playing ? "воспроизведение" : "пауза"}
+                compact
+              />
+            ) : (
+              <span className="tag muted">нет сеанса</span>
+            )
+          }
+        >
+          {nowPlaying.data ? (
+            <div className="now-playing">
+              <div className="now-playing__icon">
+                {nowPlaying.data.playing ? (
+                  <Volume2 size={22} />
+                ) : (
+                  <VolumeX size={22} />
+                )}
+              </div>
+              <div className="now-playing__text">
+                <strong className="clamp-1">{nowPlaying.data.title || "Без названия"}</strong>
+                <span className="clamp-1">{nowPlaying.data.artist || "Неизвестный исполнитель"}</span>
+                <small className="muted">{nowPlaying.data.app || "приложение"}</small>
+              </div>
+            </div>
+          ) : (
+            <div className="empty">
+              <Music size={22} />
+              <strong>Ничего не играет</strong>
+              <span>{nowPlaying.error ?? "Медиасеанс не обнаружен (честно)."}</span>
+            </div>
+          )}
+        </Panel>
+
+        <Panel title="Погода" icon={<CloudSun size={16} />}>
+          {weatherState.data?.status === "ready" ? (
+            <div className="weather">
+              <div className="weather__temp">
+                <CloudSun size={28} />
+                <strong>{weatherState.data.temperatureC != null ? `${weatherState.data.temperatureC} °C` : "—"}</strong>
+              </div>
+              <span>{weatherState.data.condition ?? "Условие неизвестно"}</span>
+              {weatherState.data.city ? <small className="muted">{weatherState.data.city}</small> : null}
+            </div>
+          ) : (
+            <div className="empty">
+              <CloudSun size={22} />
+              <strong>Погода не подключена</strong>
+              <span>{weatherState.data?.note ?? weatherState.error ?? "Источник не настроен"}</span>
+            </div>
+          )}
         </Panel>
 
         <Panel title="Быстрые команды" icon={<Sparkles size={16} />}>
