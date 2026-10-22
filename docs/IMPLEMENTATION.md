@@ -207,7 +207,7 @@ OBSERVE → INTERPRET → PLAN → VALIDATE → EXECUTE → VERIFY → (RECOVER)
 
 ### 7.1. Хранилище
 
-- SQLite, `bundled`, WAL, `synchronous=NORMAL`.
+- SQLite, `bundled`, WAL, `synchronous=NORMAL`, `busy_timeout` 5 с.
 - Миграции версионируются; текущая схема — v4.
 - `PRAGMA integrity_check` при открытии.
 - Бэкапы `VACUUM INTO`, `MAX_BACKUPS=5`.
@@ -313,7 +313,8 @@ Defender: `sentinel_defender` вызывает PowerShell `Get-MpComputerStatus`
 ```powershell
 cargo fmt --check
 cargo clippy -p alice-memory -p alice-events -p alice-resources -- -D warnings
-cargo test -p alice-memory --lib
+cargo test -p alice-memory --lib --tests
+cargo test -p alice-memory --test reliability
 cargo test -p alice-events --lib
 cargo test -p alice-resources --lib
 cargo test -p alice-memory search_benchmark -- --ignored --nocapture
