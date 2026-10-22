@@ -135,6 +135,15 @@ export interface PermissionDecision {
   atMs: number;
 }
 
+/** Сводка журнала срабатываний защитного контура. */
+export interface GuardMetrics {
+  total: number;
+  confirmed: number;
+  falsePositive: number;
+  pending: number;
+  falsePositiveRate: number;
+}
+
 /** Событие из Sentinel-истории. */
 export interface SentinelEvent {
   id: number;

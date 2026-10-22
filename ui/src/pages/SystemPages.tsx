@@ -42,6 +42,7 @@ import type {
   LearningExperiment,
   TrainingCandidate,
   PermissionDecision,
+  GuardMetrics,
 } from "../lib/types";
 import { Panel, StatusPill } from "../components/Panel";
 import { UnavailablePage } from "../components/UnavailableCard";
@@ -717,6 +718,7 @@ export function SettingsPage({
         onReset={onPreferencesReset}
       />
       <PermissionLogPanel />
+      <GuardMetricsPanel />
       <Panel
         title="Оболочка"
         icon={<Settings size={16} />}
@@ -1032,8 +1034,125 @@ function decisionLabel(record: PermissionDecision): string {
   return "Подтверждение";
 }
 
+/** Метрика ложных срабатываний защитного контура. */
+function GuardMetricsPanel() {
+  const [metrics, setMetrics] = useState<GuardMetrics | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(() => {
+    if (!hasCore()) {
+      setError("Оболочка Tauri/Electron не запущена: метрика Guard недоступна.");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    bridge
+      .guardMetrics()
+      .then((next) => setMetrics(next))
+      .catch((cause) => setError(messageOf(cause)))
+      .finally(() => setBusy(false));
+  }, []);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const rate = metrics
+    ? Math.round(metrics.falsePositiveRate * 100)
+    : null;
+
+  const classify = async (verdict: "false_positive" | "confirmed") => {
+    setBusy(true);
+    setError(null);
+    try {
+      await bridge.guardClassify(verdict);
+      const next = await bridge.guardMetrics();
+      setMetrics(next);
+    } catch (cause) {
+      setError(messageOf(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Panel
+      title="Защитный контур"
+      icon={<ShieldCheck size={16} />}
+      className="span-2"
+      aside={
+        metrics && metrics.total > 0 ? (
+          <span className="tag mono">
+            ложных: {rate ?? 0} % · ожидает: {metrics.pending}
+          </span>
+        ) : (
+          <StatusPill status="initializing" compact />
+        )
+      }
+    >
+      {error ? (
+        <div className="notice notice--error" role="alert">
+          {error}
+        </div>
+      ) : null}
+      {metrics ? (
+        <>
+          <div className="metrics-pair metrics-pair--wide">
+            <div>
+              <span className="big">{metrics.total}</span>
+              <span className="muted">детекций</span>
+            </div>
+            <div>
+              <span className="big">{metrics.confirmed}</span>
+              <span className="muted">подтверждено</span>
+            </div>
+            <div>
+              <span className="big">{metrics.falsePositive}</span>
+              <span className="muted">ложных</span>
+            </div>
+            <div>
+              <span className="big">{metrics.pending}</span>
+              <span className="muted">ждут проверки</span>
+            </div>
+          </div>
+          <p className="note">
+            Доля ложных среди классифицированных:{" "}
+            <strong>{rate ?? 0} %</strong>. Guard сам не решает, было ли
+            срабатывание ложным — это делает оператор.
+          </p>
+          <div className="permission-log__actions">
+            <button
+              type="button"
+              className="button"
+              disabled={busy || metrics.pending === 0}
+              onClick={() => void classify("confirmed")}
+            >
+              Подтвердить проверку
+            </button>
+            <button
+              type="button"
+              className="button"
+              disabled={busy || metrics.pending === 0}
+              onClick={() => void classify("false_positive")}
+            >
+              Отметить ложным
+            </button>
+            <button type="button" className="button" disabled={busy} onClick={load}>
+              <RefreshCw size={13} /> Обновить
+            </button>
+          </div>
+        </>
+      ) : (
+        <p className="note">Читаю метрику…</p>
+      )}
+    </Panel>
+  );
+}
+
 /** Панель «Защита Windows»: статус Defender только для чтения. */
-function DefenderPanel() {  const [status, setStatus] = useState<DefenderStatus | null>(null);
+function DefenderPanel() {
+  const [status, setStatus] = useState<DefenderStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(() => {

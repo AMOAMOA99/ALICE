@@ -175,7 +175,7 @@ Rust внутри себя.
 | `vision` — Зрение | `system_state.vision` |
 | `models` — Модели | `system_state.ai` |
 | `integrations` — Интеграции | `system_state.integrations` |
-| `settings` — Настройки | `sentinel_history`, `sentinel_integrity`, `sentinel_policy`, `sentinel_defender`, `performance_metrics`, `permission_history`, `permission_clear`, `system_state` |
+| `settings` — Настройки | `sentinel_history`, `sentinel_integrity`, `sentinel_policy`, `sentinel_defender`, `performance_metrics`, `permission_history`, `permission_clear`, `guard_metrics`, `guard_classify`, `system_state` |
 | `mail` / `calendar` / `notes` | нет команд: честная страница «Не подключено», без фиктивных данных |
 
 Всего 15 разделов; smoke открывает 20 экранов (6 пунктов навигации, 4 плитки,

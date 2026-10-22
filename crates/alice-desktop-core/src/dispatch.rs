@@ -34,6 +34,8 @@ pub const COMMANDS: &[&str] = &[
     "memory_duplicates",
     "permission_history",
     "permission_clear",
+    "guard_metrics",
+    "guard_classify",
     "sentinel_history",
     "sentinel_integrity",
     "sentinel_defender",
@@ -145,6 +147,12 @@ pub async fn dispatch(desktop: &Arc<Desktop>, command: &str, args: Value) -> Res
             permission_clear(desktop);
             Ok(Value::Null)
         }
+        "guard_metrics" => to_json(guard_metrics(desktop)),
+        "guard_classify" => {
+            let verdict: String = arg(&args, "verdict")?;
+            guard_classify(desktop, &verdict)?;
+            Ok(Value::Null)
+        }
         "sentinel_history" => to_json(sentinel_history(desktop, opt(&args, "limit")?)),
         "sentinel_integrity" => to_json(sentinel_integrity(desktop)),
         "sentinel_defender" => Ok(sentinel_defender().await),
@@ -185,7 +193,7 @@ mod tests {
     #[test]
     fn commands_match_the_interface_contract() {
         let unique: HashSet<&str> = COMMANDS.iter().copied().collect();
-        assert_eq!(COMMANDS.len(), 37, "контракт — 37 команд");
+        assert_eq!(COMMANDS.len(), 39, "контракт — 39 команд");
         assert_eq!(unique.len(), COMMANDS.len(), "имена не повторяются");
         for name in [
             "system_state",

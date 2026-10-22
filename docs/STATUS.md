@@ -366,10 +366,15 @@ integration- и doc-тесты всех членов workspace. Ignored — ру
     `permission_history`/`permission_clear` — журнал решений о разрешениях
     (`PermissionLedger` из `alice-security`, заполняется ToolBridge): панель
     «Журнал разрешений» в Настройках со счётчиками Разрешено/Подтверждение/Отказ,
-    повторное чтение и очистку журнала (политика не меняется). Контракт команд
-    расширен с 34 до 37 (dispatch, белый список IPC Electron, parity-тест).
+    повторное чтение и очистку журнала (политика не меняется). `guard_metrics`/
+    `guard_classify` — метрика ложных срабатываний защитного контура: `Guard`
+    теперь живёт в `Desktop` и считает детекции при ingest-событиях Sentinel;
+    панель «Защитный контур» показывает total/подтверждено/ложных/ждут и
+    позволяет оператору классифицировать (подтвердить или отметить ложным).
+    Контракт команд расширен с 34 до 39 (dispatch, белый список IPC Electron,
+    parity-тест).
     Факт: `cargo test -p alice-core-daemon --test parity` — 4/4; clippy чисто;
-    UI build зелёный, Vitest 31/31; Electron smoke — `commands: 37`,
+    UI build зелёный, Vitest 31/31; Electron smoke — `commands: 39`,
     `walk.failures: []`.
 
 ### Пакет готовности к гейту X (этап 13)

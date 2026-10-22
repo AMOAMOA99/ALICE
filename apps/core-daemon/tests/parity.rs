@@ -130,10 +130,10 @@ fn array_len(value: &Value) -> usize {
 fn every_command_answers_over_json_rpc() {
     let mut daemon = Daemon::start();
 
-    // Служебный статус: ровно 37 команд.
+    // Служебный статус: ровно 39 команд.
     let status = daemon.ok("core_status", json!({}));
     assert_eq!(status["state"], "ready");
-    assert_eq!(array_len(&status["commands"]), 37);
+    assert_eq!(array_len(&status["commands"]), 39);
     assert_eq!(status["version"], env!("CARGO_PKG_VERSION"));
 
     // Снимки и журналы.
@@ -264,6 +264,19 @@ fn memory_commands_round_trip_on_isolated_storage() {
     assert!(history.is_array());
     assert_eq!(daemon.ok("permission_clear", json!({})), json!(null));
     assert!(daemon.ok("permission_history", json!({})).is_array());
+
+    // Метрика защитного контура: числа; неверный вердикт отклоняется.
+    let metrics = daemon.ok("guard_metrics", json!({}));
+    assert!(metrics["total"].is_number());
+    assert!(metrics["falsePositiveRate"].is_number());
+    assert_eq!(
+        daemon.ok("guard_classify", json!({ "verdict": "confirmed" })),
+        json!(null)
+    );
+    assert!(daemon.ok("guard_metrics", json!({}))["confirmed"].is_number());
+    let bad = daemon.err("guard_classify", json!({ "verdict": "maybe" }));
+    assert!(bad.contains("Вердикт"), "ожидался отказ: {bad}");
+
     assert_eq!(daemon.ok("memory_forget", json!({ "id": id })), json!(true));
     assert_eq!(
         array_len(&daemon.ok(

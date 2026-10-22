@@ -8,6 +8,7 @@ import type {
   MemoryPruneReport,
   MemoryDedupReport,
   PermissionDecision,
+  GuardMetrics,
   SpeechAudio,
   SystemState,
   TasksSnapshot,
@@ -166,6 +167,11 @@ export const bridge = {
   permissionHistory: (): Promise<PermissionDecision[]> =>
     call<PermissionDecision[]>("permission_history"),
   permissionClear: (): Promise<void> => call<void>("permission_clear"),
+  guardMetrics: (): Promise<GuardMetrics> =>
+    call<GuardMetrics>("guard_metrics"),
+  guardClassify: (
+    verdict: "false_positive" | "confirmed",
+  ): Promise<void> => call<void>("guard_classify", { verdict }),
   memoryExportJson: (): Promise<string> => call<string>("memory_export_json"),
   mediaNowPlaying: (): Promise<MediaNowPlaying | null> =>
     call<MediaNowPlaying | null>("media_now_playing"),

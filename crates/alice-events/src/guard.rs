@@ -208,6 +208,13 @@ impl Guard {
         self.ledger.mark_false_positive();
     }
 
+    /// Зафиксировать выданные детекции (без ранжирования по детекторам).
+    pub fn record_detections(&mut self, count: usize) {
+        for _ in 0..count {
+            self.ledger.record_detection();
+        }
+    }
+
     /// Подтвердить срабатывание.
     pub fn confirm_detection(&mut self) {
         self.ledger.confirm();

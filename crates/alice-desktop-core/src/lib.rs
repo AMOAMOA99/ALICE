@@ -142,6 +142,17 @@ struct PermissionDecisionState {
     at_ms: i64,
 }
 
+/// Сводка журнала срабатываний защитного контура.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GuardMetricsState {
+    total: u64,
+    confirmed: u64,
+    false_positive: u64,
+    pending: u64,
+    false_positive_rate: f64,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct MemoryImportState {
@@ -578,14 +589,23 @@ pub struct Desktop {
     /// Движок Sentinel (история + корреляция + integrity). `None`, если не
     /// удалось открыть хранилище — Sentinel тогда просто неактивен.
     sentinel: Mutex<Option<alice_events::SentinelEngine>>,
+    /// Защитный контур: журнал исходов срабатываний (метрика ложных).
+    guard: Mutex<alice_events::Guard>,
 }
 
 impl Desktop {
-    /// Записать событие в Sentinel-историю (best-effort).
+    /// Записать событие в Sentinel-историю (best-effort). Обнаруженные
+    /// сценарии засчитываются как детекции защитного контура: оператор потом
+    /// классифицирует их как ложные или подтверждённые.
     fn record_sentinel_event(&self, event: &alice_events::Event) {
         if let Ok(mut sentinel) = self.sentinel.lock() {
             if let Some(engine) = sentinel.as_mut() {
-                let _ = engine.ingest(event);
+                if let Ok(findings) = engine.ingest(event) {
+                    if !findings.is_empty() {
+                        let mut guard = self.guard.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.record_detections(findings.len());
+                    }
+                }
             }
         }
     }
@@ -644,6 +664,7 @@ impl Desktop {
             uia_available,
             ocr_available,
             sentinel: Mutex::new(open_sentinel()),
+            guard: Mutex::new(alice_events::Guard::new()),
         };
         desktop.report_startup_integrity();
         desktop
@@ -2342,6 +2363,33 @@ fn permission_clear(desktop: &Arc<Desktop>) {
             runtime.bridge().clear_permission_ledger();
         }
     }
+}
+
+/// Метрика ложных срабатываний Guard (честно: доля среди классифицированных).
+fn guard_metrics(desktop: &Arc<Desktop>) -> GuardMetricsState {
+    let ledger = desktop
+        .guard
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .ledger();
+    GuardMetricsState {
+        total: ledger.total,
+        confirmed: ledger.confirmed,
+        false_positive: ledger.false_positive,
+        pending: ledger.pending,
+        false_positive_rate: ledger.false_positive_rate(),
+    }
+}
+
+/// Классифицировать одно срабатывание оператором: подтверждено или ложно.
+fn guard_classify(desktop: &Arc<Desktop>, verdict: &str) -> Result<(), String> {
+    let mut guard = desktop.guard.lock().unwrap_or_else(|e| e.into_inner());
+    match verdict {
+        "false_positive" => guard.mark_false_positive(),
+        "confirmed" => guard.confirm_detection(),
+        _ => return Err("Вердикт должен быть «false_positive» или «confirmed»".to_string()),
+    }
+    Ok(())
 }
 
 /// Группа кандидатов-дубликатов (домен/значение и повторяющиеся id).

@@ -2450,6 +2450,12 @@ a {
   flex-wrap: wrap;
 }
 
+.metrics-pair--wide {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 26px;
+}
+
 .big {
   font-family: var(--mono);
   font-size: 26px;
