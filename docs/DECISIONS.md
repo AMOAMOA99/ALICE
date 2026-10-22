@@ -84,6 +84,12 @@ Python-сервиса не роняет ядро; Eco-режим может не
 `tools` (с dry-run), `config`, `memory`, `diagnostics`, `shutdown`, `events`,
 позже `ask`.
 
+**Текущее состояние 0.12.0:** реализованы только `--self-check`, `ask`,
+`--config`, `--profile`, `--help`. Подкоманды `status`, `tasks`, `tools`,
+`config`, `memory`, `diagnostics`, `shutdown`, `events` **не реализованы**;
+считать их выполненными нельзя. Основной интерфейс — Tauri + React, CLI
+остаётся диагностическим.
+
 **Причина:** сначала основание, потом интеллект и UI; CLI использует публичные
 API и шину событий; минимальный расход ресурсов.
 

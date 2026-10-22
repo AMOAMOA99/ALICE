@@ -54,7 +54,7 @@ Workspace: 20 крейтов + `apps/desktop` (Tauri-оболочка).
 | `alice-security` | `PermissionEngine`: матрица «действие × разрешение × риск» |
 | `alice-runtime` | Composition root: сборка Runtime, `ask`, `ask_with`, shutdown |
 | `alice-ui` | Легаси-окно eframe/egui (HUD, чат, зрение, настройки) |
-| `alice-cli` | CLI: `status`, `tasks`, `tools`, `config`, `memory`, `diagnostics`, `events`, `ask` |
+| `alice-cli` | CLI: `--self-check`, `ask`, `--config`, `--profile`, `--help`; подкоманд `status`/`tasks`/`tools`/`memory`/`events` в 0.12.0 нет |
 | `alice-services` | DI-контейнер служб |
 | `apps/desktop` | Tauri-команды, мост к runtime и подсистемам, владение процессами |
 
