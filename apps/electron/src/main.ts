@@ -25,7 +25,10 @@ import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { COMMANDS } from "./core-contract";
-import { coreRequest, coreStatus, shutdownCore, startCore } from "./core";
+import { coreRequest, coreStatus, onCoreStatusChange, shutdownCore, startCore } from "./core";
+import { notificationsSupported, notify } from "./notifications";
+import { registerToggleShortcut, releaseShortcuts, type ShortcutState } from "./shortcuts";
+import { createTray, type TrayController } from "./tray";
 
 /// Схема локальных ресурсов: `alice://app/index.html`.
 const APP_SCHEME = "alice";
@@ -94,7 +97,16 @@ const MIME: Readonly<Record<string, string>> = {
 };
 
 let mainWindow: BrowserWindow | null = null;
+let tray: TrayController | null = null;
+let shortcut: ShortcutState | null = null;
 let smokeFinished = false;
+
+/// Сведения о системных интеграциях для дымового прогона и диагностики.
+let shellInfo: Record<string, unknown> = {
+  tray: false,
+  shortcut: null,
+  notifications: false,
+};
 
 // Схема должна быть зарегистрирована до `app.whenReady()`.
 protocol.registerSchemesAsPrivileged([
@@ -275,6 +287,30 @@ function createWindow(): BrowserWindow {
   return window;
 }
 
+/// Показать окно и вернуть фокус (трей, горячая клавиша).
+function showWindow(): void {
+  if (!mainWindow) {
+    return;
+  }
+  if (mainWindow.isMinimized()) {
+    mainWindow.restore();
+  }
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+/// Переключить видимость окна (глобальная горячая клавиша).
+function toggleWindow(): void {
+  if (!mainWindow) {
+    return;
+  }
+  if (mainWindow.isVisible() && mainWindow.isFocused()) {
+    mainWindow.hide();
+    return;
+  }
+  showWindow();
+}
+
 function finishSmoke(ok: boolean, detail: string, extra?: unknown): void {
   if (smokeFinished) {
     return;
@@ -285,6 +321,7 @@ function finishSmoke(ok: boolean, detail: string, extra?: unknown): void {
     detail,
     url: mainWindow?.webContents.getURL() ?? null,
     core: coreStatus(),
+    shell: shellInfo,
     extra: extra ?? null,
   };
   process.stdout.write(`${JSON.stringify(payload)}\n`);
@@ -339,10 +376,31 @@ async function boot(): Promise<void> {
   await protocol.handle(APP_SCHEME, serveApp);
   registerIpc();
   hardenSession();
-  startCore();
 
   const window = createWindow();
   mainWindow = window;
+
+  tray = createTray({
+    onShow: showWindow,
+    onHide: () => mainWindow?.hide(),
+    onQuit: () => app.quit(),
+  });
+  shortcut = registerToggleShortcut(toggleWindow);
+  tray?.setShortcut(shortcut.accelerator, shortcut.registered, shortcut.note);
+  shellInfo = {
+    tray: tray !== null,
+    shortcut,
+    notifications: notificationsSupported(),
+  };
+
+  onCoreStatusChange((status) => {
+    tray?.setCoreStatus(status.state, status.note);
+    if (status.state === "failed" && !SMOKE) {
+      notify("Ядро ALICE остановилось", status.note);
+    }
+  });
+  tray?.setCoreStatus(coreStatus().state, coreStatus().note);
+  startCore();
 
   if (!DEV_URL && !fs.existsSync(path.join(UI_DIST, "index.html"))) {
     const message = `Сборка интерфейса не найдена: ${UI_DIST}. Выполните npm --prefix ui run build.`;
@@ -442,5 +500,10 @@ if (!singleInstance) {
   });
 
   app.on("before-quit", () => shutdownCore());
+  app.on("will-quit", () => {
+    releaseShortcuts();
+    tray?.destroy();
+    tray = null;
+  });
   app.on("window-all-closed", () => app.quit());
 }

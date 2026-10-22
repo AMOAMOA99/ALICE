@@ -57,6 +57,18 @@ let status: CoreStatus = {
 
 const pending = new Map<number, Pending>();
 
+/// Подписчик на изменение состояния ядра (трей, уведомления).
+export type CoreStatusListener = (status: CoreStatus) => void;
+const listeners = new Set<CoreStatusListener>();
+
+/// Подписаться на изменения. Возвращает функцию отписки.
+export function onCoreStatusChange(listener: CoreStatusListener): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
 function executableCandidates(): string[] {
   const name =
     process.platform === "win32"
@@ -91,7 +103,19 @@ function findExecutable(): string | null {
 function setStatus(
   next: Partial<CoreStatus> & Pick<CoreStatus, "state" | "note">,
 ): void {
+  const before = `${status.state}|${status.note}|${status.version}|${status.pid}`;
   status = { ...status, ...next, commands: COMMANDS.size };
+  const after = `${status.state}|${status.note}|${status.version}|${status.pid}`;
+  if (before === after) {
+    return;
+  }
+  for (const listener of listeners) {
+    try {
+      listener(status);
+    } catch {
+      // Подписчик не должен ломать ядро.
+    }
+  }
 }
 
 function rejectAll(reason: string): void {
