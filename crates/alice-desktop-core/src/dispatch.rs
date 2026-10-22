@@ -1,0 +1,227 @@
+//! Единая диспетчеризация команд ядра.
+//!
+//! Имена команд совпадают с контрактом интерфейса (34 команды). Аргументы —
+//! `camelCase`, как их присылает React. Любая неизвестная команда — явная
+//! ошибка: молчаливых заглушек нет.
+
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+use serde_json::Value;
+use std::sync::Arc;
+
+use super::*;
+
+/// Полный список команд, которые принимает ядро.
+pub const COMMANDS: &[&str] = &[
+    "system_state",
+    "telemetry",
+    "events",
+    "tasks",
+    "send_command",
+    "synthesize_speech",
+    "stop_speech",
+    "voice_settings",
+    "set_voice_setting",
+    "memory_entries",
+    "memory_similar",
+    "memory_remember",
+    "memory_forget",
+    "memory_set_entry_disabled",
+    "memory_set_domain",
+    "memory_import_json",
+    "memory_prune",
+    "memory_export_json",
+    "sentinel_history",
+    "sentinel_integrity",
+    "sentinel_defender",
+    "sentinel_policy",
+    "learning_skills",
+    "learning_experiments",
+    "learning_candidates",
+    "learning_dataset",
+    "learning_skill_transition",
+    "learning_skill_rollback",
+    "learning_rules",
+    "learning_evaluate_rule",
+    "performance_metrics",
+    "learning_record_experiment",
+    "media_now_playing",
+    "weather",
+];
+
+fn to_json<T: Serialize>(value: T) -> Result<Value, String> {
+    serde_json::to_value(value).map_err(|error| format!("Ответ не сериализован: {error}"))
+}
+
+fn arg<T: DeserializeOwned>(args: &Value, name: &str) -> Result<T, String> {
+    let value = args
+        .get(name)
+        .ok_or_else(|| format!("Нет аргумента «{name}»"))?;
+    serde_json::from_value(value.clone()).map_err(|error| format!("Аргумент «{name}»: {error}"))
+}
+
+fn opt<T: DeserializeOwned>(args: &Value, name: &str) -> Result<Option<T>, String> {
+    match args.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => serde_json::from_value(value.clone())
+            .map(Some)
+            .map_err(|error| format!("Аргумент «{name}»: {error}")),
+    }
+}
+
+/// Выполнить команду и вернуть JSON-результат.
+///
+/// Возвращает `Err(String)` только для настоящих ошибок: интерфейс показывает
+/// их как есть, без подмены демонстрационными данными.
+pub async fn dispatch(desktop: &Arc<Desktop>, command: &str, args: Value) -> Result<Value, String> {
+    let args = if args.is_null() {
+        Value::Object(serde_json::Map::new())
+    } else {
+        args
+    };
+
+    match command {
+        "system_state" => to_json(system_state(desktop)),
+        "telemetry" => to_json(telemetry(desktop)),
+        "events" => to_json(events(desktop, opt(&args, "limit")?)),
+        "tasks" => to_json(tasks(desktop).await?),
+        "send_command" => to_json(send_command(desktop, arg(&args, "text")?).await?),
+        "synthesize_speech" => {
+            to_json(synthesize_speech(desktop, arg(&args, "text")?, opt(&args, "voice")?).await?)
+        }
+        "stop_speech" => {
+            stop_speech(desktop)?;
+            Ok(Value::Null)
+        }
+        "voice_settings" => to_json(voice_settings(desktop)),
+        "set_voice_setting" => to_json(set_voice_setting(
+            desktop,
+            arg(&args, "key")?,
+            arg(&args, "value")?,
+        )?),
+        "memory_entries" => to_json(memory_entries(
+            desktop,
+            opt(&args, "query")?,
+            opt(&args, "category")?,
+            opt(&args, "includeDisabled")?,
+            opt(&args, "limit")?,
+        )?),
+        "memory_similar" => to_json(memory_similar(
+            desktop,
+            arg(&args, "query")?,
+            opt(&args, "limit")?,
+        )?),
+        "memory_remember" => to_json(memory_remember(
+            desktop,
+            arg(&args, "category")?,
+            arg(&args, "key")?,
+            arg(&args, "value")?,
+        )?),
+        "memory_forget" => to_json(memory_forget(desktop, arg(&args, "id")?)?),
+        "memory_set_entry_disabled" => to_json(memory_set_entry_disabled(
+            desktop,
+            arg(&args, "id")?,
+            arg(&args, "disabled")?,
+        )?),
+        "memory_set_domain" => to_json(memory_set_domain(
+            desktop,
+            arg(&args, "domain")?,
+            arg(&args, "enabled")?,
+        )?),
+        "memory_import_json" => to_json(memory_import_json(
+            desktop,
+            arg(&args, "json")?,
+            arg(&args, "replace")?,
+            arg(&args, "confirmReplace")?,
+        )?),
+        "memory_prune" => to_json(memory_prune(desktop, arg(&args, "days")?)?),
+        "memory_export_json" => to_json(memory_export_json(desktop)?),
+        "sentinel_history" => to_json(sentinel_history(desktop, opt(&args, "limit")?)),
+        "sentinel_integrity" => to_json(sentinel_integrity(desktop)),
+        "sentinel_defender" => Ok(sentinel_defender().await),
+        "sentinel_policy" => Ok(sentinel_policy()),
+        "learning_skills" => to_json(learning_skills(desktop)?),
+        "learning_experiments" => to_json(learning_experiments(desktop)?),
+        "learning_candidates" => to_json(learning_candidates(desktop)?),
+        "learning_dataset" => to_json(learning_dataset(desktop, opt(&args, "limit")?)?),
+        "learning_skill_transition" => to_json(learning_skill_transition(
+            desktop,
+            arg(&args, "id")?,
+            arg(&args, "action")?,
+        )?),
+        "learning_skill_rollback" => to_json(learning_skill_rollback(desktop, arg(&args, "id")?)?),
+        "learning_rules" => to_json(learning_rules(desktop)?),
+        "learning_evaluate_rule" => to_json(learning_evaluate_rule(desktop, arg(&args, "name")?)?),
+        "performance_metrics" => Ok(performance_metrics(desktop)),
+        "learning_record_experiment" => to_json(learning_record_experiment(
+            desktop,
+            arg(&args, "hypothesis")?,
+            arg(&args, "metric")?,
+            arg(&args, "baseline")?,
+            arg(&args, "candidate")?,
+            opt(&args, "higherIsBetter")?,
+            opt(&args, "minGain")?,
+        )?),
+        "media_now_playing" => to_json(media_now_playing()),
+        "weather" => to_json(weather()),
+        other => Err(format!("Неизвестная команда ядра: {other}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn commands_match_the_interface_contract() {
+        let unique: HashSet<&str> = COMMANDS.iter().copied().collect();
+        assert_eq!(COMMANDS.len(), 34, "контракт — 34 команды");
+        assert_eq!(unique.len(), COMMANDS.len(), "имена не повторяются");
+        for name in [
+            "system_state",
+            "send_command",
+            "synthesize_speech",
+            "memory_export_json",
+            "learning_record_experiment",
+            "media_now_playing",
+            "weather",
+        ] {
+            assert!(COMMANDS.contains(&name), "нет команды {name}");
+        }
+    }
+
+    #[test]
+    fn missing_argument_names_the_field() {
+        let args = serde_json::json!({});
+        let result = arg::<String>(&args, "text");
+        assert!(
+            result.is_err(),
+            "обязательный аргумент должен требовать значение"
+        );
+        if let Err(error) = result {
+            assert!(error.contains("text"), "{error}");
+        }
+    }
+
+    #[test]
+    fn optional_argument_accepts_absence_and_null() {
+        let args = serde_json::json!({ "limit": null });
+        let present = opt::<usize>(&args, "limit");
+        assert!(matches!(present, Ok(None)), "null — это отсутствие");
+        let absent = opt::<usize>(&args, "missing");
+        assert!(matches!(absent, Ok(None)), "нет ключа — тоже отсутствие");
+        let number = opt::<usize>(&serde_json::json!({ "limit": 5 }), "limit");
+        assert!(matches!(number, Ok(Some(5))), "число читается");
+    }
+
+    #[test]
+    fn wrong_argument_type_is_explained() {
+        let args = serde_json::json!({ "limit": "много" });
+        let result = opt::<usize>(&args, "limit");
+        assert!(result.is_err(), "строка не должна приниматься за число");
+        if let Err(error) = result {
+            assert!(error.contains("limit"), "{error}");
+        }
+    }
+}

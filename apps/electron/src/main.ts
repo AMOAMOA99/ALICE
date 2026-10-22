@@ -24,7 +24,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { COMMANDS, coreRequest, coreStatus } from "./core";
+import { COMMANDS } from "./core-contract";
+import { coreRequest, coreStatus, shutdownCore, startCore } from "./core";
 
 /// Схема локальных ресурсов: `alice://app/index.html`.
 const APP_SCHEME = "alice";
@@ -294,7 +295,7 @@ function finishSmoke(ok: boolean, detail: string, extra?: unknown): void {
 interface SmokeInfo {
   rootNodes?: number;
   bridge?: boolean;
-  coreError?: string | null;
+  core?: unknown;
   denied?: string | null;
   title?: string;
   url?: string;
@@ -306,14 +307,13 @@ interface SmokeInfo {
 const SMOKE_SCRIPT = `(async () => {
   const rootNodes = document.getElementById("root")?.childElementCount ?? 0;
   const bridge = typeof window.alice?.invoke === "function";
-  let coreError = null;
+  let core = null;
   let denied = null;
   if (bridge) {
     try {
-      await window.alice.invoke("system_state");
-      coreError = "неожиданный успех";
+      core = await window.alice.invoke("system_state");
     } catch (error) {
-      coreError = String(error?.message ?? error);
+      core = { error: String(error?.message ?? error) };
     }
     try {
       await window.alice.invoke("rm_rf");
@@ -325,7 +325,7 @@ const SMOKE_SCRIPT = `(async () => {
   return {
     rootNodes,
     bridge,
-    coreError,
+    core,
     denied,
     title: document.title,
     url: location.href,
@@ -339,6 +339,7 @@ async function boot(): Promise<void> {
   await protocol.handle(APP_SCHEME, serveApp);
   registerIpc();
   hardenSession();
+  startCore();
 
   const window = createWindow();
   mainWindow = window;
@@ -364,9 +365,14 @@ async function boot(): Promise<void> {
         .executeJavaScript(SMOKE_SCRIPT, true)
         .then((info: SmokeInfo) => {
           const rootNodes = Number(info?.rootNodes ?? 0);
+          const core = info?.core as
+            | { core?: { status?: string }; error?: string }
+            | null
+            | undefined;
           const coreOk =
-            typeof info?.coreError === "string" &&
-            info.coreError.includes("Ядро ALICE не подключено");
+            (typeof core?.core?.status === "string" && core.core.status.length > 0) ||
+            (typeof core?.error === "string" &&
+              /Ядро (ALICE )?не (подключено|собрано)/.test(core.error));
           const deniedOk =
             typeof info?.denied === "string" &&
             info.denied.includes("не разрешена");
@@ -435,5 +441,6 @@ if (!singleInstance) {
     app.exit(1);
   });
 
+  app.on("before-quit", () => shutdownCore());
   app.on("window-all-closed", () => app.quit());
 }

@@ -36,7 +36,7 @@ ALICE — локальная персональная ИИ-система: яз�
 
 | Слой | Технология |
 |---|---|
-| Ядро | Rust 2021, 20 крейтов, Tokio, `rusqlite` (bundled SQLite) |
+| Ядро | Rust 2021, 21 крейт, Tokio, `rusqlite` (bundled SQLite) |
 | Интерфейс | Сейчас Tauri 2 + React 19 + TypeScript strict + Vite 7; после гейта X — Electron |
 | Легаси-интерфейс | `alice-ui` на eframe/egui 0.37 — до паритета, не развивается; после Electron удаляется |
 | LLM | `llama-server` + GGUF, OpenAI-совместимый HTTP/SSE |
@@ -255,8 +255,9 @@ waveIn → VAD/буфер → asr_worker (Vosk) → активация по им
 ## 7. Структура репозитория
 
 ```
-crates/            20 крейтов ядра и интерфейсов
+crates/            21 крейт ядра и интерфейсов (включая alice-desktop-core)
 apps/desktop/      Tauri-оболочка (Rust); после Electron удаляется
+apps/core-daemon/  Процесс ядра: JSON-RPC 2.0 по stdio; общий dispatch
 apps/electron/     Electron-оболочка (этап 13): main, preload, IPC-контракт; ядро — отдельным процессом
 ui/                React + TypeScript Command Center; после Electron — только его renderer
 services/          Python-воркеры: voice, desktop, browser

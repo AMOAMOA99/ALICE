@@ -7,8 +7,9 @@
   "main": "dist/main.js",
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "start": "npm run build && electron .",
-    "smoke": "npm run build && electron . --smoke",
+    "core": "cargo build --manifest-path ../../Cargo.toml -p alice-core-daemon",
+    "start": "npm run build && npm run core && electron .",
+    "smoke": "npm run build && npm run core && electron . --smoke",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "devDependencies": {

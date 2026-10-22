@@ -1,0 +1,2542 @@
+//! Ядро оболочки Command Center без привязки к UI (этап 13, ADR-0023).
+//!
+//! Здесь живёт всё, что раньше было в Tauri-командах: состояние `Desktop`,
+//! снимки (система, телеметрия, память, Sentinel, обучение), голос, медиа и
+//! погода. Tauri-оболочка и Electron вызывают один и тот же `dispatch`, поэтому
+//! расхождение поведения исключено по построению.
+//!
+//! Крейт не зависит от Tauri и Electron: это обычная Rust-библиотека. Процесс
+//! ядра (`alice-core-daemon`) и Electron-оболочка общаются по JSON-RPC.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+use serde::Serialize;
+
+mod dispatch;
+
+pub use dispatch::{dispatch, COMMANDS};
+
+#[cfg(windows)]
+use alice_platform::windows::{qwen_tts, QwenSpeechService};
+use alice_platform::{Platform, SpeechRequest, SpeechService, VoiceReference};
+use alice_telemetry::{Metrics, Sampler};
+
+/// Транскрипт референса по умолчанию (ICL-режим клонирования). Референс и
+/// его текст совпадают, иначе клон перенимает чужую интонацию.
+const DEFAULT_CLONE_TEXT: &str = "Привет. Меня зовут Алиса. Я говорю спокойно, мягко и тепло. \
+Это моя запись для настройки голоса. Сегодня хороший день, и я рада помочь. Когда я говорю, \
+я делаю небольшие паузы и мягко заканчиваю фразы.";
+/// По умолчанию используется ICL (тембр и манера речи), а не только x-vector.
+const DEFAULT_CLONE_X_VECTOR: bool = false;
+
+/// Сколько событий держит кольцевой буфер оболочки.
+const EVENT_CAPACITY: usize = 256;
+/// Версия контрактов интерфейса (docs/architecture/UI_CONTRACTS.md).
+const SCHEMA_VERSION: u32 = 1;
+
+// ---------------------------------------------------------------------------
+// Контракты (camelCase, см. docs/architecture/UI_CONTRACTS.md)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CoreState {
+    status: &'static str,
+    degraded: bool,
+    diagnostics: Option<String>,
+    message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AiState {
+    status: &'static str,
+    provider: Option<String>,
+    model: Option<String>,
+    mode: &'static str,
+    note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VoiceState {
+    tts: &'static str,
+    asr: &'static str,
+    speaker: Option<String>,
+    /// Озвучивать ответы (значение из общего ui-state.txt).
+    auto_speak: bool,
+    note: Option<String>,
+    /// Реально выбранный движок: `qwen3-tts`, `silero` или `winrt`.
+    engine: String,
+    /// Имя модели, если движок её использует.
+    model: Option<String>,
+    /// Языковой режим: `auto`, `ru` или `en`.
+    language: Option<String>,
+    /// Пик VRAM последнего синтеза, МБ.
+    vram_mb: Option<f64>,
+    /// Время синтеза последнего ответа, мс.
+    latency_ms: Option<f64>,
+    /// Real-time factor последнего синтеза.
+    rtf: Option<f64>,
+    /// Последний ответ взят из кэша, а не синтезирован заново.
+    cached: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MemoryDomainState {
+    domain: String,
+    count: i64,
+    disabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MemoryState {
+    status: &'static str,
+    domains: Option<usize>,
+    entries: Option<i64>,
+    size_bytes: Option<u64>,
+    breakdown: Vec<MemoryDomainState>,
+    note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MemoryEntryState {
+    id: i64,
+    category: String,
+    key: String,
+    value: String,
+    source: String,
+    created_at_ms: i64,
+    updated_at_ms: i64,
+    disabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MemoryPruneState {
+    cutoff_ms: i64,
+    task_history: usize,
+    tool_results: usize,
+    statistics: usize,
+    entry_history: usize,
+    before_bytes: Option<u64>,
+    after_bytes: Option<u64>,
+    backup_path: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MemoryImportState {
+    mode: &'static str,
+    settings: i64,
+    entries: i64,
+    notes: i64,
+    corrections: i64,
+    rules: i64,
+    task_history: i64,
+    stats: i64,
+    before_bytes: Option<u64>,
+    after_bytes: Option<u64>,
+    backup_path: String,
+}
+
+impl From<alice_memory::MemoryEntry> for MemoryEntryState {
+    fn from(entry: alice_memory::MemoryEntry) -> Self {
+        Self {
+            id: entry.id,
+            category: entry.category,
+            key: entry.key,
+            value: entry.value,
+            source: entry.source,
+            created_at_ms: entry.created_at_ms,
+            updated_at_ms: entry.updated_at_ms,
+            disabled: entry.disabled,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VisionState {
+    status: &'static str,
+    uia: bool,
+    ocr: bool,
+    note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NetworkState {
+    status: &'static str,
+    note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct IntegrationState {
+    id: String,
+    name: String,
+    status: &'static str,
+    note: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LearningState {
+    status: &'static str,
+    note: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SystemState {
+    schema_version: u32,
+    version: String,
+    profile: String,
+    uptime_secs: u64,
+    core: CoreState,
+    ai: AiState,
+    voice: VoiceState,
+    memory: MemoryState,
+    planner: &'static str,
+    vision: VisionState,
+    pc_control: &'static str,
+    network: NetworkState,
+    integrations: Vec<IntegrationState>,
+    learning: LearningState,
+    captured_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NowPlayingState {
+    title: String,
+    artist: String,
+    app: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TelemetryState {
+    cpu_ratio: f32,
+    cpu_cores: usize,
+    ram_used_gib: f64,
+    ram_total_gib: f64,
+    disk_used_gib: f64,
+    disk_total_gib: f64,
+    gpu: Option<String>,
+    vram_used_gib: Option<f64>,
+    vram_gib: Option<f64>,
+    gpu_ratio: f32,
+    processes: usize,
+    windows: usize,
+    apps: usize,
+    memory_domains: usize,
+    memory_entries: i64,
+    now_playing: Option<NowPlayingState>,
+    captured_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AppEvent {
+    id: u64,
+    kind: String,
+    source: String,
+    message: String,
+    level: &'static str,
+    timestamp_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TaskInfo {
+    id: String,
+    title: String,
+    state: String,
+    priority: String,
+    progress: Option<f32>,
+    started_at: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TasksSnapshot {
+    items: Vec<TaskInfo>,
+    note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CommandResult {
+    ok: bool,
+    text: String,
+    actions: Vec<String>,
+    error: Option<String>,
+    duration_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SpeechAudio {
+    /// WAV в base64: frontend проигрывает его и анализирует реальный уровень.
+    wav_base64: String,
+    /// Движок, который реально синтезировал звук.
+    engine: String,
+    /// Ответ длиннее лимита озвучки?
+    truncated: bool,
+    /// Длительность WAV, мс.
+    duration_ms: Option<u64>,
+}
+
+/// Настройки TTS для панели «Голос».
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VoiceSettings {
+    language: String,
+    volume: f32,
+    auto_speak: bool,
+    /// Qwen3-TTS реально установлен (Base-модель + CUDA-окружение)?
+    qwen_available: bool,
+    /// Текущая модель.
+    model: Option<String>,
+    /// Путь к записи-референсу.
+    clone_reference: String,
+    /// Транскрипт референса (ICL).
+    clone_text: String,
+    /// Клон использует только x-vector (тембр без манеры речи)?
+    clone_x_vector: bool,
+    /// Файл референса существует?
+    clone_reference_present: bool,
+    /// Профиль ресурсов (Eco/Balanced/Performance/Adaptive).
+    resource_profile: String,
+    /// Результат последнего гейта управления ресурсами для TTS.
+    last_resource_gate: Option<String>,
+}
+
+fn voice_settings_snapshot(desktop: &Desktop) -> VoiceSettings {
+    let settings = read_ui_settings();
+    #[cfg(windows)]
+    let qwen_available = qwen_tts::available();
+    #[cfg(not(windows))]
+    let qwen_available = false;
+    let reference = settings.voice_clone_reference.trim();
+    let clone_reference_present =
+        !reference.is_empty() && std::path::Path::new(reference).is_file();
+    let resource_profile = desktop
+        .resources
+        .lock()
+        .map(|resources| profile_name(resources.profile()).to_string())
+        .unwrap_or_else(|_| "balanced".to_string());
+    let last_resource_gate = desktop
+        .last_resource_gate
+        .lock()
+        .ok()
+        .and_then(|gate| gate.clone());
+    VoiceSettings {
+        language: settings.voice_language,
+        volume: settings.voice_volume,
+        auto_speak: settings.voice_enabled,
+        qwen_available,
+        model: qwen_available.then(|| qwen_tts_model_label().to_string()),
+        clone_reference: settings.voice_clone_reference,
+        clone_text: settings.voice_clone_text,
+        clone_x_vector: settings.voice_clone_x_vector,
+        clone_reference_present,
+        resource_profile,
+        last_resource_gate,
+    }
+}
+
+fn voice_settings(desktop: &Arc<Desktop>) -> VoiceSettings {
+    voice_settings_snapshot(desktop)
+}
+
+/// Остановить текущий синтез и воспроизведение.
+///
+/// Qwen нельзя прервать внутри CUDA, поэтому его воркер убивается: следующий
+/// синтез лениво загрузит модель. Silero останавливает свой адаптер; WAV в
+/// WebView останавливает интерфейс отдельно.
+fn stop_speech(desktop: &Arc<Desktop>) -> Result<(), String> {
+    #[cfg(windows)]
+    if let Some(qwen) = &desktop.qwen {
+        let _ = qwen.stop();
+    }
+    if let Some(engines) = &desktop.speech {
+        let _ = engines.primary.stop();
+        let _ = engines.fallback.stop();
+    }
+    Ok(())
+}
+
+fn set_voice_setting(
+    desktop: &Arc<Desktop>,
+    key: String,
+    value: String,
+) -> Result<VoiceSettings, String> {
+    write_voice_setting(&key, &value)?;
+    Ok(voice_settings_snapshot(desktop))
+}
+
+// ---------------------------------------------------------------------------
+// Состояние оболочки
+// ---------------------------------------------------------------------------
+
+/// Настройки, которые пользователь уже менял в текущем интерфейсе.
+/// Читаем тот же файл, а не заводим второй источник истины.
+#[derive(Debug, Clone)]
+struct UiSettings {
+    profile: String,
+    voice_enabled: bool,
+    /// Темп и тон Silero больше не используются: они остаются только как
+    /// границы разбиения фраз для выбранного голоса.
+    voice_speed: u16,
+    voice_pitch: i16,
+    voice_volume: f32,
+    /// `auto`, `ru` или `en`.
+    voice_language: String,
+    /// Путь к записи-референсу клонирования.
+    voice_clone_reference: String,
+    /// Транскрипт референса (ICL). Пусто — только тембр (x-vector).
+    voice_clone_text: String,
+    /// Использовать только эмбеддинг говорящего.
+    voice_clone_x_vector: bool,
+}
+
+impl Default for UiSettings {
+    fn default() -> Self {
+        Self {
+            profile: "Balanced".to_string(),
+            voice_enabled: true,
+            voice_speed: 95,
+            voice_pitch: -5,
+            voice_volume: 1.0,
+            voice_language: "auto".to_string(),
+            voice_clone_reference: default_clone_reference(),
+            voice_clone_text: DEFAULT_CLONE_TEXT.to_string(),
+            voice_clone_x_vector: DEFAULT_CLONE_X_VECTOR,
+        }
+    }
+}
+
+/// Реальные движки синтеза из `alice-platform`: Silero → WinRT/SAPI.
+/// Второго TTS-контура нет.
+struct SpeechEngines {
+    primary: Arc<dyn SpeechService>,
+    fallback: Arc<dyn SpeechService>,
+}
+
+/// Снимок Qwen для панели состояния; на Linux движка нет.
+#[derive(Default)]
+struct QwenStatus {
+    language: Option<String>,
+    model: Option<String>,
+    vram_mb: Option<f64>,
+    latency_ms: Option<f64>,
+    rtf: Option<f64>,
+    cached: bool,
+    error: Option<String>,
+}
+
+fn qwen_tts_model_label() -> &'static str {
+    #[cfg(windows)]
+    {
+        qwen_tts::MODEL_NAME
+    }
+    #[cfg(not(windows))]
+    {
+        "Qwen3-TTS"
+    }
+}
+
+/// Единственный голосовой движок — Qwen3-TTS с клонированным голосом.
+/// Резервного TTS нет: если он недоступен, синтез возвращает явную ошибку.
+fn qwen_engine(desktop: &Desktop) -> Option<Arc<dyn SpeechService>> {
+    #[cfg(windows)]
+    {
+        desktop
+            .qwen
+            .as_ref()
+            .map(|qwen| Arc::clone(qwen) as Arc<dyn SpeechService>)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = desktop;
+        None
+    }
+}
+
+/// Референс клонирования для текущих настроек. Файл обязателен: без него
+/// синтез не выполняется и не подменяется другим голосом.
+fn clone_reference_for(settings: &UiSettings) -> Option<VoiceReference> {
+    let audio = settings.voice_clone_reference.trim();
+    if audio.is_empty() || !std::path::Path::new(audio).is_file() {
+        return None;
+    }
+    let text = settings.voice_clone_text.trim();
+    Some(VoiceReference {
+        audio: audio.to_string(),
+        text: (!text.is_empty()).then(|| text.to_string()),
+        x_vector_only: settings.voice_clone_x_vector,
+    })
+}
+
+fn qwen_status(_desktop: &Desktop) -> Option<QwenStatus> {
+    #[cfg(windows)]
+    {
+        _desktop.qwen.as_ref().map(|qwen| {
+            let metrics = qwen.metrics();
+            QwenStatus {
+                language: metrics.language,
+                model: metrics.model,
+                vram_mb: metrics.vram_peak_mb,
+                latency_ms: metrics.synth_ms,
+                rtf: metrics.rtf,
+                cached: metrics.cached,
+                error: metrics.last_error,
+            }
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+struct EventLog {
+    next_id: u64,
+    items: Vec<AppEvent>,
+}
+
+impl EventLog {
+    fn new() -> Self {
+        Self {
+            next_id: 1,
+            items: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, kind: &str, source: &str, message: String, level: &'static str) {
+        let event = AppEvent {
+            id: self.next_id,
+            kind: kind.to_string(),
+            source: source.to_string(),
+            message,
+            level,
+            timestamp_ms: now_ms(),
+        };
+        self.next_id += 1;
+        self.items.insert(0, event);
+        self.items.truncate(EVENT_CAPACITY);
+    }
+}
+
+/// Состояние оболочки: единый экземпляр на процесс.
+pub struct Desktop {
+    started: Instant,
+    version: String,
+    settings: UiSettings,
+    sampler: Mutex<Sampler>,
+    events: Mutex<EventLog>,
+    runtime: Mutex<Option<alice_runtime::Runtime>>,
+    runtime_error: Mutex<Option<String>>,
+    tasks: alice_tasks::TaskManager,
+    memory_path: PathBuf,
+    platform_ok: bool,
+    speech: Option<SpeechEngines>,
+    /// Qwen3-TTS, если модель и CUDA-окружение найдены. Тот же экземпляр
+    /// используется как единственный голосовой движок, поэтому метрики
+    /// доступны панели.
+    #[cfg(windows)]
+    qwen: Option<Arc<QwenSpeechService>>,
+    /// Единый диспетчер ресурсов (профиль, тяжёлые задачи, бюджеты).
+    resources: Mutex<alice_resources::ResourceManager>,
+    /// Результат последнего гейта ресурсов для TTS.
+    last_resource_gate: Mutex<Option<String>>,
+    metrics: alice_resources::MetricsLedger,
+    asr_available: bool,
+    uia_available: bool,
+    ocr_available: bool,
+    /// Движок Sentinel (история + корреляция + integrity). `None`, если не
+    /// удалось открыть хранилище — Sentinel тогда просто неактивен.
+    sentinel: Mutex<Option<alice_events::SentinelEngine>>,
+}
+
+impl Desktop {
+    /// Записать событие в Sentinel-историю (best-effort).
+    fn record_sentinel_event(&self, event: &alice_events::Event) {
+        if let Ok(mut sentinel) = self.sentinel.lock() {
+            if let Some(engine) = sentinel.as_mut() {
+                let _ = engine.ingest(event);
+            }
+        }
+    }
+
+    fn new() -> Self {
+        let settings = read_ui_settings();
+        let memory_path = alice_runtime::memory_path();
+        let mut events = EventLog::new();
+        events.push(
+            "application_started",
+            "desktop",
+            "Command Center запущен".to_string(),
+            "info",
+        );
+
+        let platform = Platform::current().ok();
+        let platform_ok = platform.is_some();
+        // Qwen выбирается только при явно доступных файлах модели и
+        // Python-окружении; CUDA проверяется первым синтезом, а не при старте.
+        // Другого голосового движка нет: резервный Silero не подставляется.
+        #[cfg(windows)]
+        let qwen = qwen_tts::available().then(|| Arc::new(QwenSpeechService::new()));
+        // Базовый контракт платформы (Silero → WinRT/SAPI) остаётся для
+        // остановки и истории, но в синтезе голоса не используется.
+        let speech = platform.as_ref().map(|platform| {
+            let (primary, fallback) = platform.speech_owned();
+            SpeechEngines { primary, fallback }
+        });
+        let asr_available = alice_voice::VoskConfig::discover().is_ok();
+        let uia_available = platform_ok && cfg!(windows);
+        let ocr_available = platform_ok && cfg!(windows);
+        drop(platform);
+
+        let resource_profile = profile_for(&settings.profile);
+
+        let desktop = Self {
+            started: Instant::now(),
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            settings,
+            sampler: Mutex::new(Sampler::start(memory_path.clone())),
+            events: Mutex::new(events),
+            runtime: Mutex::new(None),
+            runtime_error: Mutex::new(None),
+            tasks: alice_tasks::TaskManager::new(),
+            memory_path,
+            platform_ok,
+            speech,
+            #[cfg(windows)]
+            qwen,
+            resources: Mutex::new(alice_resources::ResourceManager::with_profile(
+                resource_profile,
+            )),
+            last_resource_gate: Mutex::new(None),
+            metrics: alice_resources::MetricsLedger::new(),
+            asr_available,
+            uia_available,
+            ocr_available,
+            sentinel: Mutex::new(open_sentinel()),
+        };
+        desktop.report_startup_integrity();
+        desktop
+            .metrics
+            .record(alice_resources::MeasurePointKind::Startup);
+        desktop
+    }
+
+    /// Опубликовать стартовое событие integrity-проверки (если есть нарушения).
+    fn report_startup_integrity(&self) {
+        let violations = self.sentinel.lock().ok().and_then(|sentinel| {
+            sentinel
+                .as_ref()
+                .map(|engine| engine.integrity_violations())
+        });
+        if let Some(violations) = violations {
+            if !violations.is_empty() {
+                let payload = serde_json::json!({
+                    "violations": violations.iter().map(|v| v.describe()).collect::<Vec<_>>(),
+                })
+                .to_string();
+                self.record_sentinel_event(&alice_events::Event {
+                    id: 0,
+                    kind: alice_events::EventKind::ConfigurationChanged,
+                    timestamp_ms: now_ms(),
+                    source: "sentinel".to_string(),
+                    schema_version: alice_events::EVENT_SCHEMA_VERSION,
+                    task_id: None,
+                    payload: Some(payload),
+                });
+            }
+        }
+    }
+
+    fn event(&self, kind: &str, source: &str, message: impl Into<String>, level: &'static str) {
+        if let Ok(mut log) = self.events.lock() {
+            log.push(kind, source, message.into(), level);
+        }
+    }
+
+    fn uptime_secs(&self) -> u64 {
+        self.started.elapsed().as_secs()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Команды
+// ---------------------------------------------------------------------------
+
+fn system_state(desktop: &Arc<Desktop>) -> SystemState {
+    let (core, runtime_profile) = {
+        let runtime = desktop.runtime.lock().ok();
+        let error = desktop.runtime_error.lock().ok();
+        match runtime.as_deref().and_then(|slot| slot.as_ref()) {
+            Some(runtime) => (
+                CoreState {
+                    status: if runtime.is_degraded() {
+                        "degraded"
+                    } else {
+                        "ready"
+                    },
+                    degraded: runtime.is_degraded(),
+                    diagnostics: Some(runtime.diagnostics()),
+                    message: None,
+                },
+                Some(runtime.profile().to_string()),
+            ),
+            None => match error.as_deref().and_then(|slot| slot.as_deref()) {
+                Some(message) => (
+                    CoreState {
+                        status: "failed",
+                        degraded: false,
+                        diagnostics: None,
+                        message: Some(message.to_string()),
+                    },
+                    None,
+                ),
+                None => (
+                    CoreState {
+                        status: "initializing",
+                        degraded: false,
+                        diagnostics: None,
+                        message: Some("Ядро запускается".to_string()),
+                    },
+                    None,
+                ),
+            },
+        }
+    };
+
+    // Настройки читаются на каждый снимок: изменения из React применяются
+    // без перезапуска окна.
+    let settings = read_ui_settings();
+    let profile = runtime_profile.unwrap_or_else(|| settings.profile.clone());
+    let core_status = core.status;
+
+    let ai = AiState {
+        status: match core_status {
+            "ready" | "degraded" => "ready",
+            "failed" => "failed",
+            _ => "initializing",
+        },
+        provider: Some("llama.cpp (локальный)".to_string()),
+        model: None,
+        mode: "local",
+        note: Some("Модель запускается при первом запросе".to_string()),
+    };
+
+    let qwen = qwen_status(desktop);
+    let qwen_ready = qwen.is_some();
+    let reference_present = clone_reference_for(&settings).is_some();
+    let voice = VoiceState {
+        tts: if qwen_ready { "ready" } else { "unavailable" },
+        asr: if desktop.asr_available {
+            "ready"
+        } else {
+            "unavailable"
+        },
+        speaker: Some(if qwen_ready {
+            qwen.as_ref()
+                .and_then(|status| status.model.clone())
+                .unwrap_or_else(|| qwen_tts_model_label().to_string())
+        } else {
+            "клон не настроен".to_string()
+        }),
+        auto_speak: settings.voice_enabled,
+        note: Some(match (&qwen, qwen_ready) {
+            (Some(status), true) => match &status.error {
+                Some(error) => format!(
+                    "Qwen3-TTS Base: последний синтез не удался ({error}). \
+                     Модель загрузится при повторе."
+                ),
+                None => format!(
+                    "{} · клонированный голос · язык {}{}. \
+                     Модель загружается лениво при первом синтезе.",
+                    status
+                        .model
+                        .clone()
+                        .unwrap_or_else(|| qwen_tts_model_label().to_string()),
+                    settings.voice_language,
+                    if reference_present {
+                        ""
+                    } else {
+                        " · референс не найден: озвучка недоступна"
+                    }
+                ),
+            },
+            _ => "Qwen3-TTS Base не найден: озвучка недоступна, другого голоса нет.".to_string(),
+        }),
+        engine: "qwen3-tts".to_string(),
+        model: qwen_ready.then(|| {
+            qwen.as_ref()
+                .and_then(|status| status.model.clone())
+                .unwrap_or_else(|| qwen_tts_model_label().to_string())
+        }),
+        language: Some(
+            qwen.as_ref()
+                .and_then(|status| status.language.clone())
+                .unwrap_or_else(|| settings.voice_language.clone()),
+        ),
+        vram_mb: qwen.as_ref().and_then(|status| status.vram_mb),
+        latency_ms: qwen.as_ref().and_then(|status| status.latency_ms),
+        rtf: qwen.as_ref().and_then(|status| status.rtf),
+        cached: qwen.as_ref().map(|status| status.cached).unwrap_or(false),
+    };
+
+    let memory = memory_snapshot(&desktop.memory_path);
+
+    let vision = VisionState {
+        status: if desktop.platform_ok {
+            "ready"
+        } else {
+            "unavailable"
+        },
+        uia: desktop.uia_available,
+        ocr: desktop.ocr_available,
+        note: Some(
+            "Адаптеры платформы доступны; UIA и OCR проверяются при первом запросе".to_string(),
+        ),
+    };
+
+    SystemState {
+        schema_version: SCHEMA_VERSION,
+        version: desktop.version.clone(),
+        profile,
+        uptime_secs: desktop.uptime_secs(),
+        core,
+        ai,
+        voice,
+        memory,
+        planner: if core_status == "ready" || core_status == "degraded" {
+            "ready"
+        } else {
+            "initializing"
+        },
+        vision,
+        pc_control: if desktop.platform_ok {
+            "ready"
+        } else {
+            "unavailable"
+        },
+        network: NetworkState {
+            status: "unavailable",
+            note: Some("Проверка сети в ядре пока не реализована".to_string()),
+        },
+        integrations: vec![
+            IntegrationState {
+                id: "mail".to_string(),
+                name: "Почта".to_string(),
+                status: "unavailable",
+                note: "Интеграция не реализована".to_string(),
+            },
+            IntegrationState {
+                id: "calendar".to_string(),
+                name: "Календарь".to_string(),
+                status: "unavailable",
+                note: "Интеграция не реализована".to_string(),
+            },
+            IntegrationState {
+                id: "notes".to_string(),
+                name: "Заметки".to_string(),
+                status: "unavailable",
+                note: "Отдельного хранилища нет".to_string(),
+            },
+        ],
+        learning: LearningState {
+            status: "unavailable",
+            note: "Автономное обучение не реализовано (этап 19)".to_string(),
+        },
+        captured_at: now_ms(),
+    }
+}
+
+fn telemetry(desktop: &Arc<Desktop>) -> Option<TelemetryState> {
+    let sampler = desktop.sampler.lock().ok()?;
+    sampler.latest().map(to_telemetry)
+}
+
+fn events(desktop: &Arc<Desktop>, limit: Option<usize>) -> Vec<AppEvent> {
+    let limit = limit.unwrap_or(80).clamp(1, EVENT_CAPACITY);
+    desktop
+        .events
+        .lock()
+        .map(|log| log.items.iter().take(limit).cloned().collect())
+        .unwrap_or_default()
+}
+
+async fn tasks(desktop: &Arc<Desktop>) -> Result<TasksSnapshot, String> {
+    let desktop = Arc::clone(desktop);
+    let snapshot = desktop.tasks.snapshot().await;
+    let items: Vec<TaskInfo> = snapshot
+        .into_iter()
+        .map(|task| TaskInfo {
+            id: task.id,
+            title: task.description,
+            state: format!("{:?}", task.state),
+            priority: task.priority.0.to_string(),
+            progress: None,
+            started_at: None,
+        })
+        .collect();
+    let note = if items.is_empty() {
+        Some("Планировщик не создавал задач в этой сессии".to_string())
+    } else {
+        None
+    };
+    Ok(TasksSnapshot { items, note })
+}
+
+async fn send_command(desktop: &Arc<Desktop>, text: String) -> Result<CommandResult, String> {
+    let clean = text.trim().to_string();
+    if clean.is_empty() {
+        return Err("Пустая команда".to_string());
+    }
+
+    let desktop = Arc::clone(desktop);
+    desktop.event(
+        "command_started",
+        "chat",
+        format!("Запрос: {}", truncate(&clean, 120)),
+        "info",
+    );
+
+    let worker = Arc::clone(&desktop);
+    let began = Instant::now();
+    let outcome = tokio::task::spawn_blocking(move || {
+        let runtime = worker
+            .runtime
+            .lock()
+            .map_err(|_| "Состояние ядра заблокировано".to_string())?;
+        let Some(runtime) = runtime.as_ref() else {
+            return Err(
+                "Ядро ещё не готово: дождитесь состояния READY или проверьте журнал".to_string(),
+            );
+        };
+        runtime.ask(&clean).map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| format!("Запрос прерван: {error}"))?;
+
+    let duration_ms = began.elapsed().as_millis() as u64;
+    match outcome {
+        Ok(answer) => {
+            desktop.event(
+                "command_completed",
+                "chat",
+                format!(
+                    "Ответ за {} мс, шагов: {}",
+                    duration_ms,
+                    answer.actions.len()
+                ),
+                "info",
+            );
+            Ok(CommandResult {
+                ok: true,
+                text: answer.text,
+                actions: answer.actions,
+                error: None,
+                duration_ms,
+            })
+        }
+        Err(message) => {
+            desktop.event(
+                "command_failed",
+                "chat",
+                format!("{message} ({} мс)", duration_ms),
+                "error",
+            );
+            Ok(CommandResult {
+                ok: false,
+                text: String::new(),
+                actions: Vec::new(),
+                error: Some(message),
+                duration_ms,
+            })
+        }
+    }
+}
+
+/// Озвучить ответ существующим движком платформы (Silero → WinRT/SAPI).
+///
+/// Возвращается настоящий WAV: frontend проигрывает его и строит эквалайзер по
+/// реальному уровню звука, а не по таймеру. Если синтез недоступен, команда
+/// возвращает ошибку — тишина не выдаётся за успех.
+async fn synthesize_speech(
+    desktop: &Arc<Desktop>,
+    text: String,
+    voice: Option<String>,
+) -> Result<SpeechAudio, String> {
+    let clean = text.trim().to_string();
+    if clean.is_empty() {
+        return Err("Нет текста для озвучки".to_string());
+    }
+
+    let desktop = Arc::clone(desktop);
+
+    // Настройки читаются на каждый синтез: изменения в текущем интерфейсе
+    // применяются без перезапуска Command Center.
+    let settings = read_ui_settings();
+    // Единственный голос — клонированный. Нет движка или референса — явная
+    // ошибка; Silero/WinRT не подставляются.
+    let Some(primary) = qwen_engine(&desktop) else {
+        return Err(
+            "Нейроголос недоступен: Qwen3-TTS Base не установлен. Другого голоса нет.".to_string(),
+        );
+    };
+    // Единое управление ресурсами: перед запуском TTS проверяем, что модель
+    // умещается в свободную VRAM/RAM (общая минус уже занятая — например,
+    // резидентная LLM). Отказ — явная ошибка, а не падение при загрузке.
+    // При одобрении регистрируем тяжёлую задачу (mark_running) и освобождаем
+    // слот после синтеза.
+    {
+        let mut manager = desktop
+            .resources
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let snapshot = alice_resources::SystemSnapshot::capture();
+        match manager.decide_launch(&alice_resources::ComponentBudget::tts(), &snapshot, &[]) {
+            alice_resources::LaunchPlan::Approved { .. } => {
+                manager.mark_running();
+                *desktop
+                    .last_resource_gate
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(format!(
+                    "одобрено; профиль {}",
+                    profile_name(manager.profile())
+                ));
+            }
+            alice_resources::LaunchPlan::Denied { reason } => {
+                *desktop
+                    .last_resource_gate
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(reason.clone());
+                return Err(format!(
+                    "Синтез речи отклонён управлением ресурсами: {reason}"
+                ));
+            }
+        }
+    }
+    // Точка «голосовой ввод»: гейт пройден, синтез будет запущен. Пишем
+    // фактическую RAM процесса и системы — не оценку.
+    desktop
+        .metrics
+        .record(alice_resources::MeasurePointKind::VoiceInput);
+    let _ = voice;
+    let speed = settings.voice_speed.clamp(50, 200);
+    let pitch = settings.voice_pitch.clamp(-12, 6);
+    let volume = settings.voice_volume.clamp(0.0, 1.0);
+
+    // Язык выбирается явно, если пользователь задал его в настройках; иначе
+    // определяется по тексту. Для Qwen это `Russian`/`English`/`Auto`.
+    let language = match settings.voice_language.as_str() {
+        "ru" => "Russian".to_string(),
+        "en" => "English".to_string(),
+        _ => match alice_voice::language::detect_language(&clean).as_str() {
+            "rus" => "Russian".to_string(),
+            "eng" => "English".to_string(),
+            _ => "Auto".to_string(),
+        },
+    };
+    let Some(clone) = clone_reference_for(&settings) else {
+        return Err(format!(
+            "Клонированный голос не настроен: файл референса не найден ({}). \
+             Другого голоса нет.",
+            settings.voice_clone_reference
+        ));
+    };
+    let worker = Arc::clone(&desktop);
+    let outcome = tokio::task::spawn_blocking(move || {
+        synthesize_chunks(&primary, &clean, speed, pitch, volume, &language, clone)
+    })
+    .await;
+    // Освободить слот тяжёлой задачи независимо от исхода (успех, ошибка,
+    // прерывание). Иначе счётчик «тяжёлых задач» навсегда завышен.
+    if let Ok(mut manager) = worker.resources.lock() {
+        manager.mark_stopped();
+    }
+    let outcome = outcome.map_err(|error| format!("Синтез прерван: {error}"))?;
+
+    match outcome {
+        Ok((wav, engine, truncated)) => {
+            let duration_ms = alice_voice::duration_ms(&wav);
+            worker.event(
+                "tts_synthesized",
+                "voice",
+                format!(
+                    "Озвучка через {engine}: {} мс{}",
+                    duration_ms.unwrap_or(0),
+                    if truncated {
+                        ", текст сокращён"
+                    } else {
+                        ""
+                    }
+                ),
+                "info",
+            );
+            Ok(SpeechAudio {
+                wav_base64: BASE64.encode(wav),
+                engine,
+                truncated,
+                duration_ms,
+            })
+        }
+        Err(message) => {
+            worker.event(
+                "tts_failed",
+                "voice",
+                format!("Озвучка не выполнена: {message}"),
+                "warn",
+            );
+            // Адаптер живых источников: сбой синтеза уходит в Sentinel-историю
+            // как сбой модуля Qwen-TTS.
+            worker.record_sentinel_event(&alice_events::Event {
+                id: 0,
+                kind: alice_events::EventKind::ModuleFailed,
+                timestamp_ms: now_ms(),
+                source: "qwen-tts".to_string(),
+                schema_version: alice_events::EVENT_SCHEMA_VERSION,
+                task_id: None,
+                payload: Some(message.clone()),
+            });
+            Err(message)
+        }
+    }
+}
+
+/// Предел озвучки одного ответа: длинный ответ не должен надолго занимать
+/// движок. Ограничение честно возвращается флагом `truncated`.
+const MAX_SPEECH_CHARS: usize = 1600;
+
+/// Последние события Sentinel-истории (для будущей панели «События»).
+///
+/// Возвращает факты из хранилища: тип, время, источник, id задачи, payload.
+/// Пустой список — движок Sentinel неактивен или история пуста.
+fn sentinel_history(desktop: &Arc<Desktop>, limit: Option<usize>) -> Vec<serde_json::Value> {
+    let limit = limit.unwrap_or(50).clamp(1, 500);
+    let Ok(sentinel) = desktop.sentinel.lock() else {
+        return Vec::new();
+    };
+    let Some(engine) = sentinel.as_ref() else {
+        return Vec::new();
+    };
+    match engine.history_recent(limit) {
+        Ok(events) => events
+            .into_iter()
+            .map(|event| {
+                serde_json::json!({
+                    "id": event.id,
+                    "kind": event.kind_str(),
+                    "timestampMs": event.timestamp_ms,
+                    "source": event.source,
+                    "taskId": event.task_id,
+                    "payload": event.payload,
+                })
+            })
+            .collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// Политика защитного контура: число детекторов и соответствие риск → реакция.
+fn sentinel_policy() -> serde_json::Value {
+    use alice_events::{policy_for, RiskLevel};
+    let guard = alice_events::Guard::new();
+    let policy = [RiskLevel::Info, RiskLevel::Suspicious, RiskLevel::High]
+        .into_iter()
+        .map(|risk| {
+            let level = policy_for(risk);
+            serde_json::json!({
+                "risk": risk.as_str(),
+                "level": level.number(),
+                "action": level.description(),
+            })
+        })
+        .collect::<Vec<_>>();
+    serde_json::json!({
+        "detectors": guard.len(),
+        "policy": policy,
+    })
+}
+
+/// Статус Microsoft Defender (только чтение, без изменения настроек).
+///
+/// Читается через официальный командлет `Get-MpComputerStatus`. Это не
+/// детектор Guard и не замена антивирусу: события в Sentinel не передаются.
+#[cfg(windows)]
+fn defender_status() -> serde_json::Value {
+    use std::process::Command;
+
+    let script = "$s = Get-MpComputerStatus; \
+                  @{available=$true; \
+                    antivirusEnabled=$s.AntivirusEnabled; \
+                    realTimeProtectionEnabled=$s.RealTimeProtectionEnabled; \
+                    signatureAgeDays=$s.AntivirusSignatureAge; \
+                    serviceEnabled=$s.AMServiceEnabled} | ConvertTo-Json -Compress";
+    match Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            script,
+        ])
+        .output()
+    {
+        Ok(output) if output.status.success() => {
+            let text = String::from_utf8_lossy(&output.stdout);
+            match serde_json::from_str::<serde_json::Value>(text.trim()) {
+                Ok(value) => value,
+                Err(error) => serde_json::json!({
+                    "available": false,
+                    "note": format!("не удалось разобрать ответ PowerShell: {error}"),
+                }),
+            }
+        }
+        Ok(output) => serde_json::json!({
+            "available": false,
+            "note": format!("PowerShell завершился с {}", output.status),
+        }),
+        Err(error) => serde_json::json!({
+            "available": false,
+            "note": format!("PowerShell недоступен: {error}"),
+        }),
+    }
+}
+
+#[cfg(not(windows))]
+fn defender_status() -> serde_json::Value {
+    serde_json::json!({
+        "available": false,
+        "note": "статус Defender доступен только на Windows",
+    })
+}
+
+/// Прочитать статус Defender, не блокируя поток IPC.
+async fn sentinel_defender() -> serde_json::Value {
+    match tokio::task::spawn_blocking(defender_status).await {
+        Ok(value) => value,
+        Err(error) => serde_json::json!({
+            "available": false,
+            "note": format!("проверка прервана: {error}"),
+        }),
+    }
+}
+
+/// Состояние целостности ключевых файлов (проверка выполняется сейчас).
+fn sentinel_integrity(desktop: &Arc<Desktop>) -> Vec<serde_json::Value> {
+    let Ok(sentinel) = desktop.sentinel.lock() else {
+        return Vec::new();
+    };
+    let Some(engine) = sentinel.as_ref() else {
+        return Vec::new();
+    };
+    engine
+        .integrity_status()
+        .into_iter()
+        .map(|finding| {
+            let state = match finding.state {
+                alice_events::FileState::Ok => "ok",
+                alice_events::FileState::Changed => "changed",
+                alice_events::FileState::Missing => "missing",
+            };
+            serde_json::json!({
+                "path": finding.path.to_string_lossy(),
+                "state": state,
+                "actualHash": finding.actual_hash,
+            })
+        })
+        .collect()
+}
+
+/// JSON одного навыка (для списка и после изменения статуса).
+fn skill_json(skill: &alice_memory::Skill, has_history: bool) -> serde_json::Value {
+    serde_json::json!({
+        "id": skill.id,
+        "purpose": skill.purpose,
+        "steps": skill.steps,
+        "permissions": skill.permissions,
+        "verification": skill.verification,
+        "version": skill.version,
+        "status": skill.status.as_str(),
+        "publishable": skill.can_publish(),
+        "hasHistory": has_history,
+    })
+}
+
+/// JSON одного эксперимента.
+fn experiment_json(experiment: &alice_memory::Experiment) -> serde_json::Value {
+    serde_json::json!({
+        "id": experiment.id,
+        "hypothesis": experiment.hypothesis,
+        "metric": experiment.metric,
+        "baseline": experiment.baseline,
+        "candidate": experiment.candidate,
+        "higherIsBetter": experiment.higher_is_better,
+        "minGain": experiment.min_gain,
+        "gain": experiment.gain(),
+        "decision": experiment.decision.as_str(),
+    })
+}
+
+/// Правила с версиями и активной версией (для оценки).
+fn learning_rules(desktop: &Arc<Desktop>) -> Result<Vec<serde_json::Value>, String> {
+    let db = alice_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let names = db.rule_names().map_err(|e| e.to_string())?;
+    let mut rules = Vec::new();
+    for name in names {
+        let versions = db.rule_versions(&name).map_err(|e| e.to_string())?;
+        let active = db.active_rule(&name).map_err(|e| e.to_string())?;
+        rules.push(serde_json::json!({
+            "name": name,
+            "versions": versions.len(),
+            "activeVersion": active.as_ref().map(|rule| rule.version),
+            "scope": versions.last().map(|rule| rule.scope.clone()).unwrap_or_default(),
+        }));
+    }
+    Ok(rules)
+}
+
+/// Оценить активную версию правила на исправлениях и записать эксперимент.
+fn learning_evaluate_rule(
+    desktop: &Arc<Desktop>,
+    name: String,
+) -> Result<serde_json::Value, String> {
+    let db = alice_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let (outcome, experiment) = db
+        .evaluate_rule_from_corrections(&name)
+        .map_err(|e| e.to_string())?;
+    Ok(serde_json::json!({
+        "rolledBack": outcome.rolled_back,
+        "activeVersion": outcome.active_version,
+        "worse": outcome.comparison.worse,
+        "accuracy": outcome.comparison.new.accuracy,
+        "correct": outcome.comparison.new.correct,
+        "total": outcome.comparison.new.total,
+        "experiment": experiment_json(&experiment),
+    }))
+}
+
+/// Измерения производительности текущей сессии (реальные значения).
+fn performance_metrics(desktop: &Arc<Desktop>) -> serde_json::Value {
+    let points = desktop.metrics.snapshot();
+    let peak = points.iter().map(|point| point.process_ram_bytes).max();
+    let total = points.last().map(|point| point.system_total_ram_bytes);
+    let rendered: Vec<_> = points
+        .iter()
+        .map(|point| {
+            serde_json::json!({
+                "kind": point.kind.as_str(),
+                "at": point.at_millis,
+                "processRam": point.process_ram_bytes,
+                "availableRam": point.system_available_ram_bytes,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "points": rendered,
+        "peakProcessRam": peak,
+        "averageAvailableRam": desktop.metrics.average_available_ram(),
+        "systemTotalRam": total,
+    })
+}
+
+/// Навыки Learning Core из памяти (только факты, без выдуманных метрик).
+fn learning_skills(desktop: &Arc<Desktop>) -> Result<Vec<serde_json::Value>, String> {
+    let db = alice_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let skills = db.list_skills().map_err(|e| e.to_string())?;
+    Ok(skills
+        .iter()
+        .map(|skill| {
+            let has_history = db.skill_history_count(&skill.id).unwrap_or(0) > 0;
+            skill_json(skill, has_history)
+        })
+        .collect())
+}
+
+/// Эксперименты Learning Core: гипотеза, база, кандидат, решение.
+fn learning_experiments(desktop: &Arc<Desktop>) -> Result<Vec<serde_json::Value>, String> {
+    let db = alice_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let experiments = db.list_experiments().map_err(|e| e.to_string())?;
+    Ok(experiments.iter().map(experiment_json).collect())
+}
+
+/// Кандидаты в обучение: только метаданные, без значений памяти.
+fn learning_candidates(desktop: &Arc<Desktop>) -> Result<Vec<serde_json::Value>, String> {
+    let db = alice_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let candidates = db.training_candidates().map_err(|e| e.to_string())?;
+    Ok(candidates
+        .into_iter()
+        .map(|candidate| {
+            let verdict = candidate.verdict().err();
+            serde_json::json!({
+                "id": candidate.id,
+                "category": candidate.category,
+                "key": candidate.key,
+                "source": candidate.source,
+                "trust": match candidate.trust {
+                    alice_memory::Trust::Fact => "fact",
+                    alice_memory::Trust::Hypothesis => "hypothesis",
+                    alice_memory::Trust::Inference => "inference",
+                },
+                "sensitive": candidate.sensitive,
+                "ready": verdict.is_none(),
+                "reason": verdict,
+            })
+        })
+        .collect())
+}
+
+/// Готовый датасет (JSONL-строки собирает UI). Только по явному запросу.
+fn learning_dataset(
+    desktop: &Arc<Desktop>,
+    limit: Option<usize>,
+) -> Result<Vec<serde_json::Value>, String> {
+    let db = alice_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let limit = limit.unwrap_or(500).clamp(1, 5000);
+    let samples = db
+        .training_dataset(limit)
+        .map_err(|error| error.to_string())?;
+    Ok(samples
+        .into_iter()
+        .map(|sample| {
+            serde_json::json!({
+                "category": sample.category,
+                "key": sample.key,
+                "value": sample.value,
+                "source": sample.source,
+            })
+        })
+        .collect())
+}
+
+/// Перевести навык: `test` → Tested, `approve` → Approved, `disable` → Disabled.
+///
+/// Одобрение возможно только из `Tested` и только для полного навыка.
+fn learning_skill_transition(
+    desktop: &Arc<Desktop>,
+    id: String,
+    action: String,
+) -> Result<serde_json::Value, String> {
+    let db = alice_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let skill = db.skill(&id).map_err(|e| e.to_string())?;
+    let updated = match action.as_str() {
+        "test" => skill.mark_tested(),
+        "approve" => skill.approve()?,
+        "disable" => skill.disable(),
+        other => return Err(format!("неизвестное действие: {other}")),
+    };
+    db.save_skill(&updated).map_err(|e| e.to_string())?;
+    let has_history = db.skill_history_count(&updated.id).unwrap_or(0) > 0;
+    Ok(skill_json(&updated, has_history))
+}
+
+/// Откатить навык к предыдущей версии (текущая уходит в историю).
+fn learning_skill_rollback(
+    desktop: &Arc<Desktop>,
+    id: String,
+) -> Result<serde_json::Value, String> {
+    let db = alice_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let restored = db.rollback_skill(&id).map_err(|e| e.to_string())?;
+    let has_history = db.skill_history_count(&restored.id).unwrap_or(0) > 0;
+    Ok(skill_json(&restored, has_history))
+}
+
+/// Записать эксперимент и сразу принять решение по порогу выигрыша.
+fn learning_record_experiment(
+    desktop: &Arc<Desktop>,
+    hypothesis: String,
+    metric: String,
+    baseline: f64,
+    candidate: f64,
+    higher_is_better: Option<bool>,
+    min_gain: Option<f64>,
+) -> Result<serde_json::Value, String> {
+    if hypothesis.trim().is_empty() || metric.trim().is_empty() {
+        return Err("нужны гипотеза и метрика".to_string());
+    }
+    let db = alice_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let id = format!("exp-{}", alice_memory::now_millis());
+    let mut experiment = alice_memory::Experiment::new(
+        id,
+        hypothesis,
+        metric,
+        baseline,
+        candidate,
+        higher_is_better.unwrap_or(true),
+        min_gain.unwrap_or(0.0),
+    );
+    experiment.evaluate();
+    db.save_experiment(&experiment).map_err(|e| e.to_string())?;
+    Ok(experiment_json(&experiment))
+}
+
+const MAX_SPEECH_CHUNKS: usize = 6;
+fn synthesize_chunks(
+    primary: &Arc<dyn SpeechService>,
+    text: &str,
+    speed: u16,
+    pitch: i16,
+    volume: f32,
+    language: &str,
+    clone: VoiceReference,
+) -> Result<(Vec<u8>, String, bool), String> {
+    let total_chars = text.chars().count();
+    let truncated = total_chars > MAX_SPEECH_CHARS;
+    let mut clipped: String = text.chars().take(MAX_SPEECH_CHARS).collect();
+    if truncated {
+        clipped.push('…');
+    }
+
+    let phrases = alice_voice::text::ssml_chunks(&clipped, speed, pitch);
+    if phrases.is_empty() {
+        return Err("Текст не разбился на фразы для синтеза".to_string());
+    }
+    let limited = truncated || phrases.len() > MAX_SPEECH_CHUNKS;
+
+    let mut parts = Vec::new();
+    let mut engine = String::new();
+    for phrase in phrases.into_iter().take(MAX_SPEECH_CHUNKS) {
+        // Qwen не понимает SSML: акустической модели нужен обычный текст.
+        let text = alice_voice::text::plain_from_ssml(&phrase.text);
+        let mut request = SpeechRequest::new(text);
+        request.rate = 1.0;
+        request.volume = volume;
+        request.ssml = false;
+        request.language = Some(language.to_string());
+        request.clone = Some(clone.clone());
+
+        let wav = primary
+            .synthesize(&request)
+            .map_err(|error| format!("Озвучка не выполнена: {error}"))?;
+        if engine.is_empty() {
+            engine = primary.name().to_string();
+        }
+
+        let trimmed = alice_voice::trim_silence(&wav, alice_voice::pcm::DEFAULT_SILENCE_DBFS);
+        parts.push(if trimmed.len() >= 44 { trimmed } else { wav });
+    }
+
+    let wav = concat_wav(&parts).ok_or_else(|| "Не удалось склеить WAV-фрагменты".to_string())?;
+    Ok((wav, engine, limited))
+}
+
+/// Склеить PCM16 WAV-фрагменты одного формата в один WAV.
+fn concat_wav(parts: &[Vec<u8>]) -> Option<Vec<u8>> {
+    let first = parts.first()?;
+    let head = alice_voice::wav_info(first)?;
+    let mut output = first[..head.data_offset].to_vec();
+    let mut data_len = 0usize;
+
+    for part in parts {
+        let info = alice_voice::wav_info(part)?;
+        if info.sample_rate != head.sample_rate
+            || info.channels != head.channels
+            || info.bits != head.bits
+        {
+            return None;
+        }
+        let end = info.data_offset.checked_add(info.data_len)?;
+        if end > part.len() {
+            return None;
+        }
+        output.extend_from_slice(&part[info.data_offset..end]);
+        data_len = data_len.checked_add(info.data_len)?;
+    }
+
+    let data_size_pos = head.data_offset.checked_sub(4)?;
+    if data_size_pos + 4 > output.len() {
+        return None;
+    }
+    output[data_size_pos..data_size_pos + 4].copy_from_slice(&(data_len as u32).to_le_bytes());
+    let riff_size = u32::try_from(output.len().checked_sub(8)?).ok()?;
+    output[4..8].copy_from_slice(&riff_size.to_le_bytes());
+    Some(output)
+}
+
+// ---------------------------------------------------------------------------
+// Медиа-сеанс и погода (панели Командного центра)
+// ---------------------------------------------------------------------------
+
+/// Текущий медиасеанс системы (SMTC): музыка/видео/браузер.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MediaNowPlaying {
+    /// Название трека или видео.
+    title: String,
+    /// Исполнитель / канал.
+    artist: String,
+    /// Приложение-источник (например, `chrome.exe`).
+    app: String,
+    /// Идёт ли воспроизведение прямо сейчас.
+    playing: bool,
+}
+
+#[cfg(windows)]
+fn read_now_playing() -> Option<MediaNowPlaying> {
+    alice_platform::windows::now_playing::now_playing().map(|np| MediaNowPlaying {
+        title: np.title,
+        artist: np.artist,
+        app: np.app,
+        playing: np.playing,
+    })
+}
+
+#[cfg(not(windows))]
+fn read_now_playing() -> Option<MediaNowPlaying> {
+    None
+}
+
+/// Текущий медиасеанс. `None` — честное «ничего не играет»/недоступно.
+fn media_now_playing() -> Option<MediaNowPlaying> {
+    read_now_playing()
+}
+
+/// Состояние погоды.
+///
+/// Сетевой источник погоды не подключён (нужен API-ключ; офлайн-принцип без
+/// фиктивных данных). Всегда возвращает `unavailable` с объяснением; как только
+/// источник будет подключён, панель начнёт показывать реальные данные.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WeatherState {
+    /// `unavailable` (источник не подключён) или `ready`.
+    status: &'static str,
+    /// Город, если известен.
+    city: Option<String>,
+    /// Температура, °C.
+    temperature_c: Option<f32>,
+    /// Условие (ясно, облачно, …).
+    condition: Option<String>,
+    /// Причина, если недоступно.
+    note: Option<String>,
+}
+
+fn weather() -> WeatherState {
+    WeatherState {
+        status: "unavailable",
+        city: None,
+        temperature_c: None,
+        condition: None,
+        note: Some(
+            "Погода не подключена: нужен сетевой источник с ключом. Офлайн — без фиктивных данных."
+                .to_string(),
+        ),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Запуск
+// ---------------------------------------------------------------------------
+
+fn boot_runtime(desktop: Arc<Desktop>) {
+    let config = config_path();
+    let profile = desktop.settings.profile.clone();
+    let worker = Arc::clone(&desktop);
+    let spawned = std::thread::Builder::new()
+        .name("alice-runtime-boot".to_string())
+        .spawn(
+            move || match alice_runtime::Runtime::start(&config, &profile) {
+                Ok(runtime) => {
+                    let degraded = runtime.is_degraded();
+                    worker.event(
+                        "core_ready",
+                        "runtime",
+                        format!(
+                            "Ядро готово, профиль {}{}",
+                            runtime.profile(),
+                            if degraded {
+                                " (ограничения)"
+                            } else {
+                                ""
+                            }
+                        ),
+                        if degraded { "warn" } else { "info" },
+                    );
+                    if let Ok(mut slot) = worker.runtime.lock() {
+                        *slot = Some(runtime);
+                    }
+                }
+                Err(error) => {
+                    worker.event(
+                        "core_failed",
+                        "runtime",
+                        format!("Ядро не запустилось: {error}"),
+                        "error",
+                    );
+                    if let Ok(mut slot) = worker.runtime_error.lock() {
+                        *slot = Some(error);
+                    }
+                }
+            },
+        );
+
+    if let Err(error) = spawned {
+        desktop.event(
+            "core_failed",
+            "runtime",
+            format!("Поток ядра не создан: {error}"),
+            "error",
+        );
+        if let Ok(mut slot) = desktop.runtime_error.lock() {
+            *slot = Some(format!("Поток ядра не создан: {error}"));
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Вспомогательное
+// ---------------------------------------------------------------------------
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn truncate(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let cut: String = text.chars().take(max.saturating_sub(1)).collect();
+    format!("{cut}…")
+}
+
+/// Конфигурация ядра рядом с исполняемым файлом. Если файла нет,
+/// `CoreRuntime` использует встроенные значения — это штатный режим.
+fn config_path() -> PathBuf {
+    if let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(PathBuf::from))
+    {
+        return dir.join("config").join("alice.toml");
+    }
+    PathBuf::from("config/alice.toml")
+}
+
+/// Настройки текущего интерфейса: один файл на оба UI.
+fn ui_state_path() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("ALICE")
+        .join("ui-state.txt")
+}
+
+fn read_ui_settings() -> UiSettings {
+    let path = ui_state_path();
+
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return UiSettings::default();
+    };
+
+    let mut settings = UiSettings::default();
+    for line in text.lines() {
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let value = value.trim();
+        match key.trim() {
+            "profile" if !value.is_empty() => settings.profile = value.to_string(),
+            "voice" => {
+                settings.voice_enabled = value == "1" || value.eq_ignore_ascii_case("true");
+            }
+            "speed" => {
+                if let Ok(speed) = value.parse::<u16>() {
+                    settings.voice_speed = speed.clamp(50, 200);
+                }
+            }
+            "pitch" => {
+                if let Ok(pitch) = value.parse::<i16>() {
+                    settings.voice_pitch = pitch.clamp(-12, 6);
+                }
+            }
+            "volume" => {
+                if let Ok(volume) = value.parse::<f32>() {
+                    if volume.is_finite() {
+                        settings.voice_volume = volume.clamp(0.0, 1.0);
+                    }
+                }
+            }
+            "voice_language" => {
+                let value = value.to_ascii_lowercase();
+                if matches!(value.as_str(), "auto" | "ru" | "en") {
+                    settings.voice_language = value;
+                }
+            }
+            "voice_clone_reference" => {
+                settings.voice_clone_reference = value.to_string();
+            }
+            "voice_clone_text" => {
+                settings.voice_clone_text = value.to_string();
+            }
+            "voice_clone_x_vector" => {
+                settings.voice_clone_x_vector = value == "1" || value.eq_ignore_ascii_case("true");
+            }
+            // Старые ключи VoiceDesign/Silero (`voice_profile`, `voice_instruct*`,
+            // `voice_seed`, `voice_mode`, `tts_engine`, `voice_name`) больше не
+            // применяются: голос только клонированный. Файл не переписывается.
+            _ => {}
+        }
+    }
+    settings
+}
+
+/// Обновить одну строку `ui-state.txt`, не затирая остальные настройки
+/// старого egui-интерфейса.
+fn update_ui_state(key: &str, value: &str) -> Result<(), String> {
+    let path = ui_state_path();
+    let mut lines: Vec<String> = std::fs::read_to_string(&path)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    let mut found = false;
+    for line in &mut lines {
+        if let Some((existing, _)) = line.split_once('=') {
+            if existing.trim() == key {
+                *line = format!("{key}={value}");
+                found = true;
+                break;
+            }
+        }
+    }
+    if !found {
+        lines.push(format!("{key}={value}"));
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| format!("Каталог настроек: {error}"))?;
+    }
+    let temporary = path.with_extension("txt.tmp");
+    std::fs::write(&temporary, format!("{}\n", lines.join("\n")))
+        .map_err(|error| format!("Запись настроек: {error}"))?;
+    // На Windows rename не заменяет существующий файл.
+    if path.exists() {
+        let _ = std::fs::remove_file(&path);
+    }
+    std::fs::rename(&temporary, &path).map_err(|error| format!("Замена настроек: {error}"))
+}
+
+fn write_voice_setting(key: &str, value: &str) -> Result<(), String> {
+    let value = value.trim();
+    let stored = match key {
+        "voice_language" => {
+            let value = value.to_ascii_lowercase();
+            if !matches!(value.as_str(), "auto" | "ru" | "en") {
+                return Err("Язык голоса: ожидается auto, ru или en".to_string());
+            }
+            value
+        }
+        "voice_clone_reference" => {
+            if value.chars().count() > 1_000 {
+                return Err("Путь к референсу длиннее 1000 символов".to_string());
+            }
+            value.to_string()
+        }
+        "voice_clone_text" => {
+            if value.chars().count() > 2_000 {
+                return Err("Транскрипт референса длиннее 2000 символов".to_string());
+            }
+            value.to_string()
+        }
+        "voice_clone_x_vector" => {
+            let enabled = value == "1" || value.eq_ignore_ascii_case("true");
+            if enabled { "1" } else { "0" }.to_string()
+        }
+        "speed" => {
+            let speed = value
+                .parse::<u16>()
+                .map_err(|_| "Скорость: ожидается число 50–200".to_string())?;
+            speed.clamp(50, 200).to_string()
+        }
+        "pitch" => {
+            let pitch = value
+                .parse::<i16>()
+                .map_err(|_| "Тон: ожидается число -12…6".to_string())?;
+            pitch.clamp(-12, 6).to_string()
+        }
+        "volume" => {
+            let volume = value
+                .parse::<f32>()
+                .map_err(|_| "Громкость: ожидается число 0.0–1.0".to_string())?;
+            if !volume.is_finite() {
+                return Err("Громкость должна быть конечным числом".to_string());
+            }
+            format!("{:.2}", volume.clamp(0.0, 1.0))
+        }
+        "voice" => {
+            let enabled = value == "1" || value.eq_ignore_ascii_case("true");
+            if enabled { "1" } else { "0" }.to_string()
+        }
+        _ => return Err(format!("Неизвестная настройка голоса: {key}")),
+    };
+    update_ui_state(key, &stored)
+}
+
+fn runtime_root() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("ALICE")
+        .join("runtime")
+}
+
+/// Путь к записи-референсу клонирования по умолчанию. Файл кладёт сам
+/// пользователь; если его нет, синтез возвращает ошибку, а не другой голос.
+fn default_clone_reference() -> String {
+    runtime_root()
+        .join("qwen3tts")
+        .join("voice-clone")
+        .join("reference.wav")
+        .to_string_lossy()
+        .to_string()
+}
+
+/// Профиль ресурсов из строки настроек ядра.
+fn profile_for(profile: &str) -> alice_resources::Profile {
+    alice_resources::Profile::parse(profile).unwrap_or(alice_resources::Profile::Balanced)
+}
+
+/// Человекочитаемое имя профиля ресурсов.
+fn profile_name(profile: alice_resources::Profile) -> &'static str {
+    match profile {
+        alice_resources::Profile::Eco => "eco",
+        alice_resources::Profile::Balanced => "balanced",
+        alice_resources::Profile::Performance => "performance",
+        alice_resources::Profile::Adaptive => "adaptive",
+    }
+}
+
+/// Открыть движок Sentinel с манифестом целостности для ключевых файлов.
+///
+/// Хранилище — `%LOCALAPPDATA%\ALICE\runtime\sentinel\sentinel.db`.
+/// Манифест эталонов — `integrity.json` рядом с базой: первый запуск
+/// записывает контрольные суммы `ui-state.txt` и `config/alice.toml`,
+/// последующие — сравнивают файлы с эталонами. Так эталон появляется один раз
+/// и не перезаписывается каждым запуском.
+fn open_sentinel() -> Option<alice_events::SentinelEngine> {
+    use alice_events::{IntegrityManifest, SentinelConfig, SentinelEngine};
+    use std::collections::BTreeMap;
+
+    let dir = runtime_root().join("sentinel");
+    if std::fs::create_dir_all(&dir).is_err() {
+        return None;
+    }
+    let db_path = dir.join("sentinel.db");
+    let manifest_path = dir.join("integrity.json");
+
+    let mut stored: BTreeMap<String, String> = std::fs::read_to_string(&manifest_path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default();
+
+    let mut manifest = IntegrityManifest::new();
+    let mut baseline_changed = false;
+    for path in [ui_state_path(), config_path()] {
+        if !path.is_file() {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
+        };
+        let hash = {
+            let mut state = 0xcbf2_9ce4_8422_2325_u64;
+            for byte in &bytes {
+                state ^= u64::from(*byte);
+                state = state.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+            format!("{:016x}", state)
+        };
+        let key = path.to_string_lossy().to_string();
+        match stored.get(&key) {
+            Some(expected) => {
+                manifest.add(&path, expected.clone());
+            }
+            None => {
+                stored.insert(key, hash);
+                baseline_changed = true;
+            }
+        }
+    }
+    if baseline_changed {
+        let _ = std::fs::write(&manifest_path, serde_json::to_string_pretty(&stored).ok()?);
+    }
+
+    let config = SentinelConfig::default();
+    SentinelEngine::open(&db_path, &config, manifest).ok()
+}
+
+fn memory_entries_from_db(
+    db: &alice_memory::MemoryDb,
+    query: Option<&str>,
+    category: Option<&str>,
+    include_disabled: bool,
+    limit: usize,
+) -> Result<Vec<MemoryEntryState>, String> {
+    let category = category.filter(|value| !value.trim().is_empty());
+    let needle = query.unwrap_or_default().trim().to_lowercase();
+    // С непустым запросом работает FTS5 (префиксы слов). Отключённые записи
+    // остаются доступны только явным переключателем и ищутся подстрокой.
+    let (entries, prefiltered) = if needle.is_empty() || include_disabled {
+        (
+            db.entries(category, include_disabled)
+                .map_err(|error| format!("Записи памяти: {error}"))?,
+            false,
+        )
+    } else {
+        (
+            db.search(&needle, 500)
+                .map_err(|error| format!("Поиск по памяти: {error}"))?,
+            true,
+        )
+    };
+    let mut items: Vec<MemoryEntryState> = entries
+        .into_iter()
+        .filter(|entry| match category {
+            Some(value) => entry.category == value,
+            None => true,
+        })
+        .filter(|entry| {
+            prefiltered
+                || needle.is_empty()
+                || entry.key.to_lowercase().contains(&needle)
+                || entry.value.to_lowercase().contains(&needle)
+                || entry.source.to_lowercase().contains(&needle)
+        })
+        .map(MemoryEntryState::from)
+        .collect();
+    items.sort_by(|left, right| {
+        right
+            .updated_at_ms
+            .cmp(&left.updated_at_ms)
+            .then_with(|| right.id.cmp(&left.id))
+    });
+    items.truncate(limit.clamp(1, 500));
+    Ok(items)
+}
+
+fn memory_entries(
+    desktop: &Arc<Desktop>,
+    query: Option<String>,
+    category: Option<String>,
+    include_disabled: Option<bool>,
+    limit: Option<usize>,
+) -> Result<Vec<MemoryEntryState>, String> {
+    let db = alice_memory::MemoryDb::open(&desktop.memory_path)
+        .map_err(|error| format!("База памяти недоступна: {error}"))?;
+    memory_entries_from_db(
+        &db,
+        query.as_deref(),
+        category.as_deref(),
+        include_disabled.unwrap_or(false),
+        limit.unwrap_or(200),
+    )
+}
+
+/// Похожие записи по локальному hashing-эмбеддингу (без нейромодели).
+fn memory_similar(
+    desktop: &Arc<Desktop>,
+    query: String,
+    limit: Option<usize>,
+) -> Result<Vec<serde_json::Value>, String> {
+    let db = alice_memory::MemoryDb::open(&desktop.memory_path)
+        .map_err(|error| format!("База памяти недоступна: {error}"))?;
+    let hits = db
+        .semantic_search(&query, limit.unwrap_or(50))
+        .map_err(|error| format!("Поиск похожих: {error}"))?;
+    Ok(hits
+        .into_iter()
+        .map(|hit| {
+            serde_json::json!({
+                "entry": MemoryEntryState::from(hit.entry),
+                "score": hit.score,
+            })
+        })
+        .collect())
+}
+
+fn memory_remember(
+    desktop: &Arc<Desktop>,
+    category: String,
+    key: String,
+    value: String,
+) -> Result<MemoryEntryState, String> {
+    let db = alice_memory::MemoryDb::open(&desktop.memory_path)
+        .map_err(|error| format!("База памяти недоступна: {error}"))?;
+    db.remember(&category, &key, &value, "command-center")
+        .map_err(|error| format!("Не удалось сохранить запись: {error}"))?;
+    let entry = db
+        .recall(&category, &key)
+        .map_err(|error| format!("Запись сохранена, но не прочитана: {error}"))?
+        .ok_or_else(|| "Запись исчезла после сохранения".to_string())?;
+    desktop.event(
+        "memory_entry_saved",
+        "memory",
+        format!("Сохранена запись {category}/{key}"),
+        "info",
+    );
+    Ok(entry.into())
+}
+
+fn memory_forget(desktop: &Arc<Desktop>, id: i64) -> Result<bool, String> {
+    let db = alice_memory::MemoryDb::open(&desktop.memory_path)
+        .map_err(|error| format!("База памяти недоступна: {error}"))?;
+    let removed = db
+        .forget_entry(id)
+        .map_err(|error| format!("Не удалось удалить запись: {error}"))?;
+    if removed {
+        desktop.event(
+            "memory_entry_forgotten",
+            "memory",
+            format!("Удалена запись памяти id={id}"),
+            "warn",
+        );
+    }
+    Ok(removed)
+}
+
+fn memory_set_entry_disabled(
+    desktop: &Arc<Desktop>,
+    id: i64,
+    disabled: bool,
+) -> Result<bool, String> {
+    let db = alice_memory::MemoryDb::open(&desktop.memory_path)
+        .map_err(|error| format!("База памяти недоступна: {error}"))?;
+    let changed = db
+        .set_entry_disabled(id, disabled)
+        .map_err(|error| format!("Не удалось изменить запись: {error}"))?;
+    if changed {
+        desktop.event(
+            "memory_entry_toggled",
+            "memory",
+            format!(
+                "Запись памяти id={id} {}",
+                if disabled {
+                    "отключена"
+                } else {
+                    "включена"
+                }
+            ),
+            "info",
+        );
+    }
+    Ok(changed)
+}
+
+fn memory_set_domain(
+    desktop: &Arc<Desktop>,
+    domain: String,
+    enabled: bool,
+) -> Result<bool, String> {
+    let domain = alice_memory::Domain::parse(&domain)
+        .map_err(|error| format!("Неизвестный домен памяти: {error}"))?;
+    if domain == alice_memory::Domain::Settings {
+        return Err("Домен settings системный: его нельзя отключать из оболочки".to_string());
+    }
+    let db = alice_memory::MemoryDb::open(&desktop.memory_path)
+        .map_err(|error| format!("База памяти недоступна: {error}"))?;
+    if enabled {
+        db.enable_domain(domain)
+            .map_err(|error| format!("Не удалось включить домен: {error}"))?;
+    } else {
+        db.disable_domain(domain)
+            .map_err(|error| format!("Не удалось отключить домен: {error}"))?;
+    }
+    desktop.event(
+        "memory_domain_changed",
+        "memory",
+        format!(
+            "Домен {} {}",
+            domain.as_str(),
+            if enabled {
+                "включён"
+            } else {
+                "отключён"
+            }
+        ),
+        "info",
+    );
+    Ok(true)
+}
+
+fn memory_import_json(
+    desktop: &Arc<Desktop>,
+    json: String,
+    replace: bool,
+    confirm_replace: bool,
+) -> Result<MemoryImportState, String> {
+    if json.trim().is_empty() {
+        return Err("JSON памяти пуст".to_string());
+    }
+    if json.len() > 8 * 1024 * 1024 {
+        return Err("JSON памяти больше 8 МиБ: импорт отклонён".to_string());
+    }
+    if replace && !confirm_replace {
+        return Err("Замена памяти требует явного подтверждения".to_string());
+    }
+    let before_bytes = std::fs::metadata(&desktop.memory_path)
+        .ok()
+        .map(|metadata| metadata.len());
+    let db = alice_memory::MemoryDb::open(&desktop.memory_path)
+        .map_err(|error| format!("База памяти недоступна: {error}"))?;
+    // Резервная копия создаётся и для merge, и для replace: импорт может
+    // обновить существующие ключи, поэтому откат должен быть возможен.
+    let backup = db
+        .backup_now()
+        .map_err(|error| format!("Не удалось создать резервную копию: {error}"))?;
+    let mode = if replace {
+        alice_memory::ImportMode::Replace
+    } else {
+        alice_memory::ImportMode::Merge
+    };
+    let report = db
+        .import_json(&json, mode)
+        .map_err(|error| format!("Импорт памяти отклонён: {error}"))?;
+    let after_bytes = std::fs::metadata(&desktop.memory_path)
+        .ok()
+        .map(|metadata| metadata.len());
+    let mode_name = if replace { "replace" } else { "merge" };
+    desktop.event(
+        "memory_imported",
+        "memory",
+        format!(
+            "Импорт {mode_name}: настройки {}, записи {}, заметки {}, правила {}, история {}, статистика {}",
+            report.settings,
+            report.entries,
+            report.notes,
+            report.rules,
+            report.task_history,
+            report.stats
+        ),
+        if replace { "warn" } else { "info" },
+    );
+    Ok(MemoryImportState {
+        mode: mode_name,
+        settings: report.settings,
+        entries: report.entries,
+        notes: report.notes,
+        corrections: report.corrections,
+        rules: report.rules,
+        task_history: report.task_history,
+        stats: report.stats,
+        before_bytes,
+        after_bytes,
+        backup_path: backup.display().to_string(),
+    })
+}
+
+fn memory_prune(desktop: &Arc<Desktop>, days: u32) -> Result<MemoryPruneState, String> {
+    if !(1..=3650).contains(&days) {
+        return Err("Срок хранения должен быть от 1 до 3650 дней".to_string());
+    }
+    let before_bytes = std::fs::metadata(&desktop.memory_path)
+        .ok()
+        .map(|metadata| metadata.len());
+    let db = alice_memory::MemoryDb::open(&desktop.memory_path)
+        .map_err(|error| format!("База памяти недоступна: {error}"))?;
+    // Без резервной копии разрушительную очистку не начинаем.
+    let backup = db
+        .backup_now()
+        .map_err(|error| format!("Не удалось создать резервную копию: {error}"))?;
+    let cutoff_ms = alice_memory::now_millis() - i64::from(days) * 24 * 60 * 60 * 1000;
+    let report = db
+        .prune_older_than(cutoff_ms)
+        .map_err(|error| format!("Не удалось очистить память: {error}"))?;
+    let after_bytes = std::fs::metadata(&desktop.memory_path)
+        .ok()
+        .map(|metadata| metadata.len());
+    desktop.event(
+        "memory_pruned",
+        "memory",
+        format!(
+            "Очистка старше {days} дн.: задачи {}, инструменты {}, статистика {}, история {}",
+            report.task_history, report.tool_results, report.statistics, report.entry_history
+        ),
+        "warn",
+    );
+    Ok(MemoryPruneState {
+        cutoff_ms,
+        task_history: report.task_history,
+        tool_results: report.tool_results,
+        statistics: report.statistics,
+        entry_history: report.entry_history,
+        before_bytes,
+        after_bytes,
+        backup_path: backup.display().to_string(),
+    })
+}
+
+fn memory_export_json(desktop: &Arc<Desktop>) -> Result<String, String> {
+    let db = alice_memory::MemoryDb::open(&desktop.memory_path)
+        .map_err(|error| format!("База памяти недоступна: {error}"))?;
+    db.export_json()
+        .map_err(|error| format!("Не удалось экспортировать память: {error}"))
+}
+
+fn memory_snapshot(path: &std::path::Path) -> MemoryState {
+    let size_bytes = std::fs::metadata(path).ok().map(|metadata| metadata.len());
+    match alice_memory::MemoryDb::open(path) {
+        Ok(db) => match db.overview() {
+            Ok(items) => {
+                let entries = items.iter().map(|item| item.count).sum();
+                let domains = items.len();
+                let breakdown = items
+                    .into_iter()
+                    .map(|item| MemoryDomainState {
+                        domain: item.domain,
+                        count: item.count,
+                        disabled: item.disabled,
+                    })
+                    .collect();
+                MemoryState {
+                    status: "ready",
+                    domains: Some(domains),
+                    entries: Some(entries),
+                    size_bytes,
+                    breakdown,
+                    note: Some("SQLite alice-memory".to_string()),
+                }
+            }
+            Err(error) => MemoryState {
+                status: "degraded",
+                domains: None,
+                entries: None,
+                size_bytes,
+                breakdown: Vec::new(),
+                note: Some(format!("Обзор памяти: {error}")),
+            },
+        },
+        Err(error) => MemoryState {
+            status: "unavailable",
+            domains: None,
+            entries: None,
+            size_bytes,
+            breakdown: Vec::new(),
+            note: Some(format!("База памяти недоступна: {error}")),
+        },
+    }
+}
+
+fn to_telemetry(metrics: Metrics) -> TelemetryState {
+    TelemetryState {
+        cpu_ratio: metrics.cpu_ratio,
+        cpu_cores: metrics.cpu_cores,
+        ram_used_gib: metrics.ram_used_gib,
+        ram_total_gib: metrics.ram_total_gib,
+        disk_used_gib: metrics.disk_used_gib,
+        disk_total_gib: metrics.disk_total_gib,
+        gpu: metrics.gpu,
+        vram_used_gib: metrics.vram_used_gib,
+        vram_gib: metrics.vram_gib,
+        gpu_ratio: metrics.gpu_ratio,
+        processes: metrics.processes,
+        windows: metrics.windows,
+        apps: metrics.apps,
+        memory_domains: metrics.memory_domains,
+        memory_entries: metrics.memory_entries,
+        now_playing: metrics
+            .now_playing
+            .filter(|track| track.playing)
+            .map(|track| NowPlayingState {
+                title: track.title,
+                artist: track.artist,
+                app: track.app,
+            }),
+        captured_at: metrics.captured_at_ms,
+    }
+}
+
+/// Запустить ядро оболочки: состояние, сэмплер, Sentinel и фоновый runtime.
+///
+/// Runtime поднимается в отдельном потоке: ошибка запуска не убивает оболочку,
+/// а попадает в снимок `system_state` как честный `failed`.
+pub fn start() -> Arc<Desktop> {
+    let desktop = Arc::new(Desktop::new());
+    boot_runtime(Arc::clone(&desktop));
+    desktop
+}
+
+/// Версия ядра (та же, что у workspace).
+pub fn version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    const TEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+    fn wav(samples: &[i16]) -> Vec<u8> {
+        let data_len = samples.len() * 2;
+        let mut bytes = Vec::with_capacity(44 + data_len);
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36 + data_len as u32).to_le_bytes());
+        bytes.extend_from_slice(b"WAVEfmt ");
+        bytes.extend_from_slice(&16u32.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&48_000u32.to_le_bytes());
+        bytes.extend_from_slice(&96_000u32.to_le_bytes());
+        bytes.extend_from_slice(&2u16.to_le_bytes());
+        bytes.extend_from_slice(&16u16.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&(data_len as u32).to_le_bytes());
+        for sample in samples {
+            bytes.extend_from_slice(&sample.to_le_bytes());
+        }
+        bytes
+    }
+
+    #[test]
+    fn wav_chunks_are_joined_without_losing_samples() {
+        let started = Instant::now();
+        let first = wav(&[10, 20]);
+        let second = wav(&[30, 40, 50]);
+        let joined = match concat_wav(&[first, second]) {
+            Some(wav) => wav,
+            None => panic!("WAV должен склеиться"),
+        };
+        let Some(info) = alice_voice::wav_info(&joined) else {
+            panic!("заголовок WAV должен быть валиден");
+        };
+
+        assert_eq!(info.data_offset, 44);
+        assert_eq!(info.data_len, 10);
+        assert_eq!(info.sample_rate, 48_000);
+        assert_eq!(&joined[44..54], &[10, 0, 20, 0, 30, 0, 40, 0, 50, 0]);
+        assert!(started.elapsed() < TEST_TIMEOUT);
+    }
+
+    #[test]
+    fn wav_join_refuses_mixed_formats() {
+        let started = Instant::now();
+        let mono = wav(&[1]);
+        let mut stereo = wav(&[2]);
+        stereo[22] = 2; // число каналов в fmt-чанке
+        assert!(concat_wav(&[mono, stereo]).is_none());
+        assert!(started.elapsed() < TEST_TIMEOUT);
+    }
+
+    #[test]
+    fn memory_snapshot_reports_real_domain_counts() {
+        let started = Instant::now();
+        let Ok(dir) = tempfile::tempdir() else {
+            panic!("временный каталог");
+        };
+        let path = dir.path().join("memory.sqlite");
+        {
+            let Ok(db) = alice_memory::MemoryDb::open(&path) else {
+                panic!("база памяти");
+            };
+            assert!(
+                db.remember(alice_memory::CATEGORY_PREFERENCES, "theme", "dark", "test")
+                    .is_ok(),
+                "предпочтение должно сохраниться"
+            );
+            assert!(
+                db.add_note("Заметка", "Текст", "test").is_ok(),
+                "заметка должна сохраниться"
+            );
+        }
+
+        let snapshot = memory_snapshot(&path);
+        assert_eq!(snapshot.status, "ready");
+        // Схема памяти добавляет служебную запись в settings, поэтому
+        // проверяем реальные домены, а не хрупкое общее число.
+        assert!(snapshot.entries.unwrap_or(0) >= 2);
+        assert_eq!(snapshot.domains, Some(7));
+        assert_eq!(snapshot.breakdown.len(), 7);
+        assert!(snapshot.size_bytes.unwrap_or(0) > 0);
+
+        let Some(preferences) = snapshot
+            .breakdown
+            .iter()
+            .find(|item| item.domain == "preferences")
+        else {
+            panic!("домен предпочтений");
+        };
+        assert_eq!(preferences.count, 1);
+        assert!(!preferences.disabled);
+
+        let Some(notes) = snapshot
+            .breakdown
+            .iter()
+            .find(|item| item.domain == "notes")
+        else {
+            panic!("домен заметок");
+        };
+        assert_eq!(notes.count, 1);
+        assert!(started.elapsed() < TEST_TIMEOUT);
+    }
+
+    #[test]
+    fn memory_entries_supports_search_filter_and_limit() {
+        let started = Instant::now();
+        let Ok(dir) = tempfile::tempdir() else {
+            panic!("временный каталог");
+        };
+        let path = dir.path().join("memory.sqlite");
+        let Ok(db) = alice_memory::MemoryDb::open(&path) else {
+            panic!("база памяти");
+        };
+        assert!(db
+            .remember(alice_memory::CATEGORY_PREFERENCES, "theme", "dark", "test")
+            .is_ok());
+        assert!(db
+            .remember(
+                alice_memory::CATEGORY_PREFERENCES,
+                "language",
+                "Russian",
+                "test"
+            )
+            .is_ok());
+        let Ok(browser_id) = db.remember(alice_memory::CATEGORY_APPS, "browser", "firefox", "test")
+        else {
+            panic!("запись приложения");
+        };
+        assert!(db.set_entry_disabled(browser_id, true).is_ok());
+
+        let Ok(visible) = memory_entries_from_db(&db, None, None, false, 10) else {
+            panic!("видимые записи");
+        };
+        assert_eq!(visible.len(), 2);
+
+        let Ok(found) = memory_entries_from_db(&db, Some("RUS"), Some("preferences"), false, 10)
+        else {
+            panic!("поиск по значению");
+        };
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].value, "Russian");
+
+        let Ok(hidden) = memory_entries_from_db(&db, Some("firefox"), Some("apps"), true, 10)
+        else {
+            panic!("поиск отключённой записи");
+        };
+        assert_eq!(hidden.len(), 1);
+        assert!(hidden[0].disabled);
+
+        let Ok(limited) = memory_entries_from_db(&db, None, None, true, 1) else {
+            panic!("лимит записей");
+        };
+        assert_eq!(limited.len(), 1);
+        assert!(started.elapsed() < TEST_TIMEOUT);
+    }
+}

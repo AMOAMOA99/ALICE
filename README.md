@@ -80,12 +80,16 @@ Electron-оболочка (этап 13, миграция идёт; ядро ещ
 
 ```powershell
 npm --prefix apps/electron install
-npm --prefix apps/electron run start
-npm --prefix apps/electron run smoke    # дымовой прогон без показа окна
+npm --prefix apps/electron run start   # собирает daemon и открывает окно
+npm --prefix apps/electron run smoke   # дымовой прогон без показа окна
 ```
 
+Ядро — отдельный процесс `alice-core-daemon` (JSON-RPC по stdio); окно не
+запускает Rust внутри себя. Внешние ссылки и браузерные разрешения в окне
+запрещены.
+
 Полный набор тестов — `cargo test --workspace --locked`; фактический прогон:
-**855 passed, 0 failed, 5 ignored** (84 набора; см. `docs/STATUS.md`).
+**859 passed, 0 failed, 5 ignored** (87 наборов; см. `docs/STATUS.md`).
 Точечные прогоны:
 
 ```powershell
@@ -152,8 +156,10 @@ VRAM при бюджете 8 ГБ.
 ## Структура
 
 ```
-crates/            20 крейтов: ядро, ИИ, голос, зрение, память, ресурсы
+crates/            21 крейт: ядро, ИИ, голос, зрение, память, ресурсы
 apps/desktop/      Tauri 2: команды и мост к ядру (после Electron удаляется)
+apps/core-daemon/  Процесс ядра: JSON-RPC по stdio (общий dispatch)
+apps/electron/     Electron: окно Command Center (этап 13)
 ui/                React + TypeScript Command Center (после Electron — его renderer)
 services/          Python-воркеры: Vosk, Qwen3-TTS, UIA, браузер
 scripts/           сборка, версия, загрузка runtime, установщик
@@ -164,7 +170,7 @@ docs/              PROJECT, PLAN, IMPLEMENTATION, STATUS, DECISIONS
 `alice-platform`, `alice-autonomy`, `alice-memory`, `alice-security`,
 `alice-resources`, `alice-events`, `alice-tasks`, `alice-tools`, `alice-fault`,
 `alice-intent`, `alice-plugins`, `alice-modules`, `alice-services`,
-`alice-telemetry`, `alice-cli`, `alice-ui`.
+`alice-telemetry`, `alice-cli`, `alice-ui`, `alice-desktop-core`.
 
 ## Ограничения
 

@@ -214,7 +214,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "alice-core-daemon"
+version = "0.12.0"
+dependencies = [
+ "alice-desktop-core",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "alice-desktop"
+version = "0.12.0"
+dependencies = [
+ "alice-desktop-core",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+]
+
+[[package]]
+name = "alice-desktop-core"
 version = "0.12.0"
 dependencies = [
  "alice-events",
@@ -228,9 +247,8 @@ dependencies = [
  "base64 0.22.1",
  "serde",
  "serde_json",
- "tauri",
- "tauri-build",
  "tempfile",
+ "tokio",
 ]
 
 [[package]]

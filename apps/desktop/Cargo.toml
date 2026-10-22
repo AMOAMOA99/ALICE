@@ -1,6 +1,6 @@
 [package]
 name = "alice-desktop"
-description = "ALICE: настольная оболочка Command Center (Tauri + React), команды поверх alice-runtime"
+description = "ALICE: настольная оболочка Command Center (Tauri + React); логика — в alice-desktop-core"
 version.workspace = true
 edition.workspace = true
 rust-version = "1.77"
@@ -12,20 +12,8 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = [] }
-base64 = "0.22"
-serde.workspace = true
 serde_json.workspace = true
-alice-runtime = { path = "../../crates/alice-runtime" }
-alice-telemetry = { path = "../../crates/alice-telemetry" }
-alice-tasks = { path = "../../crates/alice-tasks" }
-alice-memory = { path = "../../crates/alice-memory" }
-alice-platform = { path = "../../crates/alice-platform" }
-alice-voice = { path = "../../crates/alice-voice" }
-alice-resources = { path = "../../crates/alice-resources" }
-alice-events = { path = "../../crates/alice-events" }
-
-[dev-dependencies]
-tempfile = "3"
+alice-desktop-core = { path = "../../crates/alice-desktop-core" }
 
 [lints]
 workspace = true

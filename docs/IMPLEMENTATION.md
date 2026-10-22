@@ -34,7 +34,8 @@ cargo run --release -p alice-memory --example memory_bench -- 10000
 
 ## 2. Крейты
 
-Workspace: 20 крейтов + `apps/desktop` (Tauri-оболочка).
+Workspace: 21 крейт + `apps/desktop` (Tauri-оболочка) + `apps/core-daemon`
+(воспроизводимое ядро для оболочек).
 
 | Крейт | Ответственность |
 |---|---|
@@ -60,6 +61,8 @@ Workspace: 20 крейтов + `apps/desktop` (Tauri-оболочка).
 | `alice-services` | DI-контейнер служб |
 | `apps/desktop` | Tauri-команды, мост к runtime и подсистемам, владение процессами |
 | `apps/electron` | Electron-оболочка (этап 13): main, sandbox-preload, IPC-контракт; ядро отдельным процессом |
+| `apps/core-daemon` | Процесс ядра (этап 13): JSON-RPC 2.0 по stdio, общий `dispatch` |
+| `alice-desktop-core` | Состояние оболочки и 34 команды без Tauri/Electron (этап 13) |
 
 Правило зависимостей: только вниз по слоям, без циклов. `ui → runtime → {ai,
 autonomy, memory, resources, tools, core}`; обратных зависимостей нет.
@@ -104,38 +107,54 @@ autonomy, memory, resources, tools, core}`; обратных зависимос�
   конфиги, а также egui-окно удаляются полностью (ADR-0021/0022). React-страницы
   могут быть перенесены в Electron renderer, но без Tauri-моста.
 
-### 4.1. Electron-оболочка (этап 13, подэтапы 1–3)
+### 4.1. Electron-оболочка (этап 13, подэтапы 1–4)
 
-`apps/electron` — main + sandbox-preload; React-рендерер общий с Tauri (`ui/`).
-Ядро к Electron пока не подключено: любая команда возвращает честную ошибку
-«Ядро ALICE не подключено» (подэтап 4), без фиктивных данных.
+Ядро вынесено из Tauri в независимый крейт `alice-desktop-core` и отдельный
+процесс `alice-core-daemon`. Tauri и Electron вызывают один и тот же
+`dispatch`, поэтому поведение совпадает по построению; Electron не запускает
+Rust внутри себя.
 
-- `main.ts` — окно 1600×1000 (мин. 1100×700), тёмный фон, `contextIsolation`,
-  `sandbox`, `nodeIntegration=false`, `webviewTag=false`, меню убрано;
-- локальные файлы `ui/dist` раздаются по схеме `alice://app/`; CSP ставится
-  заголовком на каждый ответ, `file://` не используется;
-- `preload.ts` — только `window.alice`: `invoke`, `coreStatus`, `version`.
-  Ответ main — `{ok:true,value}` / `{ok:false,error}`, поэтому renderer получает
-  чистый текст ошибки без служебного префикса Electron;
-- IPC: `alice:invoke` проверяет имя команды по белому списку (34 команды) и
-  отклоняет неизвестную; отдельно `alice:core-status`, `alice:app-version`;
+- `crates/alice-desktop-core` — состояние `Desktop`, снимки, голос, память,
+  Sentinel, обучение, медиа и погода; 34 команды, аргументы `camelCase`.
+- `apps/core-daemon` — JSON-RPC 2.0 поверх stdio: одна строка — запрос, одна
+  строка — ответ; в stdout только протокол, диагностика в stderr. Запросы
+  выполняются параллельно; при закрытии stdin ядро дожидается ответов и
+  выходит. Методы `core_status` и `core_shutdown` — служебные.
+- `apps/electron` — main + sandbox-preload; React-рендерер общий с Tauri.
+  `main.ts` держит процесс ядра, `preload` отдаёт только `window.alice`
+  (`invoke`, `coreStatus`, `version`).
+- окно 1600×1000 (мин. 1100×700), тёмный фон, `contextIsolation`, `sandbox`,
+  `nodeIntegration=false`, `webviewTag=false`, меню убрано;
+- `ui/dist` раздаётся по схеме `alice://app/`; CSP ставится заголовком на каждый
+  ответ, `file://` не используется;
+- IPC: `alice:invoke` проверяет имя команды по белому списку (34) и отклоняет
+  неизвестную; ответ — `{ok:true,value}` / `{ok:false,error}`, поэтому renderer
+  получает чистый текст ошибки;
 - навигация и новые окна запрещены, браузерные разрешения (микрофон, камера,
   уведомления) отклоняются: голос и захват экрана живут в Rust;
+- клиент ядра (`apps/electron/src/core.ts`) ищет бинарник в
+  `ALICE_CORE_BIN`, `resources/core` (упакованная сборка), `target/release`,
+  `target/debug`; при отсутствии — честный статус `unavailable` с командой
+  сборки, без фиктивных данных;
 - `--smoke` — дымовой прогон: загружает окно и проверяет, что React смонтирован,
-  мост есть, неизвестная команда отклонена, обращение к ядру даёт честную
-  ошибку; печатает JSON и выходит с кодом 0/1.
+  мост есть, неизвестная команда отклонена, а `system_state` либо реально
+  отвечает, либо честно сообщает, что ядро не собрано.
 
 ```powershell
 npm --prefix ui run build
 npm --prefix apps/electron install
-npm --prefix apps/electron run start
-npm --prefix apps/electron run smoke   # без показа окна
+npm --prefix apps/electron run start    # собирает daemon и запускает окно
+npm --prefix apps/electron run smoke    # без показа окна
 ```
 
 Dev-режим: `ALICE_DEV_URL=http://127.0.0.1:1420` при запущенном
 `npm --prefix ui run dev`; CSP dev-режима разрешает только локальный HMR.
 В сети с закрытым GitHub бинарник Electron ставится через
 `ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/`.
+
+Ограничение: упаковка daemon в установщик и системные интеграции Electron
+(трей, глобальная горячая клавиша, уведомления) — подэтапы 5 и 7, ещё не
+сделаны.
 
 ## 5. Голос
 
