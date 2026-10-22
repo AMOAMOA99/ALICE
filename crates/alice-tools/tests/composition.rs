@@ -84,6 +84,7 @@ async fn custom_tool_runs_through_scheduler_unchanged() {
         retry: RetryPolicy::NonIdempotent {
             request_id: "greet-1".to_string(),
         },
+        preconditions: Vec::new(),
     }]);
     let plan = Plan {
         approval: alice_tasks::plan::PlanApproval::Approved,

@@ -183,7 +183,7 @@ Ignored — ручные/средовые сценарии: бенчмарк FTS
 | 3. ResourceManager | 100 % |
 | 4.1. Change detection / ROI | 50 % |
 | 4.2. Grounding | 35 % |
-| 5. Цикл выполнения | Частично (skip и метрика) |
+| 5. Цикл выполнения | Реализован (skip, метрика, предусловия, сеанс, CLI, pipeline) |
 | 6. STT и диалог | Частично |
 | 7. Sentinel | 100 % |
 | 8. Защитный контур | Частично (нет живого ETW/журнала) |
@@ -227,12 +227,18 @@ Ignored — ручные/средовые сценарии: бенчмарк FTS
     loopback-порт → `TimedOut`.
 12. **Task Manager:** `OnError::Skip` даёт `Partial`, а не `Fail`; пропущенный
     шаг не повторяется; `ExecutionStats` считает completed/partial/failed;
-    `execute` сам повторно проверяет план и требует одобрения.
-    Прогон: 25 unit + 3 integration, clippy `-D warnings`.
+    `execute` сам повторно проверяет план и требует одобрения;
+    `ActionStep.preconditions` проверяются при валидации и исполнении.
+    Прогон: 30 unit + 3 integration, clippy `-D warnings`.
 13. **Подтверждение и сеанс:** ToolBridge запоминает подтверждённые рискованные
     действия на сеанс (`remember_confirmation`); повторный вызов того же
     инструмента не переспрашивает; без разрешения «запомненное» всё равно
-    запрещено. 60 unit по alice-ai, clippy чисто.
+    запрещено. CLI: `alice-cli ask --auto-confirm`.
+    60 unit по alice-ai, clippy чисто.
+14. **Единый API цикла:** `alice_tasks::pipeline` — `Phase`
+    (OBSERVE→INTERPRET→PLAN→VALIDIDATE→EXECUTE→VERIFY→RECOVER),
+    `CycleDriver`, `run_cycle` → `PipelineReport`. 3 unit (порядок, полный
+    проход, сбой+восстановление).
 
 ## 7. Что НЕ проверено
 

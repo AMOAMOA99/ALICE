@@ -16,15 +16,17 @@
 
 pub mod executor;
 pub mod manager;
+pub mod pipeline;
 pub mod plan;
 pub mod recovery;
 pub mod task;
 
 pub use executor::{StepRunner, StepVerdict, ToolExecutor, ToolLookupOnly};
 pub use manager::{ExecutionStats, TaskManager, ToolRegistry};
+pub use pipeline::{run_cycle, CycleDriver, Phase, PipelineReport};
 pub use plan::{
-    ensure_startable, validate_plan, ActionStep, Completion, OnError, Plan, PlanApproval,
-    PlanCheck, PlanError, RetryPolicy, RiskLevel, ToolLookup,
+    ensure_startable, preconditions_satisfied, validate_plan, ActionStep, Completion, OnError,
+    Plan, PlanApproval, PlanCheck, PlanError, RetryPolicy, RiskLevel, ToolLookup,
 };
 pub use recovery::{
     analyze_recovery, plan_has_unresolved_dangerous, resume_task, JournalEntry, RecoveryDecision,

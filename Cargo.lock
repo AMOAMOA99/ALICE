@@ -339,6 +339,7 @@ dependencies = [
  "alice-memory",
  "alice-platform",
  "alice-resources",
+ "alice-security",
  "alice-tools",
  "tempfile",
  "tokio",

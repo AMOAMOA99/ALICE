@@ -30,6 +30,8 @@ struct Cli {
     self_check: bool,
     ask: Option<String>,
     profile: String,
+    /// Автоматически подтверждать рискованные действия (только в `ask`).
+    auto_confirm: bool,
 }
 
 fn parse_args() -> Result<Cli, String> {
@@ -37,6 +39,7 @@ fn parse_args() -> Result<Cli, String> {
     let mut self_check = false;
     let mut ask = None;
     let mut profile = "Balanced".to_string();
+    let mut auto_confirm = false;
 
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -63,11 +66,15 @@ fn parse_args() -> Result<Cli, String> {
                     }
                 };
             }
+            "--auto-confirm" => auto_confirm = true,
             "--help" | "-h" => {
                 println!("ALICE CORE v{}", env!("CARGO_PKG_VERSION"));
                 println!("Использование:");
                 println!("  alice-cli [--config <путь>] [--self-check]");
-                println!("  alice-cli ask \"<текст>\" [--profile Eco|Balanced|Performance]");
+                println!(
+                    "  alice-cli ask \"<текст>\" [--profile Eco|Balanced|Performance] [--auto-confirm]"
+                );
+                println!("  --auto-confirm: автоматически подтверждать рискованные действия");
                 return Err("__help__".to_string());
             }
             other => return Err(format!("неизвестный аргумент: '{other}' (см. --help)")),
@@ -79,6 +86,7 @@ fn parse_args() -> Result<Cli, String> {
         self_check,
         ask,
         profile,
+        auto_confirm,
     })
 }
 
@@ -154,6 +162,7 @@ async fn ask(cli: &Cli, text: &str) -> i32 {
     let config = cli.config.clone();
     let profile = cli.profile.clone();
     let phrase = text.to_string();
+    let auto_confirm = cli.auto_confirm;
 
     let result = tokio::task::spawn_blocking(move || {
         let runtime = alice_runtime::Runtime::start(&config, &profile)?;
@@ -161,7 +170,7 @@ async fn ask(cli: &Cli, text: &str) -> i32 {
         if runtime.is_degraded() {
             println!("Режим: DEGRADED — пользовательская конфигурация не применена, см. журнал");
         }
-        let answer = runtime.ask(&phrase)?;
+        let answer = runtime.ask_confirmed(&phrase, auto_confirm)?;
         Ok::<_, String>((runtime, answer))
     })
     .await;

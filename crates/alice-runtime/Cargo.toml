@@ -14,6 +14,7 @@ alice-core = { path = "../alice-core" }
 alice-memory = { path = "../alice-memory" }
 alice-platform = { path = "../alice-platform" }
 alice-resources = { path = "../alice-resources" }
+alice-security = { path = "../alice-security" }
 alice-tools = { path = "../alice-tools" }
 tokio = { workspace = true }
 tracing-appender = { workspace = true }

@@ -9,11 +9,23 @@
 //! окна. Модель поднимается по требованию и гасится вместе с `PreparedAi`.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use alice_ai::tools::ToolBridge;
+use alice_ai::tools::{Confirmer, ToolBridge};
 use alice_core::CoreRuntime;
 
 use crate::agent;
+
+/// Подтверждение, которое всегда соглашается. Используется только при явном
+/// запросе (`Runtime::ask_confirmed` с `auto_confirm = true`); по умолчанию
+/// рискованные действия возвращают `ConfirmRequired` и не выполняются.
+struct AutoConfirm;
+
+impl Confirmer for AutoConfirm {
+    fn confirm(&self, _request: &alice_security::PermissionRequest, _description: &str) -> bool {
+        true
+    }
+}
 
 /// Ответ ALICE: текст и выполненные действия.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,6 +115,19 @@ impl Runtime {
         self.ask_with(prepared.server.provider(), text)
     }
 
+    /// То же, что [`Runtime::ask`], но рискованные действия могут быть
+    /// автоматически подтверждены (`auto_confirm = true`). Без подтверждения
+    /// рискованный инструмент вернёт `ConfirmRequired` и не выполнится.
+    pub fn ask_confirmed(&self, text: &str, auto_confirm: bool) -> Result<Answer, String> {
+        let prepared = prepare_model(&self.profile)?;
+        let confirmer: Option<Arc<dyn Confirmer>> = if auto_confirm {
+            Some(Arc::new(AutoConfirm))
+        } else {
+            None
+        };
+        self.ask_with_confirmer(prepared.server.provider(), text, confirmer)
+    }
+
     /// Ответить на просьбу на готовом провайдере.
     ///
     /// Нужен тестам и встроенным хостам: проверка агентского цикла не должна
@@ -112,7 +137,17 @@ impl Runtime {
         provider: &dyn alice_ai::AiProvider,
         text: &str,
     ) -> Result<Answer, String> {
-        let (text, actions) = agent::run_agent(provider, text)?;
+        self.ask_with_confirmer(provider, text, None)
+    }
+
+    /// Ответить на просьбу на готовом провайдере с подтверждением риска.
+    pub fn ask_with_confirmer(
+        &self,
+        provider: &dyn alice_ai::AiProvider,
+        text: &str,
+        confirmer: Option<Arc<dyn Confirmer>>,
+    ) -> Result<Answer, String> {
+        let (text, actions) = agent::run_agent_with(provider, text, confirmer)?;
         Ok(Answer { text, actions })
     }
 

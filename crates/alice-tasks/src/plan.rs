@@ -60,7 +60,7 @@ pub struct ActionStep {
     pub tool: String,
     /// Входные аргументы (строковое представление контракта инструмента).
     pub args: String,
-    /// Ожидаемый результат (описание для проверки шага).
+    /// Ожидаемый результат (описание для проверки шага) — постусловие.
     pub expected: String,
     /// Условие завершения шага: результат со статусом успех (Ok/Partial).
     pub completion_condition: Completion,
@@ -70,6 +70,9 @@ pub struct ActionStep {
     pub on_error: OnError,
     /// Правило повтора.
     pub retry: RetryPolicy,
+    /// Предусловия: индексы шагов, которые обязаны быть успешно завершены
+    /// до исполнения этого шага. Ссылка на несуществующий шаг — нарушение.
+    pub preconditions: Vec<usize>,
 }
 
 /// Условие завершения шага.
@@ -200,6 +203,21 @@ pub fn validate_plan(plan: &Plan, tools: &dyn ToolLookup) -> PlanCheck {
         if step.risk == RiskLevel::High {
             dangerous.push(step.index);
         }
+        // Предусловия: ссылки обязаны быть на существующие, уже выполненные
+        // шаги (индекс меньше текущего), иначе зависимость недопустима.
+        for &precondition in &step.preconditions {
+            if precondition >= plan.steps.len() {
+                reasons.push(format!(
+                    "шаг {}: предусловие {precondition} вне плана",
+                    step.index
+                ));
+            } else if precondition >= step.index {
+                reasons.push(format!(
+                    "шаг {}: предусловие {precondition} не может ссылаться на текущий/будущий шаг",
+                    step.index
+                ));
+            }
+        }
     }
 
     // Пункт 6: оценка отменяемости.
@@ -226,6 +244,13 @@ pub fn ensure_startable(plan: &Plan, check: &PlanCheck) -> Result<(), PlanError>
         return Err(PlanError::NotApproved(plan.approval));
     }
     Ok(())
+}
+
+/// Выполнены ли предусловия шага (все зависимые шаги завершены успешно).
+pub fn preconditions_satisfied(step: &ActionStep, completed: &[usize]) -> bool {
+    step.preconditions
+        .iter()
+        .all(|precondition| completed.contains(precondition))
 }
 
 /// Решение об итоговом статусе шага по Result-модели и условия завершения.
@@ -271,6 +296,7 @@ mod tests {
             risk,
             on_error: OnError::StopTask,
             retry: RetryPolicy::Idempotent { max_retries: 1 },
+            preconditions: Vec::new(),
         }
     }
 
@@ -285,6 +311,59 @@ mod tests {
         assert!(check.ok, "{:?}", check.reasons);
         assert!(check.dangerous.is_empty());
         assert!(check.cancellable);
+    }
+
+    #[test]
+    fn preconditions_must_reference_existing_earlier_steps() {
+        // Валидные предусловия: ссылка на ранее завершённый шаг.
+        let good = Plan::new(vec![
+            step(0, "echo", RiskLevel::Low),
+            ActionStep {
+                preconditions: vec![0],
+                ..step(1, "echo", RiskLevel::Low)
+            },
+        ]);
+        let check = validate_plan(
+            &good,
+            &TestLookup {
+                tools: vec!["echo".to_string()],
+                deps: vec!["echo".to_string()],
+            },
+        );
+        assert!(check.ok, "{:?}", check.reasons);
+
+        // Ссылка на несуществующий шаг — нарушение.
+        let bad = Plan::new(vec![ActionStep {
+            preconditions: vec![5],
+            ..step(0, "echo", RiskLevel::Low)
+        }]);
+        let check = validate_plan(
+            &bad,
+            &TestLookup {
+                tools: vec!["echo".to_string()],
+                deps: vec!["echo".to_string()],
+            },
+        );
+        assert!(!check.ok);
+        assert!(check.reasons.iter().any(|r| r.contains("вне плана")));
+
+        // Ссылка на текущий/будущий шаг — нарушение.
+        let forward = Plan::new(vec![
+            ActionStep {
+                preconditions: vec![1],
+                ..step(0, "echo", RiskLevel::Low)
+            },
+            step(1, "echo", RiskLevel::Low),
+        ]);
+        let check = validate_plan(
+            &forward,
+            &TestLookup {
+                tools: vec!["echo".to_string()],
+                deps: vec!["echo".to_string()],
+            },
+        );
+        assert!(!check.ok);
+        assert!(check.reasons.iter().any(|r| r.contains("текущий/будущий")));
     }
 
     #[test]

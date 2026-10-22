@@ -17,7 +17,9 @@ use alice_core::cancel::CancelScope;
 use alice_core::result::OperationResult;
 
 use crate::executor::{StepRunner, StepVerdict, ToolExecutor, ToolLookupOnly};
-use crate::plan::{ensure_startable, validate_plan, Plan, PlanApproval, ToolLookup};
+use crate::plan::{
+    ensure_startable, preconditions_satisfied, validate_plan, Plan, PlanApproval, ToolLookup,
+};
 use crate::task::{Task, TaskState};
 
 /// Реестр инструментов на время исполнения.
@@ -210,6 +212,33 @@ impl TaskManager {
                 break; // все шаги выполнены или пропущены
             };
 
+            // Предусловия: зависимые шаги обязаны быть успешно завершены.
+            let preconditions_ok = {
+                let active = self.lock_active().await;
+                let task = active
+                    .get(task_id)
+                    .ok_or_else(|| format!("задача '{task_id}' не найдена"))?;
+                preconditions_satisfied(&step, &task.completed_steps)
+            };
+            if !preconditions_ok {
+                {
+                    let mut active = self.lock_active().await;
+                    let task = active
+                        .get_mut(task_id)
+                        .ok_or_else(|| format!("задача '{task_id}' не найдена"))?;
+                    task.record_error(
+                        step.index,
+                        "предусловия шага не выполнены",
+                        format!(
+                            "step {} preconditions {:?} not satisfied by completed {:?}",
+                            step.index, step.preconditions, task.completed_steps
+                        ),
+                    );
+                }
+                halted = true;
+                break;
+            }
+
             // Guard'ы локов удерживаются через await — tokio::sync безопасен.
             let verdict = {
                 let mut active = self.lock_active().await;
@@ -391,6 +420,7 @@ mod tests {
                     risk: RiskLevel::Low,
                     on_error: OnError::StopTask,
                     retry: RetryPolicy::Idempotent { max_retries: 1 },
+                    preconditions: Vec::new(),
                 },
                 ActionStep {
                     index: 1,
@@ -401,6 +431,7 @@ mod tests {
                     risk: RiskLevel::Low,
                     on_error: OnError::StopTask,
                     retry: RetryPolicy::Idempotent { max_retries: 1 },
+                    preconditions: Vec::new(),
                 },
                 ActionStep {
                     index: 2,
@@ -411,6 +442,7 @@ mod tests {
                     risk: RiskLevel::Low,
                     on_error: OnError::StopTask,
                     retry: RetryPolicy::Idempotent { max_retries: 1 },
+                    preconditions: Vec::new(),
                 },
             ],
             ..Plan::new(Vec::new())
@@ -452,6 +484,7 @@ mod tests {
                 risk: RiskLevel::Low,
                 on_error: OnError::StopTask,
                 retry: RetryPolicy::Idempotent { max_retries: 2 },
+                preconditions: Vec::new(),
             }],
             ..Plan::new(Vec::new())
         };
@@ -488,6 +521,7 @@ mod tests {
                     risk: RiskLevel::Low,
                     on_error: OnError::Skip,
                     retry: RetryPolicy::Idempotent { max_retries: 0 },
+                    preconditions: Vec::new(),
                 },
                 ActionStep {
                     index: 1,
@@ -498,6 +532,7 @@ mod tests {
                     risk: RiskLevel::Low,
                     on_error: OnError::StopTask,
                     retry: RetryPolicy::Idempotent { max_retries: 0 },
+                    preconditions: Vec::new(),
                 },
             ],
             ..Plan::new(Vec::new())
@@ -512,6 +547,68 @@ mod tests {
         assert_eq!(stats.failed, 0);
         assert_eq!(stats.success_ratio(), 0.0);
         assert_eq!(stats.processed_ratio(), 1.0);
+    }
+
+    #[tokio::test]
+    async fn unmet_precondition_halts_before_executing() {
+        let mgr = TaskManager::new();
+        let calls = Arc::new(AtomicU32::new(0));
+        let seen = Arc::new(AtomicU32::new(0));
+        mgr.tools_mut().await.put(Arc::new(EchoTool {
+            name: "echo".to_string(),
+            calls,
+            fail_first: 0,
+            seen_calls: Arc::clone(&seen),
+        }));
+        mgr.tools_mut().await.add_dependency("echo");
+        mgr.tools_mut().await.put(Arc::new(EchoTool {
+            name: "broken".to_string(),
+            calls: Arc::new(AtomicU32::new(0)),
+            fail_first: u32::MAX,
+            seen_calls: Arc::new(AtomicU32::new(0)),
+        }));
+        mgr.tools_mut().await.add_dependency("broken");
+
+        let task = Task::new("cli", "зависимый шаг", Priority(1));
+        let id = mgr.submit(task).await.unwrap();
+        // Шаг 1 зависит от шага 0. Шаг 0 пропускается (Skip), значит его
+        // предусловие не выполнено, и шаг 1 исполняться не должен.
+        let plan = Plan {
+            approval: PlanApproval::Approved,
+            steps: vec![
+                ActionStep {
+                    index: 0,
+                    tool: "broken".to_string(),
+                    args: "x".to_string(),
+                    expected: "готово".to_string(),
+                    completion_condition: Completion::StrictSuccess,
+                    risk: RiskLevel::Low,
+                    on_error: OnError::Skip,
+                    retry: RetryPolicy::Idempotent { max_retries: 0 },
+                    preconditions: Vec::new(),
+                },
+                ActionStep {
+                    index: 1,
+                    tool: "echo".to_string(),
+                    args: "y".to_string(),
+                    expected: "готово".to_string(),
+                    completion_condition: Completion::StrictSuccess,
+                    risk: RiskLevel::Low,
+                    on_error: OnError::StopTask,
+                    retry: RetryPolicy::Idempotent { max_retries: 0 },
+                    preconditions: vec![0],
+                },
+            ],
+            ..Plan::new(Vec::new())
+        };
+
+        let result = mgr.execute(&id, plan, CancelScope::new()).await.unwrap();
+        assert_eq!(result.status, alice_core::result::OperationStatus::Fail);
+        assert_eq!(
+            seen.load(Ordering::Relaxed),
+            0,
+            "шаг с невыполненным предусловием не исполняется"
+        );
     }
 
     #[test]
@@ -560,6 +657,7 @@ mod tests {
                 risk: RiskLevel::Low,
                 on_error: OnError::StopTask,
                 retry: RetryPolicy::Idempotent { max_retries: 0 },
+                preconditions: Vec::new(),
             }],
             ..Plan::new(Vec::new())
         };
