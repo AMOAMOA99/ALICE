@@ -18,6 +18,7 @@ tracing.workspace = true
 [dev-dependencies]
 tempfile = "3"
 tokio.workspace = true
+sysinfo = "0.33"
 
 [lints]
 workspace = true
