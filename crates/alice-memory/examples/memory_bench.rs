@@ -2,7 +2,7 @@
 //! открытие базы на заданном числе записей.
 //!
 //! ```text
-//! cargo run -p alice-memory --example memory_bench -- 10000
+//! cargo run --release -p alice-memory --example memory_bench -- 10000
 //! ```
 //!
 //! Пример ничего не оптимизирует и не меняет: он нужен, чтобы подтвердить или

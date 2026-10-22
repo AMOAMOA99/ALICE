@@ -75,8 +75,9 @@ cargo run -p alice-cli -- --self-check --config config/alice.toml
 cargo run -p alice-cli -- ask "который час?"   # ответ без окна
 ```
 
-Полный набор тестов — `cargo test --workspace`; в рамках консолидации 0.12.0 он
-не перезапускался (см. `docs/STATUS.md`). Точечные прогоны:
+Полный набор тестов — `cargo test --workspace --locked`; фактический прогон:
+**816 passed, 0 failed, 5 ignored** (75 наборов; см. `docs/STATUS.md`).
+Точечные прогоны:
 
 ```powershell
 cargo test -p alice-memory --lib
@@ -165,7 +166,7 @@ docs/              PROJECT, PLAN, IMPLEMENTATION, STATUS, DECISIONS
 - Sentinel не читает журнал Windows/ETW; Defender только отображается.
 - Координаты при масштабе экрана ≠ 100 % и точность grounding живьём не
   проверены.
-- Linux, многочасовой соак и полный workspace-прогон — не выполнялись.
+- Linux и многочасовой соак не выполнялись; полный workspace-прогон выполнен.
 - Electron не начат: это отдельный гейт после этапов 1–12. После перехода
   Tauri- и egui-интерфейсы и их код удаляются полностью, без резерва
   (ADR-0021).
