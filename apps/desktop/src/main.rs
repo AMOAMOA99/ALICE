@@ -1158,8 +1158,57 @@ fn sentinel_history(
         Err(_) => Vec::new(),
     }
 }
-const MAX_SPEECH_CHUNKS: usize = 6;
 
+/// Навыки Learning Core из памяти (только факты, без выдуманных метрик).
+#[tauri::command]
+fn learning_skills(state: State<'_, Arc<Desktop>>) -> Result<Vec<serde_json::Value>, String> {
+    let desktop = state.inner();
+    let db = alice_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let skills = db.list_skills().map_err(|e| e.to_string())?;
+    Ok(skills
+        .into_iter()
+        .map(|skill| {
+            serde_json::json!({
+                "id": skill.id,
+                "purpose": skill.purpose,
+                "steps": skill.steps,
+                "permissions": skill.permissions,
+                "verification": skill.verification,
+                "version": skill.version,
+                "status": skill.status.as_str(),
+                "publishable": skill.can_publish(),
+            })
+        })
+        .collect())
+}
+
+/// Эксперименты Learning Core: гипотеза, база, кандидат, решение.
+#[tauri::command]
+fn learning_experiments(
+    state: State<'_, Arc<Desktop>>,
+) -> Result<Vec<serde_json::Value>, String> {
+    let desktop = state.inner();
+    let db = alice_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let experiments = db.list_experiments().map_err(|e| e.to_string())?;
+    Ok(experiments
+        .into_iter()
+        .map(|experiment| {
+            serde_json::json!({
+                "id": experiment.id,
+                "hypothesis": experiment.hypothesis,
+                "metric": experiment.metric,
+                "baseline": experiment.baseline,
+                "candidate": experiment.candidate,
+                "higherIsBetter": experiment.higher_is_better,
+                "minGain": experiment.min_gain,
+                "gain": experiment.gain(),
+                "decision": experiment.decision.as_str(),
+            })
+        })
+        .collect())
+}
+
+const MAX_SPEECH_CHUNKS: usize = 6;
 fn synthesize_chunks(
     primary: &Arc<dyn SpeechService>,
     text: &str,
@@ -1272,7 +1321,9 @@ fn main() {
             memory_import_json,
             memory_prune,
             memory_export_json,
-            sentinel_history
+            sentinel_history,
+            learning_skills,
+            learning_experiments
         ])
         .run(tauri::generate_context!());
 

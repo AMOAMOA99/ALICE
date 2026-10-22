@@ -11,6 +11,8 @@ import type {
   Telemetry,
   VoiceSettings,
   SentinelEvent,
+  LearningSkill,
+  LearningExperiment,
 } from "./types";
 
 // Оболочка Tauri внедряет __TAURI_INTERNALS__. В обычном браузере (vite dev)
@@ -59,6 +61,10 @@ export const bridge = {
     call<VoiceSettings>("set_voice_setting", { key, value }),
   sentinelHistory: (limit = 50): Promise<SentinelEvent[]> =>
     call<SentinelEvent[]>("sentinel_history", { limit }),
+  learningSkills: (): Promise<LearningSkill[]> =>
+    call<LearningSkill[]>("learning_skills"),
+  learningExperiments: (): Promise<LearningExperiment[]> =>
+    call<LearningExperiment[]>("learning_experiments"),
   memoryEntries: (options: {
     query?: string;
     category?: string;

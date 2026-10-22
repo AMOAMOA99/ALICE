@@ -27,7 +27,13 @@ import {
 import { useCallback, useEffect, useRef, useState } from "react";
 import { bridge, isTauri } from "../lib/bridge";
 import { statusLabel } from "../lib/format";
-import type { SystemState, VoiceSettings, SentinelEvent } from "../lib/types";
+import type {
+  SystemState,
+  VoiceSettings,
+  SentinelEvent,
+  LearningSkill,
+  LearningExperiment,
+} from "../lib/types";
 import { Panel, StatusPill } from "../components/Panel";
 import { UnavailablePage } from "../components/UnavailableCard";
 
@@ -856,6 +862,26 @@ const STAGES = [
 
 export function LearningPage({ state }: { state: SystemState | null }) {
   const memory = state?.memory;
+  const [skills, setSkills] = useState<LearningSkill[] | null>(null);
+  const [experiments, setExperiments] = useState<LearningExperiment[] | null>(null);
+  const [learningError, setLearningError] = useState<string | null>(null);
+  const loadLearning = useCallback(() => {
+    if (!isTauri()) {
+      setLearningError("Оболочка Tauri не запущена: данные обучения недоступны.");
+      return;
+    }
+    Promise.all([bridge.learningSkills(), bridge.learningExperiments()])
+      .then(([nextSkills, nextExperiments]) => {
+        setSkills(nextSkills);
+        setExperiments(nextExperiments);
+        setLearningError(null);
+      })
+      .catch((cause) => setLearningError(messageOf(cause)));
+  }, []);
+
+  useEffect(() => {
+    loadLearning();
+  }, [loadLearning]);
   const counts = new Map(
     (memory?.breakdown ?? []).map((item) => [item.domain, item.count]),
   );
@@ -876,7 +902,7 @@ export function LearningPage({ state }: { state: SystemState | null }) {
       ready: stateReady,
       note: stateReady ? "доступен" : "нет",
     },
-    { title: "Оценка и откат", ready: false, note: "не реализованы" },
+    { title: "Оценка и откат", ready: false, note: "есть в ядре, не подключены" },
     { title: "Политика данных", ready: false, note: "не утверждена" },
   ];
   const readyCount = checks.filter((check) => check.ready).length;
@@ -894,10 +920,11 @@ export function LearningPage({ state }: { state: SystemState | null }) {
             <GraduationCap size={26} />
           </div>
           <div>
-            <h3>Этап 19 ещё не запущен</h3>
+            <h3>Обучение ещё не запускается</h3>
             <p>
-              {state?.learning.note ??
-                "Контур обучения не реализован: ядро не собирает датасет, не меняет веса и не создаёт навыки."}
+              Ядро уже хранит навыки и эксперименты и не публикует навык без
+              проверки. Сбор датасета, оценка версий и откат ещё не связаны в
+              замкнутый контур.
             </p>
             <div className="learning-lead__actions">
               <button
@@ -917,12 +944,14 @@ export function LearningPage({ state }: { state: SystemState | null }) {
 
         <div className="metrics-pair metrics-pair--big">
           <div>
-            <span className="big">0</span>
+            <span className="big">{skills === null ? "—" : skills.length}</span>
             <span className="muted">навыков</span>
           </div>
           <div>
-            <span className="big">0</span>
-            <span className="muted">прогонов</span>
+            <span className="big">
+              {experiments === null ? "—" : experiments.length}
+            </span>
+            <span className="muted">экспериментов</span>
           </div>
           <div>
             <span className="big">{datasetRecords}</span>
@@ -1017,8 +1046,96 @@ export function LearningPage({ state }: { state: SystemState | null }) {
           </p>
         </Panel>
 
-        <Panel title="Критерии запуска" icon={<ListChecks size={16} />}>
-          <ul className="learning-checks">
+        <Panel
+          title="Навыки ядра"
+          icon={<Sparkles size={16} />}
+          aside={
+            <button className="button" onClick={loadLearning}>
+              <RefreshCw size={13} /> Обновить
+            </button>
+          }
+        >
+          {learningError ? (
+            <p className="note">{learningError}</p>
+          ) : skills === null ? (
+            <p className="note">Загрузка навыков…</p>
+          ) : skills.length === 0 ? (
+            <p className="note">
+              Навыков нет: черновик не публикуется без шагов, проверки и
+              разрешений.
+            </p>
+          ) : (
+            <ul className="learning-skills">
+              {skills.map((skill) => (
+                <li key={skill.id}>
+                  <span className="mono">v{skill.version}</span>
+                  <span>{skill.purpose}</span>
+                  <span className="learning-skills__state">
+                    {skill.status === "approved"
+                      ? "одобрен"
+                      : skill.publishable
+                        ? "протестирован"
+                        : skill.status === "disabled"
+                          ? "отключён"
+                          : "черновик"}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Panel>
+
+        <Panel title="Эксперименты" icon={<ListChecks size={16} />}>
+          {learningError ? (
+            <p className="note">{learningError}</p>
+          ) : experiments === null ? (
+            <p className="note">Загрузка экспериментов…</p>
+          ) : experiments.length === 0 ? (
+            <p className="note">
+              Экспериментов нет: изменение принимается только при выигрыше не
+              меньше заданного порога.
+            </p>
+          ) : (
+            <div className="table-wrap">
+              <table className="memory-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Гипотеза</th>
+                    <th scope="col" className="memory-table__num">
+                      Выигрыш
+                    </th>
+                    <th scope="col">Решение</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {experiments.map((experiment) => (
+                    <tr key={experiment.id}>
+                      <td>
+                        <strong>{experiment.hypothesis}</strong>
+                        <span className="muted">
+                          {" "}
+                          · {experiment.metric}
+                        </span>
+                      </td>
+                      <td className="memory-table__num mono">
+                        {experiment.gain.toFixed(2)}
+                      </td>
+                      <td>
+                        {experiment.decision === "accepted"
+                          ? "принят"
+                          : experiment.decision === "rejected"
+                            ? "отклонён"
+                            : "не оценён"}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Panel>
+
+        <Panel title="Критерии запуска" icon={<ListChecks size={16} />}>          <ul className="learning-checks">
             {checks.map((check) => (
               <li key={check.title}>
                 <span

@@ -10,6 +10,8 @@
 //! Модуль не запускает обучение и не меняет веса: он фиксирует правила,
 //! по которым это станет возможным.
 
+use crate::db::{now_millis, DbError, MemoryDb};
+
 /// Достоверность записи.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Trust {
@@ -245,8 +247,219 @@ impl Skill {
     }
 }
 
+impl SkillStatus {
+    /// Строка для хранения.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Draft => "draft",
+            Self::Tested => "tested",
+            Self::Approved => "approved",
+            Self::Disabled => "disabled",
+        }
+    }
+
+    /// Разбор сохранённого значения.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "draft" => Some(Self::Draft),
+            "tested" => Some(Self::Tested),
+            "approved" => Some(Self::Approved),
+            "disabled" => Some(Self::Disabled),
+            _ => None,
+        }
+    }
+}
+
+impl ExperimentDecision {
+    /// Строка для хранения.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Accepted => "accepted",
+            Self::Rejected => "rejected",
+        }
+    }
+
+    /// Разбор сохранённого значения.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "pending" => Some(Self::Pending),
+            "accepted" => Some(Self::Accepted),
+            "rejected" => Some(Self::Rejected),
+            _ => None,
+        }
+    }
+}
+
+fn json_list(value: &[String]) -> Result<String, DbError> {
+    serde_json::to_string(value).map_err(|error| DbError::Logic(error.to_string()))
+}
+
+fn parse_list(value: &str) -> Result<Vec<String>, DbError> {
+    serde_json::from_str(value).map_err(|error| DbError::Logic(error.to_string()))
+}
+
+impl MemoryDb {
+    /// Сохранить навык (вставка или обновление по id).
+    ///
+    /// # Errors
+    /// Ошибка SQLite или сериализации шагов/разрешений.
+    pub fn save_skill(&self, skill: &Skill) -> Result<(), DbError> {
+        let steps = json_list(&skill.steps)?;
+        let permissions = json_list(&skill.permissions)?;
+        let now = now_millis();
+        self.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO learning_skills
+                 (id, purpose, steps, permissions, verification, version, status, updated_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 ON CONFLICT(id) DO UPDATE SET
+                   purpose = excluded.purpose,
+                   steps = excluded.steps,
+                   permissions = excluded.permissions,
+                   verification = excluded.verification,
+                   version = excluded.version,
+                   status = excluded.status,
+                   updated_at_ms = excluded.updated_at_ms",
+                rusqlite::params![
+                    skill.id,
+                    skill.purpose,
+                    steps,
+                    permissions,
+                    skill.verification,
+                    skill.version,
+                    skill.status.as_str(),
+                    now,
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Навыки, свежие сверху.
+    ///
+    /// # Errors
+    /// Ошибка SQLite или повреждённые JSON-поля.
+    pub fn list_skills(&self) -> Result<Vec<Skill>, DbError> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, purpose, steps, permissions, verification, version, status
+                 FROM learning_skills ORDER BY updated_at_ms DESC, id",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, u32>(5)?,
+                    row.get::<_, String>(6)?,
+                ))
+            })?;
+            let mut skills = Vec::new();
+            for row in rows {
+                let (id, purpose, steps, permissions, verification, version, status) = row?;
+                let status = SkillStatus::parse(&status).ok_or_else(|| {
+                    DbError::Logic(format!("неизвестный статус навыка: {status}"))
+                })?;
+                skills.push(Skill {
+                    id,
+                    purpose,
+                    steps: parse_list(&steps)?,
+                    permissions: parse_list(&permissions)?,
+                    verification,
+                    version,
+                    status,
+                });
+            }
+            Ok(skills)
+        })
+    }
+
+    /// Сохранить эксперимент (вставка или обновление по id).
+    ///
+    /// # Errors
+    /// Ошибка SQLite.
+    pub fn save_experiment(&self, experiment: &Experiment) -> Result<(), DbError> {
+        let now = now_millis();
+        self.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO learning_experiments
+                 (id, hypothesis, metric, baseline, candidate, higher_is_better,
+                  min_gain, decision, created_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                 ON CONFLICT(id) DO UPDATE SET
+                   hypothesis = excluded.hypothesis,
+                   metric = excluded.metric,
+                   baseline = excluded.baseline,
+                   candidate = excluded.candidate,
+                   higher_is_better = excluded.higher_is_better,
+                   min_gain = excluded.min_gain,
+                   decision = excluded.decision",
+                rusqlite::params![
+                    experiment.id,
+                    experiment.hypothesis,
+                    experiment.metric,
+                    experiment.baseline,
+                    experiment.candidate,
+                    i64::from(experiment.higher_is_better),
+                    experiment.min_gain,
+                    experiment.decision.as_str(),
+                    now,
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Эксперименты, свежие сверху.
+    ///
+    /// # Errors
+    /// Ошибка SQLite или неизвестное решение.
+    pub fn list_experiments(&self) -> Result<Vec<Experiment>, DbError> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, hypothesis, metric, baseline, candidate, higher_is_better,
+                        min_gain, decision
+                 FROM learning_experiments ORDER BY created_at_ms DESC, id",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                let decision: String = row.get(7)?;
+                let decision = ExperimentDecision::parse(&decision).ok_or_else(|| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        7,
+                        rusqlite::types::Type::Text,
+                        Box::new(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            format!("неизвестное решение: {decision}"),
+                        )),
+                    )
+                })?;
+                Ok(Experiment {
+                    id: row.get(0)?,
+                    hypothesis: row.get(1)?,
+                    metric: row.get(2)?,
+                    baseline: row.get(3)?,
+                    candidate: row.get(4)?,
+                    higher_is_better: row.get::<_, i64>(5)? != 0,
+                    min_gain: row.get(6)?,
+                    decision,
+                })
+            })?;
+            let mut experiments = Vec::new();
+            for row in rows {
+                experiments.push(row?);
+            }
+            Ok(experiments)
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use super::*;
 
     #[test]
@@ -279,5 +492,24 @@ mod tests {
         let mut weak = Experiment::new("e2", "быстрее", "ms", 100.0, 98.0, false, 5.0);
         assert_eq!(weak.evaluate(), ExperimentDecision::Rejected);
         assert!(!weak.can_promote());
+    }
+
+    #[test]
+    fn skills_and_experiments_roundtrip_through_sqlite() {
+        let db = MemoryDb::open_in_memory().unwrap();
+        let mut skill = Skill::draft("open-app", "открыть приложение").mark_tested();
+        skill.steps.push("app.open".to_string());
+        skill.permissions.push("app.launch".to_string());
+        skill.verification = "окно появилось".to_string();
+        db.save_skill(&skill).unwrap();
+
+        let stored = db.list_skills().unwrap();
+        assert_eq!(stored, vec![skill]);
+
+        let mut experiment = Experiment::new("e1", "быстрее", "ms", 100.0, 80.0, false, 5.0);
+        experiment.evaluate();
+        db.save_experiment(&experiment).unwrap();
+        let stored = db.list_experiments().unwrap();
+        assert_eq!(stored, vec![experiment]);
     }
 }

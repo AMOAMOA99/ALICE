@@ -121,6 +121,31 @@ export interface SentinelEvent {
   payload: string | null;
 }
 
+/** Навык Learning Core (публикуется только после тестов). */
+export interface LearningSkill {
+  id: string;
+  purpose: string;
+  steps: string[];
+  permissions: string[];
+  verification: string;
+  version: number;
+  status: "draft" | "tested" | "approved" | "disabled";
+  publishable: boolean;
+}
+
+/** Эксперимент Learning Core. */
+export interface LearningExperiment {
+  id: string;
+  hypothesis: string;
+  metric: string;
+  baseline: number;
+  candidate: number;
+  higherIsBetter: boolean;
+  minGain: number;
+  gain: number;
+  decision: "pending" | "accepted" | "rejected";
+}
+
 export interface MemoryStatus {
   status: Status;
   domains: number | null;

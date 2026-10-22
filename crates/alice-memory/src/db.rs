@@ -15,7 +15,7 @@ use std::sync::{Mutex, MutexGuard};
 use rusqlite::{Connection, OptionalExtension};
 
 /// Текущая версия схемы (последняя применённая миграция).
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 /// Сколько резервных копий хранится (старые вытесняются).
 pub const MAX_BACKUPS: usize = 5;
@@ -108,9 +108,10 @@ struct Migration {
 
 /// Последовательные миграции схемы (применяются по возрастанию версии).
 fn migrations() -> Vec<Migration> {
-    vec![Migration {
-        version: 1,
-        sql: r#"
+    vec![
+        Migration {
+            version: 1,
+            sql: r#"
 -- Настройки (простые ключ-значение).
 CREATE TABLE IF NOT EXISTS settings (
     key           TEXT PRIMARY KEY,
@@ -230,7 +231,37 @@ CREATE TABLE IF NOT EXISTS disabled_domains (
     disabled_at_ms INTEGER NOT NULL
 );
 "#,
-    }]
+        },
+        Migration {
+            version: 2,
+            sql: r#"
+-- Навыки Learning Core (Этап 9): только после тестов.
+CREATE TABLE IF NOT EXISTS learning_skills (
+    id            TEXT PRIMARY KEY,
+    purpose       TEXT NOT NULL,
+    steps         TEXT NOT NULL,
+    permissions   TEXT NOT NULL,
+    verification  TEXT NOT NULL,
+    version       INTEGER NOT NULL,
+    status        TEXT NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+
+-- Эксперименты Learning Core: гипотеза, база, кандидат, решение.
+CREATE TABLE IF NOT EXISTS learning_experiments (
+    id                TEXT PRIMARY KEY,
+    hypothesis        TEXT NOT NULL,
+    metric            TEXT NOT NULL,
+    baseline          REAL NOT NULL,
+    candidate         REAL NOT NULL,
+    higher_is_better  INTEGER NOT NULL,
+    min_gain          REAL NOT NULL,
+    decision          TEXT NOT NULL,
+    created_at_ms     INTEGER NOT NULL
+);
+"#,
+        },
+    ]
 }
 
 /// Открытая база памяти.

@@ -364,3 +364,20 @@ CV 731/1090 мс (без UIA) и 982/1117 мс (с UIA), TTS — полный с
 2. Этап 4.1: ROI-кэш захвата (не переснимать неизменённые области).
 3. Этап 4.2: сценарный бенчмарк grounding/OCR.
 4. Этап 3: общесистемный admission control на базе `alice-resources`.
+
+## Этап 9 — Learning Core, пакет 1 (фундамент + хранение + UI)
+
+- `alice-memory/src/learning.rs`: `Trust` (Fact/Hypothesis/Inference),
+  `QualityRecord` (в обучение идут только факты без чувствительных данных),
+  `Experiment` (принят только при выигрыше ≥ `min_gain`, иначе `Rejected`),
+  `Skill` (публикация только из `Tested` при шагах, проверке и разрешениях).
+- Схема памяти v2: таблицы `learning_skills` и `learning_experiments`;
+  `MemoryDb::{save_skill,list_skills,save_experiment,list_experiments}`.
+- Desktop-команды `learning_skills` / `learning_experiments`; в UI «Обучение»
+  реальные счётчики, панели «Навыки ядра» и «Эксперименты» из БД (пустые
+  состояния честные, без фиктивных значений).
+- Тесты: 3 в `learning` (33 в крейте); `clippy -D warnings`, `cargo check
+  -p alice-desktop`, `npm run build` — успешно.
+
+Этап 9 — **~15 %** (фундамент и хранение; нет датасет-пайплайна, оценки
+обучения, векторного поиска и замкнутого контура).
