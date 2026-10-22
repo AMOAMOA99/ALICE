@@ -81,13 +81,20 @@ export function CommandCenter({
     tasks?.items.find((task) =>
       /^(running|awaitingconfirmation|cancelling)$/i.test(task.state),
     ) ?? null;
-  const visual = visualFor(coreStatus, chat.busy, voice, runningTask !== null);
+  const visual = visualFor(
+    coreStatus,
+    chat.busy,
+    voice,
+    runningTask !== null,
+    stateError,
+  );
   const label = labelFor(visual, chat.busy);
   const elapsed = chat.startedAt ? Math.max(0, (now - chat.startedAt) / 1000) : 0;
 
   const detail = coreDetail({
     visual,
     state,
+    stateError,
     chatBusy: chat.busy,
     pendingText: chat.pendingText,
     lastText: chat.lastResult?.ok ? chat.lastResult.text : null,
@@ -558,7 +565,7 @@ export function CommandCenter({
           )}
         </Panel>
 
-        <Panel title="Быстрые команды" icon={<Sparkles size={16} />}>
+        <Panel title="Быстрые команды" icon={<Sparkles size={16} />} className="span-3">
           <div className="quick">
             <button
               type="button"
@@ -639,7 +646,11 @@ function visualFor(
   chatBusy: boolean,
   voice: VoiceController,
   taskRunning: boolean,
+  stateError: string | null,
 ): CoreVisual {
+  if (stateError) {
+    return "error";
+  }
   if (core === "failed") {
     return "error";
   }
@@ -701,6 +712,7 @@ function labelFor(visual: CoreVisual, chatBusy: boolean): string {
 function coreDetail(input: {
   visual: CoreVisual;
   state: SystemState | null;
+  stateError: string | null;
   chatBusy: boolean;
   pendingText: string | null;
   lastText: string | null;
@@ -735,7 +747,11 @@ function coreDetail(input: {
         "Работа с ограничениями"
       );
     case "error":
-      return state?.core.message ?? "Ядро не запустилось";
+      return (
+        input.stateError ??
+        state?.core.message ??
+        "Ядро не запустилось"
+      );
     case "idle":
       return "Ожидаю команду";
     case "boot":
