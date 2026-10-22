@@ -226,7 +226,8 @@ Ignored — ручные/средовые сценарии: бенчмарк FTS
 11. **Сеть/платформа:** громкость 61,0 % → 37,0 % и обратно; 10 окон; закрытый
     loopback-порт → `TimedOut`.
 12. **Task Manager:** `OnError::Skip` даёт `Partial`, а не `Fail`; пропущенный
-    шаг не повторяется; `ExecutionStats` считает completed/partial/failed.
+    шаг не повторяется; `ExecutionStats` считает completed/partial/failed;
+    `execute` сам повторно проверяет план и требует одобрения.
     Прогон: 25 unit + 3 integration, clippy `-D warnings`.
 
 ## 7. Что НЕ проверено
