@@ -274,6 +274,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "sysinfo 0.33.1",
  "tempfile",
  "thiserror 1.0.69",
  "tokio",
