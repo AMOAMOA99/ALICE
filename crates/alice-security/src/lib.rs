@@ -15,6 +15,10 @@ use std::collections::BTreeSet;
 
 use alice_tasks::plan::RiskLevel;
 
+pub mod ledger;
+
+pub use ledger::{PermissionDecisionRecord, PermissionLedger, DEFAULT_LEDGER_CAPACITY};
+
 /// Категория риска действия.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum RiskClass {
