@@ -39,7 +39,9 @@ pub use corrections::{
 };
 pub use db::{now_millis, DbError, Domain, MemoryDb, MAX_BACKUPS, SCHEMA_VERSION};
 pub use evaluation::{ControlCase, Evaluation, RollbackOutcome, VersionComparison};
-pub use learning::{Experiment, ExperimentDecision, QualityRecord, Skill, SkillStatus, Trust};
+pub use learning::{
+    Experiment, ExperimentDecision, QualityRecord, Skill, SkillStatus, TrainingCandidate, Trust,
+};
 pub use long_term::{
     EntryChange, MemoryEntry, CATEGORIES, CATEGORY_ABBREVIATIONS, CATEGORY_APPS,
     CATEGORY_EXPERIENCE, CATEGORY_INTERACTION, CATEGORY_PREFERENCES, CATEGORY_PROJECTS,

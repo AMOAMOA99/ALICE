@@ -33,6 +33,7 @@ import type {
   SentinelEvent,
   LearningSkill,
   LearningExperiment,
+  TrainingCandidate,
 } from "../lib/types";
 import { Panel, StatusPill } from "../components/Panel";
 import { UnavailablePage } from "../components/UnavailableCard";
@@ -864,16 +865,22 @@ export function LearningPage({ state }: { state: SystemState | null }) {
   const memory = state?.memory;
   const [skills, setSkills] = useState<LearningSkill[] | null>(null);
   const [experiments, setExperiments] = useState<LearningExperiment[] | null>(null);
+  const [candidates, setCandidates] = useState<TrainingCandidate[] | null>(null);
   const [learningError, setLearningError] = useState<string | null>(null);
   const loadLearning = useCallback(() => {
     if (!isTauri()) {
       setLearningError("Оболочка Tauri не запущена: данные обучения недоступны.");
       return;
     }
-    Promise.all([bridge.learningSkills(), bridge.learningExperiments()])
-      .then(([nextSkills, nextExperiments]) => {
+    Promise.all([
+      bridge.learningSkills(),
+      bridge.learningExperiments(),
+      bridge.learningCandidates(),
+    ])
+      .then(([nextSkills, nextExperiments, nextCandidates]) => {
         setSkills(nextSkills);
         setExperiments(nextExperiments);
+        setCandidates(nextCandidates);
         setLearningError(null);
       })
       .catch((cause) => setLearningError(messageOf(cause)));
@@ -882,6 +889,15 @@ export function LearningPage({ state }: { state: SystemState | null }) {
   useEffect(() => {
     loadLearning();
   }, [loadLearning]);
+  const candidateStats = new Map<string, { ready: number; total: number }>();
+  for (const candidate of candidates ?? []) {
+    const stats = candidateStats.get(candidate.category) ?? { ready: 0, total: 0 };
+    stats.total += 1;
+    if (candidate.ready) {
+      stats.ready += 1;
+    }
+    candidateStats.set(candidate.category, stats);
+  }
   const counts = new Map(
     (memory?.breakdown ?? []).map((item) => [item.domain, item.count]),
   );
@@ -997,9 +1013,20 @@ export function LearningPage({ state }: { state: SystemState | null }) {
                       {counts.get(source.domain) ?? "—"}
                     </td>
                     <td>
-                      <span className="domain-state domain-state--off">
-                        не размечено
-                      </span>
+                      {candidates === null ? (
+                        <span className="muted">—</span>
+                      ) : (
+                        <span
+                          className={
+                            (candidateStats.get(source.domain)?.ready ?? 0) > 0
+                              ? "domain-state"
+                              : "domain-state domain-state--off"
+                          }
+                        >
+                          {candidateStats.get(source.domain)?.ready ?? 0} из{" "}
+                          {candidateStats.get(source.domain)?.total ?? 0}
+                        </span>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -1007,9 +1034,9 @@ export function LearningPage({ state }: { state: SystemState | null }) {
             </table>
           </div>
           <p className="note">
-            Записи уже лежат в памяти, но датасетом не являются: нет разметки,
-            фильтра приватности и проверки качества. Оболочка не выдаёт их за
-            обучающую выборку.
+            «Готово» считается по реальным записям: только факт от пользователя
+            без признаков паролей, токенов и ключей. Неподтверждённые записи
+            остаются кандидатами и в выборку не попадают.
           </p>
         </Panel>
 

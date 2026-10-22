@@ -1184,9 +1184,7 @@ fn learning_skills(state: State<'_, Arc<Desktop>>) -> Result<Vec<serde_json::Val
 
 /// Эксперименты Learning Core: гипотеза, база, кандидат, решение.
 #[tauri::command]
-fn learning_experiments(
-    state: State<'_, Arc<Desktop>>,
-) -> Result<Vec<serde_json::Value>, String> {
+fn learning_experiments(state: State<'_, Arc<Desktop>>) -> Result<Vec<serde_json::Value>, String> {
     let desktop = state.inner();
     let db = alice_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
     let experiments = db.list_experiments().map_err(|e| e.to_string())?;
@@ -1203,6 +1201,34 @@ fn learning_experiments(
                 "minGain": experiment.min_gain,
                 "gain": experiment.gain(),
                 "decision": experiment.decision.as_str(),
+            })
+        })
+        .collect())
+}
+
+/// Кандидаты в обучение: только метаданные, без значений памяти.
+#[tauri::command]
+fn learning_candidates(state: State<'_, Arc<Desktop>>) -> Result<Vec<serde_json::Value>, String> {
+    let desktop = state.inner();
+    let db = alice_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let candidates = db.training_candidates().map_err(|e| e.to_string())?;
+    Ok(candidates
+        .into_iter()
+        .map(|candidate| {
+            let verdict = candidate.verdict().err();
+            serde_json::json!({
+                "id": candidate.id,
+                "category": candidate.category,
+                "key": candidate.key,
+                "source": candidate.source,
+                "trust": match candidate.trust {
+                    alice_memory::Trust::Fact => "fact",
+                    alice_memory::Trust::Hypothesis => "hypothesis",
+                    alice_memory::Trust::Inference => "inference",
+                },
+                "sensitive": candidate.sensitive,
+                "ready": verdict.is_none(),
+                "reason": verdict,
             })
         })
         .collect())
@@ -1323,7 +1349,8 @@ fn main() {
             memory_export_json,
             sentinel_history,
             learning_skills,
-            learning_experiments
+            learning_experiments,
+            learning_candidates
         ])
         .run(tauri::generate_context!());
 

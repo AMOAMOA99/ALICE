@@ -146,6 +146,18 @@ export interface LearningExperiment {
   decision: "pending" | "accepted" | "rejected";
 }
 
+/** Кандидат в обучение: метаданные записи без значения. */
+export interface TrainingCandidate {
+  id: number;
+  category: string;
+  key: string;
+  source: string;
+  trust: "fact" | "hypothesis" | "inference";
+  sensitive: boolean;
+  ready: boolean;
+  reason: string | null;
+}
+
 export interface MemoryStatus {
   status: Status;
   domains: number | null;

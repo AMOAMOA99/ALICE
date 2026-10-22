@@ -456,6 +456,106 @@ impl MemoryDb {
     }
 }
 
+/// Кандидат в обучающую выборку (без значения, чтобы не тиражировать данные).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrainingCandidate {
+    /// Идентификатор записи памяти.
+    pub id: i64,
+    /// Категория.
+    pub category: String,
+    /// Ключ.
+    pub key: String,
+    /// Источник.
+    pub source: String,
+    /// Достоверность.
+    pub trust: Trust,
+    /// Похоже на чувствительные данные.
+    pub sensitive: bool,
+}
+
+impl TrainingCandidate {
+    /// Готов ли кандидат к обучению и почему нет.
+    pub fn verdict(&self) -> Result<(), &'static str> {
+        if self.sensitive {
+            return Err("чувствительные данные");
+        }
+        if !self.trust.usable_for_training() {
+            return Err("источник не подтверждён пользователем");
+        }
+        Ok(())
+    }
+
+    /// Готов ли кандидат к обучению.
+    pub fn ready(&self) -> bool {
+        self.verdict().is_ok()
+    }
+}
+
+/// Признаки чувствительных данных в ключе/значении.
+fn looks_sensitive(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    [
+        "password",
+        "passwd",
+        "пароль",
+        "token",
+        "токен",
+        "secret",
+        "секрет",
+        "api_key",
+        "apikey",
+        "private key",
+        "cookie",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+impl MemoryDb {
+    /// Кандидаты в обучающую выборку из активных записей памяти.
+    ///
+    /// Значения не возвращаются: решение о пригодности принимается по
+    /// источнику и признакам чувствительности, а не по содержимому.
+    ///
+    /// # Errors
+    /// Ошибка SQLite.
+    pub fn training_candidates(&self) -> Result<Vec<TrainingCandidate>, DbError> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, domain, key, value, source
+                 FROM memory_entries WHERE disabled = 0 ORDER BY domain, key",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                ))
+            })?;
+            let mut candidates = Vec::new();
+            for row in rows {
+                let (id, category, key, value, source) = row?;
+                let trust = if source.starts_with("user") {
+                    Trust::Fact
+                } else {
+                    Trust::Hypothesis
+                };
+                candidates.push(TrainingCandidate {
+                    id,
+                    category,
+                    key: key.clone(),
+                    sensitive: looks_sensitive(&key) || looks_sensitive(&value),
+                    source,
+                    trust,
+                });
+            }
+            Ok(candidates)
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -511,5 +611,28 @@ mod tests {
         db.save_experiment(&experiment).unwrap();
         let stored = db.list_experiments().unwrap();
         assert_eq!(stored, vec![experiment]);
+    }
+
+    #[test]
+    fn candidates_require_user_source_and_no_secrets() {
+        use crate::long_term::{CATEGORY_APPS, CATEGORY_PREFERENCES};
+
+        let db = MemoryDb::open_in_memory().unwrap();
+        db.remember(CATEGORY_PREFERENCES, "theme", "dark", "user")
+            .unwrap();
+        db.remember(CATEGORY_APPS, "browser", "firefox", "assistant:trace")
+            .unwrap();
+        db.remember(CATEGORY_PREFERENCES, "api_key", "secret-value", "user")
+            .unwrap();
+
+        let candidates = db.training_candidates().unwrap();
+        assert_eq!(candidates.iter().filter(|c| c.ready()).count(), 1);
+        let secret = candidates.iter().find(|c| c.key == "api_key").unwrap();
+        assert_eq!(secret.verdict(), Err("чувствительные данные"));
+        let hypothesis = candidates.iter().find(|c| c.key == "browser").unwrap();
+        assert_eq!(
+            hypothesis.verdict(),
+            Err("источник не подтверждён пользователем")
+        );
     }
 }

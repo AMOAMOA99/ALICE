@@ -13,6 +13,7 @@ import type {
   SentinelEvent,
   LearningSkill,
   LearningExperiment,
+  TrainingCandidate,
 } from "./types";
 
 // Оболочка Tauri внедряет __TAURI_INTERNALS__. В обычном браузере (vite dev)
@@ -65,6 +66,8 @@ export const bridge = {
     call<LearningSkill[]>("learning_skills"),
   learningExperiments: (): Promise<LearningExperiment[]> =>
     call<LearningExperiment[]>("learning_experiments"),
+  learningCandidates: (): Promise<TrainingCandidate[]> =>
+    call<TrainingCandidate[]>("learning_candidates"),
   memoryEntries: (options: {
     query?: string;
     category?: string;
