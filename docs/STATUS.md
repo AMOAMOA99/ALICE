@@ -184,7 +184,7 @@ Ignored — ручные/средовые сценарии: бенчмарк FTS
 | 4.1. Change detection / ROI | 50 % |
 | 4.2. Grounding | 35 % |
 | 5. Цикл выполнения | Реализован (skip, метрика, предусловия, сеанс, CLI, pipeline) |
-| 6. STT и диалог | Частично |
+| 6. STT и диалог | Частично (роутер + состояния) |
 | 7. Sentinel | 100 % |
 | 8. Защитный контур | Частично (нет живого ETW/журнала) |
 | 9. Learning Core | ~80 % |
@@ -239,6 +239,11 @@ Ignored — ручные/средовые сценарии: бенчмарк FTS
     (OBSERVE→INTERPRET→PLAN→VALIDIDATE→EXECUTE→VERIFY→RECOVER),
     `CycleDriver`, `run_cycle` → `PipelineReport`. 3 unit (порядок, полный
     проход, сбой+восстановление).
+15. **STT Router и состояния диалога:** `alice_voice::asr_router` — профили
+    FAST/NORMAL/ACCURATE/LOW_RESOURCE/OFFLINE, сейчас все → Vosk, `Accurate`/
+    `Fast` ждут бенчмарка (гейт D5); `dialog::VoiceDialogState` — явный автомат
+    IDLE/LISTENING/PROCESSING/SPEAKING/INTERRUPTED с проверкой переходов.
+    Прогон: 73 unit по alice-voice, clippy чисто.
 
 ## 7. Что НЕ проверено
 

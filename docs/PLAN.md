@@ -103,17 +103,22 @@ OPAV и Action Engine есть (`Plan`, `ActionStep`, риск, подтверж
 ### 6. STT и голосовой диалог — частично
 
 Работает: Vosk, VAD, активация по имени, горячая клавиша, живые прогоны.
+Добавлены:
+
+- **STT Router** (`asr_router`): профили FAST/NORMAL/ACCURATE/LOW_RESOURCE/OFFLINE.
+  Сейчас все профили честно используют Vosk; `Accurate`/`Fast` помечаются как
+  ожидающие бенчмарка (faster-whisper не подключён до гейта D5);
+- **состояния диалога** (`dialog::VoiceDialogState`): IDLE/LISTENING/PROCESSING/
+  SPEAKING/INTERRUPTED с явным автоматом и проверкой переходов (включая
+  barge-in).
 
 Осталось:
 
 - бенчмарк Vosk 0.22/small/0.42 против faster-whisper (RU): WER/CER, задержка,
-  RAM/VRAM;
-- STT Router (FAST/NORMAL/ACCURATE/LOW_RESOURCE/OFFLINE) — только по результату
-  бенчмарка;
-- состояния LISTENING/PROCESSING/SPEAKING/INTERRUPTED;
+  RAM/VRAM — после него STT Router получит реальный выбор движков;
 - защита от самопрослушивания и выбор устройства вывода;
 - восстановление после отключения микрофона;
-- задержка «речь → ответ» живым замером.
+- задержка «речь → ответ» живым замером (финальная приёмка).
 
 ### 7. Sentinel — 100 %
 

@@ -37,7 +37,9 @@
 //! ```
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
+pub mod asr_router;
 pub mod buffer;
+pub mod dialog;
 pub mod engine;
 pub mod error;
 pub mod hotkey;
@@ -50,7 +52,9 @@ pub mod vad;
 pub mod vosk;
 pub mod wake;
 
+pub use asr_router::{AsrEngineChoice, SttProfile, SttRouter};
 pub use buffer::{FrameSplitter, PreRoll};
+pub use dialog::VoiceDialogState;
 pub use engine::{AsrEvent, SpeechEngine};
 pub use error::{Result, VoiceError};
 pub use hotkey::{PushToTalkHotkey, DEFAULT_HOTKEY_KEY};
