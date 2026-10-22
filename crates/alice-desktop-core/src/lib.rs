@@ -130,6 +130,18 @@ struct MemoryPruneState {
     backup_path: String,
 }
 
+/// Одно решение по разрешению из журнала ToolBridge.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PermissionDecisionState {
+    action: String,
+    risk: String,
+    decision: String,
+    reason: Option<String>,
+    source: String,
+    at_ms: i64,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct MemoryImportState {
@@ -2287,6 +2299,49 @@ fn memory_export_json(desktop: &Arc<Desktop>) -> Result<String, String> {
         .map_err(|error| format!("База памяти недоступна: {error}"))?;
     db.export_json()
         .map_err(|error| format!("Не удалось экспортировать память: {error}"))
+}
+
+/// Журнал решений о разрешениях (последние решения ToolBridge).
+fn permission_history(desktop: &Arc<Desktop>) -> Vec<PermissionDecisionState> {
+    let Some(guard) = desktop.runtime.lock().ok() else {
+        return Vec::new();
+    };
+    let Some(runtime) = guard.as_ref() else {
+        return Vec::new();
+    };
+    runtime
+        .bridge()
+        .permission_ledger()
+        .into_iter()
+        .map(|record| {
+            let (decision, reason) = match record.decision {
+                alice_security::Decision::Allow => ("allow".to_string(), None),
+                alice_security::Decision::Confirm { reason } => {
+                    (format!("confirm:{reason}"), Some(reason))
+                }
+                alice_security::Decision::Deny { reason } => {
+                    (format!("deny:{reason}"), Some(reason))
+                }
+            };
+            PermissionDecisionState {
+                action: record.action,
+                risk: record.risk.as_str().to_string(),
+                decision,
+                reason,
+                source: record.source,
+                at_ms: record.at_ms,
+            }
+        })
+        .collect()
+}
+
+/// Очистить журнал разрешений (только журнал, не политику).
+fn permission_clear(desktop: &Arc<Desktop>) {
+    if let Ok(guard) = desktop.runtime.lock() {
+        if let Some(runtime) = guard.as_ref() {
+            runtime.bridge().clear_permission_ledger();
+        }
+    }
 }
 
 /// Группа кандидатов-дубликатов (домен/значение и повторяющиеся id).

@@ -27,7 +27,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { bridge, hasCore } from "../lib/bridge";
-import { engineLabel, formatBytes, statusLabel } from "../lib/format";
+import { clockTime, engineLabel, formatBytes, statusLabel } from "../lib/format";
 import type {
   SystemState,
   VoiceSettings,
@@ -41,6 +41,7 @@ import type {
   LearningSkill,
   LearningExperiment,
   TrainingCandidate,
+  PermissionDecision,
 } from "../lib/types";
 import { Panel, StatusPill } from "../components/Panel";
 import { UnavailablePage } from "../components/UnavailableCard";
@@ -715,6 +716,7 @@ export function SettingsPage({
         onChange={onPreferencesChange}
         onReset={onPreferencesReset}
       />
+      <PermissionLogPanel />
       <Panel
         title="Оболочка"
         icon={<Settings size={16} />}
@@ -899,9 +901,139 @@ function onOff(value: boolean | undefined): string {  if (value === undefined) {
   return value ? "включён" : "выключен";
 }
 
+/** Журнал решений о разрешениях (история действий ToolBridge). */
+function PermissionLogPanel() {
+  const [records, setRecords] = useState<PermissionDecision[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(() => {
+    if (!hasCore()) {
+      setError("Оболочка Tauri/Electron не запущена: журнал разрешений недоступен.");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    bridge
+      .permissionHistory()
+      .then((next) => {
+        setRecords(next);
+      })
+      .catch((cause) => {
+        setError(messageOf(cause));
+      })
+      .finally(() => setBusy(false));
+  }, []);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const total = records?.length ?? 0;
+  const allow = records?.filter((r) => r.decision === "allow").length ?? 0;
+  const confirm = records?.filter((r) => r.decision.startsWith("confirm")).length ?? 0;
+  const deny = records?.filter((r) => r.decision.startsWith("deny")).length ?? 0;
+
+  const clear = async () => {
+    if (!window.confirm("Очистить журнал решений о разрешениях? Политика не меняется.")) {
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await bridge.permissionClear();
+      setRecords([]);
+    } catch (cause) {
+      setError(messageOf(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Panel
+      title="Журнал разрешений"
+      icon={<ShieldCheck size={16} />}
+      className="span-2"
+      aside={
+        records ? (
+          <span className="tag">
+            {allow} · {confirm} · {deny}
+          </span>
+        ) : (
+          <StatusPill status="initializing" compact />
+        )
+      }
+    >
+      {error ? (
+        <div className="notice notice--error" role="alert">
+          {error}
+        </div>
+      ) : null}
+      {records && records.length > 0 ? (
+        <ul className="permission-log">
+          {records.slice(-24).reverse().map((record, index) => (
+            <li key={`${record.atMs}-${index}`}>
+              <span className={`permission-log__decision permission-log__decision--${decisionTone(record)}`}>
+                {decisionLabel(record)}
+              </span>
+              <div className="permission-log__text">
+                <strong>{record.action}</strong>
+                <small>
+                  {record.risk} · {record.source} · {clockTime(record.atMs)}
+                  {record.reason ? ` · ${record.reason}` : ""}
+                </small>
+              </div>
+            </li>
+          ))}
+        </ul>
+      ) : records ? (
+        <div className="empty">
+          <ShieldCheck size={22} />
+          <strong>Решений пока нет</strong>
+          <span>Журнал заполняется при запросах к инструментам ядра.</span>
+        </div>
+      ) : (
+        <p className="note">Читаю журнал…</p>
+      )}
+      <div className="permission-log__actions">
+        <button type="button" className="button" disabled={busy || total === 0} onClick={() => void clear()}>
+          Очистить журнал
+        </button>
+        <button type="button" className="button" disabled={busy} onClick={load}>
+          <RefreshCw size={13} /> Обновить
+        </button>
+        <span className="note">
+          Разрешения, которые ранее были подтверждены, здесь не сбрасываются —
+          очищается только запись о решениях.
+        </span>
+      </div>
+    </Panel>
+  );
+}
+
+function decisionTone(record: PermissionDecision): "ok" | "warn" | "err" {
+  if (record.decision === "allow") {
+    return "ok";
+  }
+  if (record.decision.startsWith("deny")) {
+    return "err";
+  }
+  return "warn";
+}
+
+function decisionLabel(record: PermissionDecision): string {
+  if (record.decision === "allow") {
+    return "Разрешено";
+  }
+  if (record.decision.startsWith("deny")) {
+    return "Отказ";
+  }
+  return "Подтверждение";
+}
+
 /** Панель «Защита Windows»: статус Defender только для чтения. */
-function DefenderPanel() {
-  const [status, setStatus] = useState<DefenderStatus | null>(null);
+function DefenderPanel() {  const [status, setStatus] = useState<DefenderStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(() => {

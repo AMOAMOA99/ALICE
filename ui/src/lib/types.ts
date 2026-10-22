@@ -125,6 +125,16 @@ export interface MemoryDedupReport {
   totalDuplicates: number;
 }
 
+/** Решение по разрешению из журнала ToolBridge. */
+export interface PermissionDecision {
+  action: string;
+  risk: string;
+  decision: string;
+  reason: string | null;
+  source: string;
+  atMs: number;
+}
+
 /** Событие из Sentinel-истории. */
 export interface SentinelEvent {
   id: number;

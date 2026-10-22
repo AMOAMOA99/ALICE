@@ -175,14 +175,13 @@ Rust внутри себя.
 | `vision` — Зрение | `system_state.vision` |
 | `models` — Модели | `system_state.ai` |
 | `integrations` — Интеграции | `system_state.integrations` |
-| `settings` — Настройки | `sentinel_history`, `sentinel_integrity`, `sentinel_policy`, `sentinel_defender`, `performance_metrics`, `system_state` |
+| `settings` — Настройки | `sentinel_history`, `sentinel_integrity`, `sentinel_policy`, `sentinel_defender`, `performance_metrics`, `permission_history`, `permission_clear`, `system_state` |
 | `mail` / `calendar` / `notes` | нет команд: честная страница «Не подключено», без фиктивных данных |
 
 Всего 15 разделов; smoke открывает 20 экранов (6 пунктов навигации, 4 плитки,
 4 карточки, 6 панелей). Не вызывается ни одной страницей только
 `learning_record_experiment` — команда есть в контракте и parity-тесте, но
 кнопки в UI нет (общий пробел Tauri/Electron, закрывается этапом 18).
-
 ```powershell
 npm --prefix ui run build
 npm --prefix apps/electron install

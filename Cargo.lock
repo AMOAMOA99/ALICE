@@ -243,6 +243,7 @@ dependencies = [
  "alice-platform",
  "alice-resources",
  "alice-runtime",
+ "alice-security",
  "alice-tasks",
  "alice-telemetry",
  "alice-voice",

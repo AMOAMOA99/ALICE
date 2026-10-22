@@ -16,6 +16,7 @@ alice-platform = { path = "../alice-platform" }
 alice-voice = { path = "../alice-voice" }
 alice-resources = { path = "../alice-resources" }
 alice-events = { path = "../alice-events" }
+alice-security = { path = "../alice-security" }
 base64 = "0.22"
 serde.workspace = true
 serde_json.workspace = true
