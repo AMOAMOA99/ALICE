@@ -437,6 +437,91 @@ pub fn wait_for_visual_change(
     wait_until_changed(before, timeout, step, observe)
 }
 
+/// Параметры ограниченных повторов с альтернативным восприятием.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VerifyRetryConfig {
+    /// Максимальное число попыток (полная проверка + быстрая).
+    pub max_attempts: u32,
+    /// Пауза между попытками.
+    pub retry_delay: Duration,
+    /// Верхняя граница полной проверки за попытку.
+    pub full_timeout: Duration,
+    /// Верхняя граница быстрой (визуальной) проверки за попытку.
+    pub quick_timeout: Duration,
+}
+
+impl Default for VerifyRetryConfig {
+    fn default() -> Self {
+        Self {
+            max_attempts: 3,
+            retry_delay: Duration::from_millis(100),
+            full_timeout: Duration::from_secs(3),
+            quick_timeout: Duration::from_secs(2),
+        }
+    }
+}
+
+/// Итог проверки с ограниченными повторами (Шаг 4.4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RetriedVerification {
+    /// Изменение подтверждено.
+    Confirmed(Changes),
+    /// Ни один компонент не изменился (уверенно).
+    Unchanged,
+    /// После всех попыток и альтернативных способов результат не установлен.
+    Indeterminate {
+        /// Причина.
+        reason: String,
+        /// Число использованных попыток.
+        attempts: u32,
+    },
+}
+
+/// Проверка с ограниченными повторами и альтернативным маршрутом восприятия.
+///
+/// Если полная проверка (`full_verify`: UIA+OCR+пиксели) возвращает `Unknown`,
+/// следующая попытка использует быструю визуальную проверку (`quick_verify`:
+/// окно+пиксели) — другой способ восприятия. `Unchanged` уверенный — сразу
+/// возвращается. По истечении `max_attempts` — `Indeterminate`.
+pub fn verify_with_retry(
+    before: &Observation,
+    config: VerifyRetryConfig,
+    mut full_verify: impl FnMut(&Observation) -> Verification,
+    mut quick_verify: impl FnMut(&Observation) -> Verification,
+) -> RetriedVerification {
+    if config.max_attempts == 0 {
+        return RetriedVerification::Indeterminate {
+            reason: "нулевое число попыток".to_string(),
+            attempts: 0,
+        };
+    }
+    let mut attempts = 0u32;
+    for attempt in 1..=config.max_attempts {
+        attempts = attempt;
+        // Чётные попытки — полная проверка, нечётные — альтернативная (начнём
+        // с полной, при Unknown переключимся).
+        let use_quick = attempt % 2 == 0;
+        let verdict = if use_quick {
+            quick_verify(before)
+        } else {
+            full_verify(before)
+        };
+        match verdict {
+            Verification::Changed(changes) => return RetriedVerification::Confirmed(changes),
+            Verification::Unchanged => return RetriedVerification::Unchanged,
+            Verification::Unknown(_) => {
+                if attempt < config.max_attempts {
+                    std::thread::sleep(config.retry_delay);
+                }
+            }
+        }
+    }
+    RetriedVerification::Indeterminate {
+        reason: format!("результат не подтверждён за {attempts} попыток (полные и быстрые)"),
+        attempts,
+    }
+}
+
 /// Общий цикл ожидания: отделён от системы, чтобы его можно было проверить.
 fn wait_until_changed(
     before: &Observation,
@@ -512,6 +597,75 @@ mod tests {
             pixels_width: width,
             pixels_height: height,
         }
+    }
+
+    #[test]
+    fn retry_confirms_change_after_alternative_perception() {
+        let before = observation(None, 0, "", 1);
+        // Полная проверка всегда Unknown; быстрая (визуальная) подтверждает.
+        let config = VerifyRetryConfig::default();
+        let result = verify_with_retry(
+            &before,
+            config,
+            |_| Verification::Unknown("нет данных".to_string()),
+            |_| {
+                Verification::Changed(Changes {
+                    pixels: true,
+                    ..Changes::default()
+                })
+            },
+        );
+        assert!(matches!(result, RetriedVerification::Confirmed(_)));
+    }
+
+    #[test]
+    fn retry_reports_unchanged_immediately() {
+        let before = observation(None, 0, "", 1);
+        let result = verify_with_retry(
+            &before,
+            VerifyRetryConfig::default(),
+            |_| Verification::Unchanged,
+            |_| Verification::Unchanged,
+        );
+        assert_eq!(result, RetriedVerification::Unchanged);
+    }
+
+    #[test]
+    fn retry_gives_up_honestly_after_max_attempts() {
+        let before = observation(None, 0, "", 1);
+        let config = VerifyRetryConfig {
+            max_attempts: 3,
+            retry_delay: Duration::from_millis(1),
+            ..VerifyRetryConfig::default()
+        };
+        let result = verify_with_retry(
+            &before,
+            config,
+            |_| Verification::Unknown("нет данных".to_string()),
+            |_| Verification::Unknown("визуально тоже нет".to_string()),
+        );
+        match result {
+            RetriedVerification::Indeterminate { attempts, .. } => {
+                assert_eq!(attempts, 3);
+            }
+            other => panic!("ожидался Indeterminate, получено {other:?}"),
+        }
+    }
+
+    #[test]
+    fn zero_attempts_is_indeterminate() {
+        let before = observation(None, 0, "", 1);
+        let config = VerifyRetryConfig {
+            max_attempts: 0,
+            ..VerifyRetryConfig::default()
+        };
+        let result = verify_with_retry(
+            &before,
+            config,
+            |_| Verification::Changed(Changes::default()),
+            |_| Verification::Changed(Changes::default()),
+        );
+        assert!(matches!(result, RetriedVerification::Indeterminate { .. }));
     }
 
     #[test]
