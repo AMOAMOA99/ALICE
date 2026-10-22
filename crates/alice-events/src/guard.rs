@@ -126,10 +126,63 @@ impl Detector for DriverError {
     }
 }
 
+/// Журнал исходов срабатываний Guard для метрики ложных срабатываний.
+///
+/// Guard не решает сам, было ли срабатывание ложным: это делает человек/оператор
+/// (`mark_false_positive`). Счётчики позволяют честно посчитать долю ложных
+/// срабатываний и не смешивать её с вероятностью обнаружения «вредоносности».
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GuardLedger {
+    /// Всего выдано детекций.
+    pub total: u64,
+    /// Подтверждено как срабатывание (не ложное).
+    pub confirmed: u64,
+    /// Отмечено как ложное срабатывание.
+    pub false_positive: u64,
+    /// Ещё не классифицировано оператором.
+    pub pending: u64,
+}
+
+impl GuardLedger {
+    /// Зафиксировать выданную детекцию.
+    pub fn record_detection(&mut self) {
+        self.total += 1;
+        self.pending += 1;
+    }
+
+    /// Оператор подтвердил срабатывание (не ложное).
+    pub fn confirm(&mut self) {
+        if self.pending > 0 {
+            self.pending -= 1;
+            self.confirmed += 1;
+        }
+    }
+
+    /// Оператор отметил срабатывание как ложное.
+    pub fn mark_false_positive(&mut self) {
+        if self.pending > 0 {
+            self.pending -= 1;
+            self.false_positive += 1;
+        }
+    }
+
+    /// Доля ложных срабатываний среди классифицированных (0, если нет данных).
+    pub fn false_positive_rate(&self) -> f64 {
+        let classified = self.confirmed + self.false_positive;
+        if classified == 0 {
+            0.0
+        } else {
+            self.false_positive as f64 / classified as f64
+        }
+    }
+}
+
 /// Защитный контур: набор детекторов.
 #[derive(Default)]
 pub struct Guard {
     detectors: Vec<Box<dyn Detector>>,
+    #[allow(dead_code)]
+    ledger: GuardLedger,
 }
 
 impl Guard {
@@ -141,7 +194,23 @@ impl Guard {
                 Box::new(ServiceChanged),
                 Box::new(DriverError),
             ],
+            ledger: GuardLedger::default(),
         }
+    }
+
+    /// Текущий журнал срабатываний.
+    pub fn ledger(&self) -> GuardLedger {
+        self.ledger
+    }
+
+    /// Отметить последнее/очередное срабатывание как ложное.
+    pub fn mark_false_positive(&mut self) {
+        self.ledger.mark_false_positive();
+    }
+
+    /// Подтвердить срабатывание.
+    pub fn confirm_detection(&mut self) {
+        self.ledger.confirm();
     }
 
     /// Оценить наблюдение всеми детекторами.
@@ -150,6 +219,15 @@ impl Guard {
             .iter()
             .filter_map(|detector| detector.detect(obs))
             .collect()
+    }
+
+    /// Оценить наблюдение и зафиксировать число выданных детекций.
+    pub fn assess_recorded(&mut self, obs: &NormalizedObservation) -> Vec<Detection> {
+        let detections = self.assess(obs);
+        for _ in &detections {
+            self.ledger.record_detection();
+        }
+        detections
     }
 
     /// Число детекторов.
@@ -222,5 +300,36 @@ mod tests {
                 r#"{"type":"process_started","time_ms":1700000000000,"source":"win32"}"#,
             ))
             .is_empty());
+    }
+
+    #[test]
+    fn ledger_tracks_false_positive_rate_honestly() {
+        let mut ledger = GuardLedger::default();
+        assert_eq!(ledger.false_positive_rate(), 0.0);
+        ledger.record_detection();
+        ledger.record_detection();
+        ledger.record_detection();
+        ledger.confirm();
+        ledger.mark_false_positive();
+        ledger.mark_false_positive();
+        assert_eq!(ledger.total, 3);
+        assert_eq!(ledger.pending, 0);
+        assert_eq!(ledger.false_positive_rate(), 2.0 / 3.0);
+    }
+
+    #[test]
+    fn guard_records_detections_and_opinions() {
+        let mut guard = Guard::new();
+        assert!(!guard
+            .assess_recorded(&obs(
+                r#"{"type":"app_error","time_ms":1700000000000,"source":"notepad","payload":"{\"repeats\":5}"}"#,
+            ))
+            .is_empty());
+        assert_eq!(guard.ledger().total, 1);
+        assert_eq!(guard.ledger().pending, 1);
+        guard.mark_false_positive();
+        assert_eq!(guard.ledger().pending, 0);
+        assert_eq!(guard.ledger().false_positive, 1);
+        assert_eq!(guard.ledger().false_positive_rate(), 1.0);
     }
 }
