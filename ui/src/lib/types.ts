@@ -225,6 +225,16 @@ export interface PerformanceMetrics {
   systemTotalRam: number | null;
 }
 
+/** Статус Microsoft Defender (только чтение). */
+export interface DefenderStatus {
+  available: boolean;
+  antivirusEnabled?: boolean;
+  realTimeProtectionEnabled?: boolean;
+  serviceEnabled?: boolean;
+  signatureAgeDays?: number;
+  note?: string;
+}
+
 export interface MemoryStatus {
   status: Status;
   domains: number | null;

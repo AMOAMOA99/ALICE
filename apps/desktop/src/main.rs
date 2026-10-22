@@ -1191,6 +1191,72 @@ fn sentinel_policy() -> serde_json::Value {
     })
 }
 
+/// Статус Microsoft Defender (только чтение, без изменения настроек).
+///
+/// Читается через официальный командлет `Get-MpComputerStatus`. Это не
+/// детектор Guard и не замена антивирусу: события в Sentinel не передаются.
+#[cfg(windows)]
+fn defender_status() -> serde_json::Value {
+    use std::process::Command;
+
+    let script = "$s = Get-MpComputerStatus; \
+                  @{available=$true; \
+                    antivirusEnabled=$s.AntivirusEnabled; \
+                    realTimeProtectionEnabled=$s.RealTimeProtectionEnabled; \
+                    signatureAgeDays=$s.AntivirusSignatureAge; \
+                    serviceEnabled=$s.AMServiceEnabled} | ConvertTo-Json -Compress";
+    match Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            script,
+        ])
+        .output()
+    {
+        Ok(output) if output.status.success() => {
+            let text = String::from_utf8_lossy(&output.stdout);
+            match serde_json::from_str::<serde_json::Value>(text.trim()) {
+                Ok(value) => value,
+                Err(error) => serde_json::json!({
+                    "available": false,
+                    "note": format!("не удалось разобрать ответ PowerShell: {error}"),
+                }),
+            }
+        }
+        Ok(output) => serde_json::json!({
+            "available": false,
+            "note": format!("PowerShell завершился с {}", output.status),
+        }),
+        Err(error) => serde_json::json!({
+            "available": false,
+            "note": format!("PowerShell недоступен: {error}"),
+        }),
+    }
+}
+
+#[cfg(not(windows))]
+fn defender_status() -> serde_json::Value {
+    serde_json::json!({
+        "available": false,
+        "note": "статус Defender доступен только на Windows",
+    })
+}
+
+/// Прочитать статус Defender, не блокируя поток IPC.
+#[tauri::command]
+async fn sentinel_defender() -> serde_json::Value {
+    match tauri::async_runtime::spawn_blocking(defender_status).await {
+        Ok(value) => value,
+        Err(error) => serde_json::json!({
+            "available": false,
+            "note": format!("проверка прервана: {error}"),
+        }),
+    }
+}
+
 /// Состояние целостности ключевых файлов (проверка выполняется сейчас).
 #[tauri::command]
 fn sentinel_integrity(state: State<'_, Arc<Desktop>>) -> Vec<serde_json::Value> {
@@ -1577,6 +1643,7 @@ fn main() {
             memory_export_json,
             sentinel_history,
             sentinel_integrity,
+            sentinel_defender,
             sentinel_policy,
             learning_skills,
             learning_experiments,

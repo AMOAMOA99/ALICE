@@ -36,6 +36,7 @@ import type {
   LearningRule,
   RuleEvaluationOutcome,
   PerformanceMetrics,
+  DefenderStatus,
   LearningSkill,
   LearningExperiment,
   TrainingCandidate,
@@ -740,9 +741,92 @@ export function SettingsPage({ state }: { state: SystemState | null }) {
       </Panel>
       <SentinelIntegrityPanel />
       <SentinelPolicyPanel />
+      <DefenderPanel />
       <SentinelEventsPanel />
       <PerformancePanel />
     </div>
+  );
+}
+
+function onOff(value: boolean | undefined): string {
+  if (value === undefined) {
+    return "—";
+  }
+  return value ? "включён" : "выключен";
+}
+
+/** Панель «Защита Windows»: статус Defender только для чтения. */
+function DefenderPanel() {
+  const [status, setStatus] = useState<DefenderStatus | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(() => {
+    if (!isTauri()) {
+      setError("Оболочка Tauri не запущена: статус Defender недоступен.");
+      return;
+    }
+    setStatus(null);
+    setError(null);
+    bridge
+      .sentinelDefender()
+      .then(setStatus)
+      .catch((cause) => setError(messageOf(cause)));
+  }, []);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  return (
+    <Panel
+      title="Защита Windows"
+      icon={<ShieldCheck size={16} />}
+      className="span-2"
+      aside={
+        <button className="button" onClick={load}>
+          <RefreshCw size={13} /> Обновить
+        </button>
+      }
+    >
+      {error ? <p className="note">{error}</p> : null}
+      {status === null ? (
+        !error && <p className="note">Чтение статуса Defender…</p>
+      ) : status.available ? (
+        <>
+          <ul className="facts">
+            <li>
+              <span>Антивирус</span>
+              <strong>{onOff(status.antivirusEnabled)}</strong>
+            </li>
+            <li>
+              <span>Защита в реальном времени</span>
+              <strong>{onOff(status.realTimeProtectionEnabled)}</strong>
+            </li>
+            <li>
+              <span>Служба Defender</span>
+              <strong>{onOff(status.serviceEnabled)}</strong>
+            </li>
+            <li>
+              <span>Возраст подписей</span>
+              <strong>
+                {status.signatureAgeDays === undefined
+                  ? "—"
+                  : `${status.signatureAgeDays} дн.`}
+              </strong>
+            </li>
+          </ul>
+          <p className="note">
+            Статус прочитан через официальный командлет и только отображается:
+            настройки защиты не меняются. События журнала Windows и ETW в
+            Sentinel пока не поступают.
+          </p>
+        </>
+      ) : (
+        <p className="note">
+          {status.note ?? "Статус Defender недоступен на этой системе."}
+        </p>
+      )}
+    </Panel>
   );
 }
 
@@ -1731,9 +1815,10 @@ function SentinelPolicyPanel() {
             </tbody>
           </table>
           <p className="note">
-            Датчики ETW/Defender/журнала событий не подключены: обнаружения
-            начнут попадать в историю, когда источники будут включены. Уровень 6
-            всегда требует подтверждения и не выполняется автоматически.
+            Политика применяется к обнаружениям Guard. Статус Defender читается
+            отдельной панелью; события журнала Windows и ETW в Sentinel пока не
+            поступают. Уровень 6 всегда требует подтверждения и не выполняется
+            автоматически.
           </p>
         </>
       )}
