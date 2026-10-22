@@ -559,6 +559,7 @@ struct Desktop {
     resources: Mutex<alice_resources::ResourceManager>,
     /// Результат последнего гейта ресурсов для TTS.
     last_resource_gate: Mutex<Option<String>>,
+    metrics: alice_resources::MetricsLedger,
     asr_available: bool,
     uia_available: bool,
     ocr_available: bool,
@@ -626,12 +627,16 @@ impl Desktop {
                 resource_profile,
             )),
             last_resource_gate: Mutex::new(None),
+            metrics: alice_resources::MetricsLedger::new(),
             asr_available,
             uia_available,
             ocr_available,
             sentinel: Mutex::new(open_sentinel()),
         };
         desktop.report_startup_integrity();
+        desktop
+            .metrics
+            .record(alice_resources::MeasurePointKind::Startup);
         desktop
     }
 
@@ -1038,6 +1043,11 @@ async fn synthesize_speech(
             }
         }
     }
+    // Точка «голосовой ввод»: гейт пройден, синтез будет запущен. Пишем
+    // фактическую RAM процесса и системы — не оценку.
+    desktop
+        .metrics
+        .record(alice_resources::MeasurePointKind::VoiceInput);
     let _ = voice;
     let speed = settings.voice_speed.clamp(50, 200);
     let pitch = settings.voice_pitch.clamp(-12, 6);
@@ -1279,6 +1289,32 @@ fn learning_evaluate_rule(
         "total": outcome.comparison.new.total,
         "experiment": experiment_json(&experiment),
     }))
+}
+
+/// Измерения производительности текущей сессии (реальные значения).
+#[tauri::command]
+fn performance_metrics(state: State<'_, Arc<Desktop>>) -> serde_json::Value {
+    let desktop = state.inner();
+    let points = desktop.metrics.snapshot();
+    let peak = points.iter().map(|point| point.process_ram_bytes).max();
+    let total = points.last().map(|point| point.system_total_ram_bytes);
+    let rendered: Vec<_> = points
+        .iter()
+        .map(|point| {
+            serde_json::json!({
+                "kind": point.kind.as_str(),
+                "at": point.at_millis,
+                "processRam": point.process_ram_bytes,
+                "availableRam": point.system_available_ram_bytes,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "points": rendered,
+        "peakProcessRam": peak,
+        "averageAvailableRam": desktop.metrics.average_available_ram(),
+        "systemTotalRam": total,
+    })
 }
 
 /// Навыки Learning Core из памяти (только факты, без выдуманных метрик).
@@ -1550,6 +1586,7 @@ fn main() {
             learning_skill_rollback,
             learning_rules,
             learning_evaluate_rule,
+            performance_metrics,
             learning_record_experiment
         ])
         .run(tauri::generate_context!());

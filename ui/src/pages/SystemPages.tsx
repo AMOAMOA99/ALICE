@@ -26,7 +26,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { bridge, isTauri } from "../lib/bridge";
-import { statusLabel } from "../lib/format";
+import { formatBytes, statusLabel } from "../lib/format";
 import type {
   SystemState,
   VoiceSettings,
@@ -35,6 +35,7 @@ import type {
   SentinelPolicy,
   LearningRule,
   RuleEvaluationOutcome,
+  PerformanceMetrics,
   LearningSkill,
   LearningExperiment,
   TrainingCandidate,
@@ -740,7 +741,122 @@ export function SettingsPage({ state }: { state: SystemState | null }) {
       <SentinelIntegrityPanel />
       <SentinelPolicyPanel />
       <SentinelEventsPanel />
+      <PerformancePanel />
     </div>
+  );
+}
+
+const MEASURE_LABEL: Record<string, string> = {
+  startup: "Запуск",
+  idle: "Покой",
+  voice: "Голос",
+  model: "Модель",
+  "multi-task": "Мультизадач",
+};
+
+/** Панель «Производительность»: фактические измерения ядра за сессию. */
+function PerformancePanel() {
+  const [metrics, setMetrics] = useState<PerformanceMetrics | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(() => {
+    if (!isTauri()) {
+      setError("Оболочка Tauri не запущена: измерения недоступны.");
+      return;
+    }
+    bridge
+      .performanceMetrics()
+      .then((next) => {
+        setMetrics(next);
+        setError(null);
+      })
+      .catch((cause) => setError(messageOf(cause)));
+  }, []);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  return (
+    <Panel
+      title="Производительность"
+      icon={<Cpu size={16} />}
+      className="span-2"
+      aside={
+        <button className="button" onClick={load}>
+          <RefreshCw size={13} /> Обновить
+        </button>
+      }
+    >
+      {error ? <p className="note">{error}</p> : null}
+      {metrics ? (
+        <>
+          <ul className="facts">
+            <li>
+              <span>Пик RAM процесса</span>
+              <strong>{formatBytes(metrics.peakProcessRam)}</strong>
+            </li>
+            <li>
+              <span>Средняя доступная RAM</span>
+              <strong>{formatBytes(metrics.averageAvailableRam)}</strong>
+            </li>
+            <li>
+              <span>Всего RAM системы</span>
+              <strong>{formatBytes(metrics.systemTotalRam)}</strong>
+            </li>
+            <li>
+              <span>Точек измерений</span>
+              <strong>{metrics.points.length}</strong>
+            </li>
+          </ul>
+          {metrics.points.length === 0 ? (
+            <p className="note">
+              Точек нет: они появляются при запуске, голосовом синтезе и
+              тяжёлых задачах.
+            </p>
+          ) : (
+            <div className="table-wrap">
+              <table className="memory-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Точка</th>
+                    <th scope="col">Время</th>
+                    <th scope="col" className="memory-table__num">
+                      RAM процесса
+                    </th>
+                    <th scope="col" className="memory-table__num">
+                      Доступно
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {metrics.points.map((point, index) => (
+                    <tr key={`${point.kind}-${point.at}-${index}`}>
+                      <td>{MEASURE_LABEL[point.kind] ?? point.kind}</td>
+                      <td className="mono">
+                        {new Date(point.at).toLocaleTimeString("ru-RU")}
+                      </td>
+                      <td className="memory-table__num mono">
+                        {formatBytes(point.processRam)}
+                      </td>
+                      <td className="memory-table__num mono">
+                        {formatBytes(point.availableRam)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          <p className="note">
+            Это фактические значения текущей сессии (sysinfo), без прогнозов и
+            синтетических чисел.
+          </p>
+        </>
+      ) : (
+        !error && <p className="note">Загрузка измерений…</p>
+      )}
+    </Panel>
   );
 }
 

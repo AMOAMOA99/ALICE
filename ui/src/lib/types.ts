@@ -209,6 +209,22 @@ export interface RuleEvaluationOutcome {
   experiment: LearningExperiment;
 }
 
+/** Точка измерения производительности (реальная, измерено ядром). */
+export interface MeasurePoint {
+  kind: "startup" | "idle" | "voice" | "model" | "multi-task";
+  at: number;
+  processRam: number;
+  availableRam: number;
+}
+
+/** Сводка измерений текущей сессии. */
+export interface PerformanceMetrics {
+  points: MeasurePoint[];
+  peakProcessRam: number | null;
+  averageAvailableRam: number | null;
+  systemTotalRam: number | null;
+}
+
 export interface MemoryStatus {
   status: Status;
   domains: number | null;

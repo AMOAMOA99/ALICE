@@ -20,6 +20,7 @@ import type {
   SentinelPolicy,
   LearningRule,
   RuleEvaluationOutcome,
+  PerformanceMetrics,
 } from "./types";
 
 // Оболочка Tauri внедряет __TAURI_INTERNALS__. В обычном браузере (vite dev)
@@ -91,6 +92,8 @@ export const bridge = {
     call<LearningRule[]>("learning_rules"),
   learningEvaluateRule: (name: string): Promise<RuleEvaluationOutcome> =>
     call<RuleEvaluationOutcome>("learning_evaluate_rule", { name }),
+  performanceMetrics: (): Promise<PerformanceMetrics> =>
+    call<PerformanceMetrics>("performance_metrics"),
   learningRecordExperiment: (input: {
     hypothesis: string;
     metric: string;
