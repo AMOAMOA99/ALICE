@@ -1,4 +1,4 @@
-# Правила оформления: docs/CONTRIBUTING.md
+# Правила оформления: README.md
 # Автоматическая проверка: cargo fmt --all -- --check
 
 edition = "2021"

@@ -22,7 +22,7 @@ thiserror = "1"
 async-trait = "0.1"
 rusqlite = { version = "0.40", features = ["bundled"] }
 
-# Р–С‘СЃС‚РєРёРµ РїСЂР°РІРёР»Р° РєРѕРґР° СЏРґСЂР° (docs/CONTRIBUTING.md)
+# Р–С‘СЃС‚РєРёРµ РїСЂР°РІРёР»Р° РєРѕРґР° СЏРґСЂР° (README.md)
 # `deny` (Р° РЅРµ `forbid`) вЂ” РёСЃРєР»СЋС‡РµРЅРёРµ СЂРѕРІРЅРѕ РґР»СЏ РѕРґРЅРѕРіРѕ РјРѕРґСѓР»СЏ FFI:
 # crates/alice-platform/src/windows/win32.rs, СЃРј. ADR-0008.
 [workspace.lints.rust]

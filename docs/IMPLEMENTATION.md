@@ -1,0 +1,343 @@
+# ALICE — реализация
+
+Версия: 0.12.0 · Дата: 2026-10-22
+
+Документ описывает **как именно устроен код**: крейты, контракты, пайплайны,
+схемы данных, команды сборки и проверки. Планы — `PLAN.md`, проверенное
+состояние — `STATUS.md`.
+
+## 1. Сборка и запуск
+
+```powershell
+# Frontend
+npm --prefix ui run build          # tsc --noEmit + vite build
+npm --prefix ui run test           # vitest
+npm --prefix ui run lint
+
+# Rust
+cargo check -p alice-desktop
+cargo build --release -p alice-desktop
+cargo fmt --check
+cargo clippy -p alice-memory -p alice-events -p alice-resources -- -D warnings
+```
+
+- Продуктовое окно — Tauri 2; frontend собирается в `ui/dist`, `beforeBuildCommand`
+  вызывает `npm --prefix ../../ui run build`.
+- CSP: `default-src 'self'`; `media-src`/`img-src` разрешают `blob:`/`data:` для
+  озвучки и иконок; `connect-src` — только IPC.
+- Установщик `scripts/alice.iss` пока собирает **легаси `alice-ui.exe`**
+  (версия в нём 0.7.0). Переключение на Tauri — после паритета и отдельного
+  шага; Tauri-конфигурация не удаляется.
+- Модели, Vosk, Tesseract, Qwen3-TTS и `llama-server` в репозиторий не входят.
+
+## 2. Крейты
+
+Workspace: 20 крейтов + `apps/desktop` (Tauri-оболочка).
+
+| Крейт | Ответственность |
+|---|---|
+| `alice-core` | Состояния приложения, слои конфигурации (ADR-0007), Result-модель, отмена, IPC |
+| `alice-modules` | Жизненный цикл модулей, граф зависимостей, реестр служб |
+| `alice-events` | Шина событий + Sentinel: `EventStore`, `Correlator`, `IntegrityMonitor`, `Guard`, нормализация |
+| `alice-tasks` | Task Manager, `Plan`/`ActionStep`, планировщик, `ToolExecutor` |
+| `alice-tools` | Реестр инструментов, манифест, dry-run, `allowed_permissions`, `preflight` |
+| `alice-resources` | `SystemSnapshot`, бюджеты компонентов, профили, `ResourceManager`, `PressureController`, `MetricsLedger` |
+| `alice-telemetry` | Фоновый сэмплер CPU/RAM/диска/GPU для интерфейса |
+| `alice-fault` | Health, `run_chain`, `CircuitBreaker`, восстановление |
+| `alice-memory` | SQLite, миграции, домены, FTS5, hashing-поиск, Learning Core |
+| `alice-intent` | Правила, слоты, уверенность, контекст, исправления (подключение к runtime частичное) |
+| `alice-plugins` | Манифест, загрузка, изоляция, ресурсы плагина |
+| `alice-platform` | Windows/Linux-адаптеры, единственный модуль Win32 FFI, экран/ввод/UIA/OCR/буфер, микрофон, горячие клавиши, Qwen TTS-адаптер |
+| `alice-ai` | `AiProvider`, каталог моделей, выбор, `llama-server`, контекст, вызов инструментов |
+| `alice-voice` | VAD, буфер, сессия, Vosk, wake word, горячая клавиша |
+| `alice-autonomy` | OPAV, `snapshot`, `target` (grounding), `verify`, `experience`, `recovery`, web |
+| `alice-security` | `PermissionEngine`: матрица «действие × разрешение × риск» |
+| `alice-runtime` | Composition root: сборка Runtime, `ask`, `ask_with`, shutdown |
+| `alice-ui` | Легаси-окно eframe/egui (HUD, чат, зрение, настройки) |
+| `alice-cli` | CLI: `status`, `tasks`, `tools`, `config`, `memory`, `diagnostics`, `events`, `ask` |
+| `alice-services` | DI-контейнер служб |
+| `apps/desktop` | Tauri-команды, мост к runtime и подсистемам, владение процессами |
+
+Правило зависимостей: только вниз по слоям, без циклов. `ui → runtime → {ai,
+autonomy, memory, resources, tools, core}`; обратных зависимостей нет.
+
+## 3. Tauri-команды
+
+Все имена — в `camelCase` для JSON; Rust-структуры помечены
+`serde(rename_all = "camelCase")`. Время — Unix-миллисекунды; отсутствие данных —
+`null`; ошибка — `{ "ok": false, "error": "..." }`.
+
+| Группа | Команды |
+|---|---|
+| Состояние | `system_state`, `telemetry`, `events`, `tasks` |
+| Диалог | `send_command` |
+| Голос | `synthesize_speech`, `stop_speech`, `voice_settings`, `set_voice_setting` |
+| Память | `memory_entries`, `memory_similar`, `memory_remember`, `memory_forget`, `memory_set_entry_disabled`, `memory_set_domain`, `memory_import_json`, `memory_prune`, `memory_export_json` |
+| Sentinel | `sentinel_history`, `sentinel_integrity`, `sentinel_defender`, `sentinel_policy` |
+| Обучение | `learning_skills`, `learning_experiments`, `learning_candidates`, `learning_dataset`, `learning_skill_transition`, `learning_skill_rollback`, `learning_rules`, `learning_evaluate_rule`, `learning_record_experiment` |
+| Метрики | `performance_metrics` |
+
+`stop_speech` реально останавливает синтез: убивает CUDA-воркер Qwen; следующий
+синтез лениво загружает модель заново. UI вызывает `bridge.stopSpeech()` и
+дополнительно останавливает WAV в WebView.
+
+## 4. Интерфейс
+
+- `ui/src/pages/`: `CommandCenter`, `ChatPage`, `MemoryPage`, `MonitoringPage`,
+  `EventsPage`, `TasksPage`, `SystemPages` (голос, настройки, обучение,
+  Defender, производительность).
+- `ui/src/components/`: `Sidebar`, `TopBar`, `NeuralCore`, `Gauge`, `Panel`,
+  `StatTile`, `CommandInput`, `EventFeed`, `VoiceEqualizer`, `UnavailableCard`.
+- Мост — `ui/src/lib/bridge.ts`; типы — `ui/src/lib/types.ts`.
+- Опрос снимков: телеметрия 1 с, события 2 с, состояние 5 с. Второй шины и
+  push-канала нет.
+- Недоступное показывается через `UnavailableCard`, без выдуманных значений.
+- Статусы: `ready`, `degraded`, `initializing`, `paused`, `unavailable`, `failed`.
+
+## 5. Голос
+
+### 5.1. Ввод
+
+1. `alice-voice` открывает winmm `waveIn`: 16 кГц, моно, 16 бит, 8 буферов по
+   50 мс, событийный режим.
+2. VAD: порог = max(абсолютный RMS 250, шум × 3); речь ≥ 200 мс, тишина 400 мс,
+   предыстория 500 мс.
+3. `services/voice/asr_worker.py` (Vosk, `ctypes`) читает PCM из stdin и пишет
+   построчный JSON: `ready`, `partial`, `final`, `error`.
+4. Активация по имени: нормализация регистра/`ё`/пунктуации, сравнение целыми
+   словами, допустимые обращения «эй/слушай/окей», имя удаляется из команды.
+5. Горячая клавиша — отдельный поток с очередью сообщений, `RegisterHotKey`,
+   `WM_HOTKEY`, RAII-снятие; занятое сочетание → `Denied`.
+
+Модели Vosk: `ru-0.42` → `ru-0.22` → `small-ru-0.22` (выбирается крупнейшая
+установленная).
+
+### 5.2. Синтез Qwen3-TTS Base
+
+```
+React «Голос» → Tauri synthesize_speech
+  → apps/desktop::qwen_engine()
+  → alice_platform QwenSpeechService
+  → services/voice/qwen_worker.py (venv qwen3tts, CUDA)
+  → WAV (base64 / файл) → воспроизведение
+```
+
+- Модель: `Qwen3-TTS-12Hz-1.7B-Base`, `tts_model_type="base"`.
+- Референс: `%LOCALAPPDATA%\ALICE\runtime\qwen3tts\voice-clone\reference.wav`
+  (5–20 с чистой речи) + `reference.txt` (точный транскрипт).
+- ICL (`x_vector_only=false`) использует тембр и манеру; x-vector — только
+  эмбеддинг говорящего.
+- Кэш промпта говорящего — в воркере; кэш WAV — по отпечатку модели, референса
+  (путь + размер + mtime), x-vector, языку, temperature, лимиту токенов,
+  громкости, `ALICE_QWEN3_MAX_CHARS` и тексту.
+- Чанкинг — только для текста длиннее 240 символов.
+- VRAM-бюджет: `ALICE_QWEN3_VRAM_GB=8.0`; фактический пик 4,66–4,76 ГБ.
+- Отмена: `taskkill /PID … /T /F`; CUDA-инференс иначе не прервать.
+- Нет Base-модели/референса — явная ошибка; резервного голоса нет (D6).
+
+### 5.3. Настройки и окружение
+
+`%LOCALAPPDATA%\ALICE\ui-state.txt`: `voice_language`, `voice_clone_reference`,
+`voice_clone_text`, `voice_clone_x_vector`, `volume`, `voice`, `speed`, `pitch`.
+`speed`/`pitch` влияют только на границы фраз; Qwen их не применяет.
+
+Переменные: `ALICE_QWEN3_TTS_CLONE`, `ALICE_QWEN3_TTS`, `ALICE_QWEN_PYTHON`,
+`ALICE_QWEN3_VRAM_GB`, `ALICE_QWEN3_CACHE`, `ALICE_QWEN3_MAX_CHARS`,
+`ALICE_QWEN3_DISABLE`, `ALICE_QWEN3_DEBUG`, `ALICE_VOSK_LIB`,
+`ALICE_VOSK_MODEL`, `ALICE_PYTHON`, `ALICE_DATA_DIR`.
+
+## 6. Зрение и автономия
+
+### 6.1. Снимок
+
+`alice-autonomy::snapshot` собирает:
+
+- мониторы и их геометрию;
+- активное окно и список окон;
+- OCR-слова с координатами и уверенностью;
+- дерево UIA (только при `elements=true`);
+- отчёт по источникам: время, статус, причина недоступности;
+- общий бюджет 8 с.
+
+### 6.2. Grounding
+
+Порядок: UIA → OCR → координаты.
+
+- UIA: точное совпадение 95 %, частичное 70 %, отключённый элемент −20 %.
+- OCR: дословное 80 % × уверенность движка; вхождение 45 % × уверенность.
+- Более одного кандидата — не выше 40 %.
+- `MIN_CONFIDENCE = 55 %`; ниже — действие не выполняется.
+
+### 6.3. Проверка результата
+
+`Observation`: активное окно/PID/заголовок, хеш дерева UIA, нормализованный OCR,
+дайджест пикселей 16×16, время.
+
+`compare` даёт `Changed` / `Unchanged` / `Unknown`:
+
+- `Changed` — успех;
+- `Unchanged` — не успех;
+- `Unknown` — `Partial`, не `Ok`.
+
+Курсор и часы не считаются изменением интерфейса. `wait_for_change` — верхняя
+граница 2 с, шаг 100 мс.
+
+### 6.4. OPAV
+
+```
+OBSERVE → INTERPRET → PLAN → VALIDATE → EXECUTE → VERIFY → (RECOVER) → REPORT
+```
+
+Каждый шаг — `ActionStep`; каждое действие — инструмент; риск и разрешение
+решает `PermissionEngine`. Длинные цепочки без промежуточной проверки
+запрещены. При отмене/ошибке удерживаемые клавиши и кнопки отпускаются.
+
+Инструменты: `window.list`, `window.focus`, `uia.tree`, `ui.click`, `ui.keys`,
+`ui.type`, `screen.text`, `app.open` и др. `app.open` не поднимает второй
+экземпляр: возвращает `reused: true` и фокусирует существующее окно.
+
+### 6.5. OCR и UIA
+
+- OCR — Tesseract CLI, `rus+eng`, TSV; BMP во временный файл; тайм-аут 30 с.
+- UIA — Python-воркер `services/desktop/uia_worker.py`; глубина 1–32, узлов
+  1–20 000; поля `IsPassword` не отдают имя и значение.
+- WinRT-OCR остаётся диагностическим экспериментом, не рабочим движком.
+
+## 7. Память и обучение
+
+### 7.1. Хранилище
+
+- SQLite, `bundled`, WAL, `synchronous=NORMAL`.
+- Миграции версионируются; текущая схема — v4.
+- `PRAGMA integrity_check` при открытии.
+- Бэкапы `VACUUM INTO`, `MAX_BACKUPS=5`.
+
+Таблицы: `settings`, `memory_entries`, `memory_entry_history`, `notes`,
+`task_history`, `tool_results`, `statistics`, `corrections`, `adaptive_rules`,
+`rule_evaluations`, `disabled_domains`, `learning_skills`,
+`learning_experiments`, `learning_skill_history`, `memory_fts`.
+
+### 7.2. Поиск
+
+- FTS5-таблица `memory_fts` с триггерами, ранжирование `bm25`.
+- Hashing bag-of-words: 256 измерений, L2-нормализация, косинус.
+- `semantic_search` — только на hashing-векторах; нейромодель не подключена.
+- Бенчмарк: FTS5 0,124 мс против LIKE 1,118 мс (≈ 9,0x), id совпадают.
+
+### 7.3. Память
+
+- Краткосрочная: 24 реплики / 4096 символов; `relevant(query, budget)`.
+- Долговременная: категории, история, отключение без удаления.
+- Исправления: 7 шагов, активация только без конфликтов, версии не удаляются.
+- Статистика: лапласово сглаживание `(успехи+1)/(наблюдения+2)`.
+- Обслуживание: `RetentionReport`, `prune_older_than`, экспорт/импорт
+  `alice.memory.snapshot.v1` (Merge/Replace).
+
+### 7.4. Learning Core
+
+- `Trust`: Fact / Hypothesis / Inference.
+- `QualityRecord` — качество источника и записи.
+- `Experiment` принимается только при выигрыше ≥ `min_gain`.
+- `Skill`: `test` → `Tested` → `approve`; `disable`, откат версии.
+- `learning_evaluate_rule` проверяет правило на реальных исправлениях и
+  откатывает версию при ухудшении.
+- Публикация навыка только из `Tested`; «обучено» без измерений не заявляется.
+
+## 8. Sentinel
+
+| Модуль | Назначение |
+|---|---|
+| `EventStore` | SQLite, append-only; квота `max_events` + retention `max_age_ms`; `recent`, `by_kind`, `count`, `clear`, `stats` |
+| `Correlator` | Окно корреляции, кольцевой буфер, `Finding`/`Severity`; давление → отказ, ≥ 3 отказов задачи |
+| `IntegrityMonitor` | Эталоны FNV-1a 64-бит; `Ok`/`Changed`/`Missing`; не криптоподпись |
+| `Guard` | Повторяющиеся ошибки приложения, изменения служб/автозагрузки, ошибки драйверов; `missing_info` |
+| `ReactionLevel` | 1 Log, 2 Notify, 3 CollectDiagnostics, 4 ProposeFix, 5 ExecuteApproved, 6 AskConfirm; 6 не автоматически |
+| `normalize` | Канонический `NormalizedObservation`; неизвестный тип — ошибка |
+
+Интеграция в desktop: `runtime/sentinel/sentinel.db`, `integrity.json`,
+манифест для `ui-state.txt` и `config/alice.toml`, событие
+`configuration_changed` при нарушениях, `tts_failed` → `module_failed`.
+
+Defender: `sentinel_defender` вызывает PowerShell `Get-MpComputerStatus` в
+`spawn_blocking`; при недоступности возвращает честную причину.
+
+## 9. Ресурсы и метрики
+
+- `SystemSnapshot`: sysinfo + `nvidia-smi` (`detect_gpu`, `parse_nvidia_smi`);
+  нет утилиты/ответа — `gpu = None`.
+- `ComponentBudget`: RAM/VRAM, доля CPU, cold-start, response-time;
+  `Measured`/`Approximate`.
+- Профили: Eco / Balanced / Performance / Adaptive; лимит тяжёлых 1/2/4/2,
+  фоновых 0/1/2/2.
+- `ResourceManager`: оценка → минимумы → выбор лёгкой модели → выгрузка →
+  запуск → измерение → статистика.
+- `PressureController`: порог 15 % доступной RAM, 3 отказа → cooldown 60 с.
+- Admission control в `synthesize_speech`: бюджет TTS + свободная VRAM
+  (общая − занятая), `mark_running`/`mark_stopped`.
+- `MetricsLedger`: до 512 точек, категории startup/idle/voice/model/multi-task.
+
+## 10. Безопасность
+
+- `PermissionEngine` — единая точка: `allowed_permissions` → `preflight` →
+  `ToolBridge`/OPAV. Модель и содержимое страниц не могут обойти проверку.
+- Разрешения: `fs.read`, `fs.write`, `fs.paths`, `proc.list`, `proc.launch`,
+  `sys.info`, `sys.volume`, `sys.network`, `memory.read`, `memory.write`,
+  `config.write`; CAE: `screen.capture`, `uia.read`/`ui.inspect`,
+  `input.control`, `clipboard.read/write`, `browser.control`,
+  `software.install`, `sys.admin`, `dev.execute`.
+- Классы действий: безопасные/обратимые — без лишних подтверждений; значимые —
+  политика/подтверждение; опасные — явное подтверждение, аудит, минимальные
+  права.
+- `DangerousUnconfirmed` — план-уровневый гейт для High risk.
+- UAC secure desktop не автоматизируется; CAPTCHA/MFA не обходятся; секреты не
+  логируются.
+
+## 11. Данные и конфигурация
+
+| Путь | Содержимое |
+|---|---|
+| `%LOCALAPPDATA%\ALICE\memory.sqlite` | Память, статистика, правила, learning |
+| `%LOCALAPPDATA%\ALICE\ui-state.txt` | Настройки интерфейса и голоса |
+| `%LOCALAPPDATA%\ALICE\runtime\` | Модели, `llama-server`, Vosk, Tesseract, Qwen3-TTS |
+| `%LOCALAPPDATA%\ALICE\runtime\sentinel\sentinel.db` | События Sentinel |
+| `%LOCALAPPDATA%\ALICE\runtime\sentinel\integrity.json` | Эталоны целостности |
+| `config/alice.example.toml` | Пример конфигурации |
+| `config/alice.toml` | Пользовательская конфигурация (не перезаписывается установщиком) |
+
+Слои конфигурации: `default → пользовательская → машинная → настройка модуля`
+(ADR-0007). Секреты — отдельный `secrets.toml`; `AppConfig` структурно не может
+содержать секреты.
+
+## 12. Проверки
+
+```powershell
+cargo fmt --check
+cargo clippy -p alice-memory -p alice-events -p alice-resources -- -D warnings
+cargo test -p alice-memory --lib
+cargo test -p alice-events --lib
+cargo test -p alice-resources --lib
+cargo test -p alice-memory search_benchmark -- --ignored --nocapture
+cargo run -p alice-memory --example soak
+npm --prefix ui run build
+npm --prefix ui run test
+```
+
+- Полный `cargo test --workspace` **не запускать без согласования**.
+- Бенчмарк FTS5 и нагрузочный тест `EventStore` помечены `#[ignore]`.
+- `alice-platform network::tests::unreachable_address_is_not_reported_as_connected`
+  недетерминирован из-за прокси/VPN и помечен `#[ignore]`.
+- Python-тесты воркера Qwen3-TTS: 7/7.
+
+## 13. Осознанные ограничения реализации
+
+- Нет потокового TTS: воркер возвращает полный WAV (`non_streaming_mode=True`);
+  время до первого звука равно времени синтеза.
+- Остановка TTS убивает процесс; следующая фраза снова грузит модель.
+- OCR доминирует в снимке экрана (Tesseract — отдельный процесс).
+- Exact-frame кэш OCR не даёт выигрыша на анимированном рабочем столе.
+- Нейроэмбеддинги не подключены; синонимы hashing-поиском не понимаются.
+- Sentinel не читает журнал Windows/ETW; Defender только отображается.
+- `main.rs` desktop остаётся крупным монолитом (агент и зрение вынесены).
+- Установщик собирает egui-версию; Tauri ещё не включён в поставку.
+- Два интерфейса (egui и React) существуют одновременно до паритета.
+- Linux-адаптеры компилируются, но живого прогона нет.

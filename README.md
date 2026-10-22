@@ -1,169 +1,174 @@
 # ALICE
 
-Автономная, локальная, открытая персональная ИИ-система для Windows.
+Автономная, локальная, персональная ИИ-система для Windows.
 
-Всё считается на вашей машине: модель, распознавание речи, синтез голоса
-и OCR. Никаких облачных вызовов и передачи данных наружу.
+Модель, распознавание речи, синтез голоса, OCR и управление компьютером
+работают на вашей машине. Облачные вызовы не обязательны. Если функция
+недоступна, ALICE сообщает об этом, а не имитирует успех.
 
 - Техзадание: [`Promt.txt`](./Promt.txt)
-- Документация: [`docs/`](./docs)
-  - [Требования](docs/REQUIREMENTS.md) · [Архитектура](docs/ARCHITECTURE.md) · [Компоненты](docs/COMPONENTS.md)
-  - [Безопасность](docs/SECURITY_MODEL.md) · [Модель отказа](docs/FAILURE_MODEL.md) · [Бюджеты ресурсов](docs/RESOURCE_BUDGETS.md)
-  - [Тестирование](docs/TEST_STRATEGY.md) · [Правила репозитория](docs/CONTRIBUTING.md)
-  - [Решения (ADR)](docs/DECISIONS) · [Статус разработки](docs/DEVELOPMENT_STATUS.md)
-  - [Аудит проекта](docs/PROJECT_AUDIT.md) · [Прогресс](docs/PROJECT_PROGRESS.md) · [Дорожная карта](docs/ROADMAP.md)
+- Документация:
+  - [Проект и архитектура](docs/PROJECT.md)
+  - [План и критерии](docs/PLAN.md)
+  - [Реализация](docs/IMPLEMENTATION.md)
+  - [Статус и проверенные метрики](docs/STATUS.md)
+  - [Решения (ADR)](docs/DECISIONS.md)
+
+Версия: **0.12.0**.
 
 ## Что умеет
 
-- **Локальная модель**: llama.cpp + GGUF. По умолчанию
-  Qwen3-4B-Instruct-2507 (Q4_K_M, 32k контекста), резерв — Qwen3-1.7B
-  и Qwen2.5-1.5B. Модель выбирается под доступную память.
-- **Нативное окно**: Rust + egui, без браузера. Три колонки, объёмное
-  ядро-реактор с эквалайзером на реальном микрофоне, панели состояния
-  и медиа.
-- **Голос**: синтез Silero (xenia / kseniya / baya), распознавание Vosk,
-  перебивание — ALICE замолкает, когда вы начинаете говорить.
-- **Компьютерная автономия**: снимок экрана, UIA + OCR (Tesseract),
-  ввод (SendInput), Permission Engine и OPAV.
-- **Работа в уже открытом окне**: ALICE находит окно по части заголовка,
-  поднимает его на передний план (с подтверждением, что окно действительно
-  стало передним), разворачивает на весь экран и только потом вводит текст
-  или нажимает клавиши. Вкладка «Зрение» показывает кадр экрана, распознанный
-  текст и список окон.
-- **Память, плагины, задачи, ресурсы, отказоустойчивость** — отдельные
-  крейты с тестами и критериями приёмки.
+- **Локальная модель**: `llama-server` + GGUF, по умолчанию
+  Qwen3-4B-Instruct-2507 (Q4_K_M, 32k контекста). В каталоге также Qwen3-1.7B
+  и Qwen2.5 0.5B/1.5B/3B/7B; модель выбирается под доступную память.
+- **Command Center**: Tauri 2 + React 19 + TypeScript. Страницы «Командный
+  центр», «Диалог», «Память», «Обучение», «Голос», «Настройки»; данные из
+  реальных API, недоступное помечено честно.
+- **Голос**: распознавание Vosk (16 кГц, VAD, активация по имени) и синтез
+  **только клонированным голосом** Qwen3-TTS-12Hz-1.7B-Base по записи владельца
+  (ADR-0019). Резервного TTS нет: без модели или референса — явная ошибка.
+- **Компьютерная автономия**: снимок экрана, UI Automation, OCR Tesseract,
+  ввод `SendInput`, Permission Engine, проверка «до/после» и OPAV-цикл.
+- **Память и обучение**: SQLite + FTS5, история изменений, навыки с версиями,
+  эксперименты и откат; hashing-поиск без нейромодели.
+- **Sentinel**: история событий с квотами, корреляция, целостность файлов,
+  уровни реакции; Defender отображается read-only.
+- **Ресурсы**: профили Eco / Balanced / Performance / Adaptive, бюджеты VRAM,
+  admission control для LLM и TTS, журнал метрик.
 
-### Быстрые команды
+Легаси-окно на egui (`crates/alice-ui`) остаётся рабочим до паритета, но не
+развивается. Продуктовый интерфейс — Tauri + React.
 
-Их ALICE выполняет сама, не дожидаясь модели:
-
-- время и дата: «который час», «какая сегодня дата», what time is it;
-- программы: «открой блокнот», «запусти калькулятор», open notepad;
-- папки и ссылки: «открой загрузки», «открой сайт youtube.com»;
-- музыка и звук: «пауза», «дальше», «тише», «громче», «выключи звук»;
-- файл по имени: «открой файл отчёт» — поиск в личных папках пользователя;
-- буфер обмена: «что в буфере»;
-- скриншот: «сделай скриншот» — PNG кладётся в Изображения\ALICE;
-- напоминания: «напомни через 5 минут позвонить маме»;
-- погода: «какая погода» — ALICE откроет страницу в браузере и прочитает
-  её зрением (OCR).
-
-Настройки (голос, профиль модели, качество анимации, вкладка) сохраняются в
-%LOCALAPPDATA%\ALICE\ui-state.txt и восстанавливаются при следующем запуске.
-
-Linux отложен: проект развивается Windows-first и не заявляет поддержку
-Linux, пока нет реального прогона.
+Linux не заявлен: проект Windows-first, реального прогона на Linux нет.
 
 ## Установка
 
 ### Готовый установщик
 
-Скачайте `ALICE-Setup-*.exe` из раздела
-[Releases](https://github.com/fapinoalbert-pixel/ALICE/releases) и запустите.
+В [Releases](https://github.com/fapinoalbert-pixel/ALICE/releases) лежат
+`ALICE-Setup-*.exe`. Важно: текущий установщик собирает **легаси egui-версию**
+(`alice-ui.exe`, версия в `scripts/alice.iss` — 0.7.0). Tauri-версия пока
+запускается из исходников; переключение установщика — после подтверждённого
+паритета.
 
-При установке отметьте **«Скачать компоненты ИИ»** — установщик заберёт
-модель и движки (около 4 ГБ) и положит их в
-`%LOCALAPPDATA%\ALICE\runtime`. Программа ставится отдельно, в
+При установке можно отметить «Скачать компоненты ИИ»: модель и движки кладутся
+в `%LOCALAPPDATA%\ALICE\runtime`. Программа ставится в
 `%LOCALAPPDATA%\Programs\ALICE`, поэтому обновления не задевают модели.
+Повторная установка не затирает `config\alice.toml`.
 
-Если пропустили этот пункт, компоненты можно докачать позже:
-меню «Пуск» → **ALICE** → **Загрузить компоненты ИИ**.
+Если компоненты не скачаны: меню «Пуск» → **ALICE** → **Загрузить компоненты
+ИИ**.
 
 ### Из исходников
 
-Требуется Rust ≥ 1.85 (см. `rust-version`).
+```powershell
+cargo build --workspace
+cargo build --release -p alice-desktop
+npm --prefix ui run build
 
-```
-cargo build --workspace          # сборка
-cargo test --workspace           # тесты
-cargo run -p alice-ui            # нативное окно
+cargo run -p alice-ui                 # легаси-окно egui
 cargo run -p alice-cli -- --self-check --config config/alice.toml
 cargo run -p alice-cli -- ask "который час?"   # ответ без окна
 ```
 
-Компоненты ИИ (модель, Vosk, Silero, Tesseract) в репозиторий не входят:
+Полный набор тестов — `cargo test --workspace`; в рамках консолидации 0.12.0 он
+не перезапускался (см. `docs/STATUS.md`). Точечные прогоны:
+
+```powershell
+cargo test -p alice-memory --lib
+cargo test -p alice-events --lib
+cargo test -p alice-resources --lib
+npm --prefix ui run test
+```
+
+Компоненты ИИ (модель, Vosk, Tesseract, Qwen3-TTS, llama.cpp) в репозиторий не
+входят:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\fetch_runtime.ps1
-powershell -ExecutionPolicy Bypass -File scripts\fetch_runtime.ps1 -Check  # только проверить
+powershell -ExecutionPolicy Bypass -File scripts\fetch_runtime.ps1 -Check
 ```
 
-Скрипт докачивает при обрыве связи и умеет выбрать модель:
-`-Model qwen3-4b | qwen3-1.7b | qwen2.5-1.5b`, а также русскую модель Vosk:
+Скрипт умеет выбрать модель: `-Model qwen3-4b | qwen3-1.7b | qwen2.5-1.5b`,
+а также русскую модель Vosk:
 `-VoskModel small-ru-0.22 | ru-0.22 | ru-0.42`.
+
+Для синтеза нужен отдельный Python-venv с CUDA-сборкой PyTorch и пакетом
+`qwen_tts`; точные пути и переменные — в `docs/IMPLEMENTATION.md`.
 
 ### Сборка установщика
 
-```
+```powershell
 powershell -ExecutionPolicy Bypass -File scripts\build.ps1
 ```
 
 Нужен [Inno Setup 6](https://jrsoftware.org/isinfo.php). Результат —
-`dist\ALICE-Setup-<версия>.exe`.
+`dist\ALICE-Setup-<версия>.exe`. Сейчас собирается egui-версия.
 
 ### Проверка установщика
-
-Установщик проверяется одной командой: она ставит его во временный каталог,
-проверяет состав, запускает установленное окно и `--self-check`, убеждается,
-что повторная установка не затирает `config\alice.toml`, и удаляет всё за
-собой. Компоненты ИИ (4 ГБ) при этом не скачиваются.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\verify_install.ps1
 ```
 
+Скрипт ставит установщик во временный каталог, проверяет состав, запускает окно
+и `--self-check`, убеждается, что повторная установка не затирает
+`config\alice.toml`, и удаляет всё за собой. Компоненты ИИ при этом не
+скачиваются.
+
 ## Требования
 
 | Что | Объём |
 |---|---|
-| Приложение | ~11 МБ |
-| Модель Qwen3-4B | 2.4 ГБ |
+| Приложение (Tauri/egui) | ~10–20 МБ |
+| Модель Qwen3-4B Q4_K_M | 2,4 ГБ |
 | Vosk + русская модель | 210 МБ |
-| Silero | 139 МБ |
 | llama.cpp (CPU + Vulkan) | 135 МБ |
 | Tesseract + tessdata | 18 МБ |
-| **Итого с компонентами** | **~4 ГБ** |
+| Qwen3-TTS Base | ≈ 4,5 ГБ |
+| Python + CUDA PyTorch | зависит от сборки |
 
-RAM: 8 ГБ минимум, 16 ГБ рекомендуется (Qwen3-4B в Q4_K_M занимает
-около 3 ГБ плюс контекст). GPU не обязателен: Vulkan-сборка используется
-при наличии, иначе CPU.
+Итоговый размер runtime зависит от установленной CUDA-сборки PyTorch; точное
+число не заявляется. Модели скачиваются отдельно и в установщик не входят.
 
-Для синтеза Silero нужен Python с `torch`, `scipy`, `numpy`:
-
-```
-pip install torch scipy numpy
-```
+RAM: 8 ГБ минимум, 16 ГБ рекомендуется. GPU не обязателен для LLM (Vulkan/CPU),
+но для TTS нужна CUDA-совместимая карта; измеренный пик Qwen3-TTS — 4,66–4,76 ГБ
+VRAM при бюджете 8 ГБ.
 
 ## Структура
 
 ```
-crates/
-  alice-core        ядро: конфиг, состояния, отмена, ошибки
-  alice-ui          нативное окно (eframe/egui)
-  alice-runtime     composition root: сборка runtime без интерфейса
-  alice-cli         диагностика, self-check и `ask` без окна
-  alice-ai          локальные модели (llama.cpp), выбор под ресурсы
-  alice-platform    Windows: ввод, экран, UIA, OCR, речь, окна
-  alice-voice       VAD, Vosk, синтез, перебивание
-  alice-autonomy    Computer Autonomy Engine, Dev Agent, recovery
-  alice-memory      память и опыт
-  alice-security    Permission Engine, OPAV
-  alice-resources   профили и бюджеты ресурсов
-  alice-tasks       задачи и планировщик
-  alice-tools       инструменты
-  alice-plugins     плагины
-  alice-events      шина событий
-  alice-fault       отказоустойчивость
-  alice-intent      предсказание намерений
-  alice-modules     реестр модулей
-  alice-services    DI-контейнер
-services/           Python-воркеры (Vosk, Silero, UIA, браузер, документы)
-scripts/            сборка, установщик, загрузка компонентов, замеры
-docs/               требования, архитектура, ADR
+crates/            20 крейтов: ядро, ИИ, голос, зрение, память, ресурсы
+apps/desktop/      Tauri 2: команды и мост к ядру
+ui/                React + TypeScript Command Center
+services/          Python-воркеры: Vosk, Qwen3-TTS, UIA, браузер
+scripts/           сборка, версия, загрузка runtime, установщик
+docs/              PROJECT, PLAN, IMPLEMENTATION, STATUS, DECISIONS
 ```
+
+Ключевые крейты: `alice-core`, `alice-runtime`, `alice-ai`, `alice-voice`,
+`alice-platform`, `alice-autonomy`, `alice-memory`, `alice-security`,
+`alice-resources`, `alice-events`, `alice-tasks`, `alice-tools`, `alice-fault`,
+`alice-intent`, `alice-plugins`, `alice-modules`, `alice-services`,
+`alice-telemetry`, `alice-cli`, `alice-ui`.
+
+## Ограничения
+
+- Нет потокового TTS: синтез возвращает полный WAV; цель «первый звук ≤ 800 мс»
+  не достигнута.
+- Остановка TTS убивает CUDA-воркер; следующая фраза снова загружает модель.
+- Нейроэмбеддинги не подключены — только hashing-поиск.
+- Sentinel не читает журнал Windows/ETW; Defender только отображается.
+- Координаты при масштабе экрана ≠ 100 % и точность grounding живьём не
+  проверены.
+- Linux, многочасовой соак и полный workspace-прогон — не выполнялись.
+- Electron не начат: это отдельный гейт после этапов 1–12.
+
+Подробности и точные цифры — в `docs/STATUS.md`; планы — в `docs/PLAN.md`.
 
 ## Лицензия
 
 См. [`LICENSE`](./LICENSE). Сторонние компоненты сохраняют свои лицензии:
-Qwen3 — Apache-2.0, llama.cpp — MIT, Vosk — Apache-2.0, Silero — CC BY-NC 4.0,
-Tesseract — Apache-2.0.
+Qwen3 — Apache-2.0, Qwen3-TTS — Apache-2.0, llama.cpp — MIT, Vosk — Apache-2.0,
+Tesseract — Apache-2.0. Клонировать можно только собственный голос, голос с
+письменным согласием диктора или голос под свободной лицензией.

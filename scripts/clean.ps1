@@ -29,7 +29,7 @@ $required = @(
     "crates/alice-ui/src/main.rs",
     "crates/alice-platform/src/lib.rs",
     "config/alice.toml",
-    "docs/DEVELOPMENT_STATUS.md"
+    "docs/STATUS.md"
 )
 foreach ($file in $required) {
     if (-not (Test-Path $file)) { throw "Отсутствует обязательный файл: $file" }
