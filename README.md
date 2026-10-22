@@ -91,7 +91,8 @@ npm --prefix apps/electron run smoke   # дымовой прогон без по
 
 `npm --prefix apps/electron run smoke` не только проверяет мост, но и обходит
 все разделы интерфейса; пустая страница или `.notice--error` считаются
-провалом.
+провалом. Полные инструкции запуска, сборки и восстановления (включая откат на
+Tauri через тег `pre-electron-0.12.0`) — `docs/IMPLEMENTATION.md` §4.2.
 
 Полный набор тестов — `cargo test --workspace --locked`; фактический прогон:
 **863 passed, 0 failed, 5 ignored**, `EXIT=0` (см. `docs/STATUS.md`).

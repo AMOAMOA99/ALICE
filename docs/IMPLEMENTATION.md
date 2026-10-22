@@ -200,6 +200,109 @@ Dev-режим: `ALICE_DEV_URL=http://127.0.0.1:1420` при запущенно�
 проверено только, что трей создан, клавиша зарегистрирована, уведомления
 поддерживаются.
 
+### 4.2. Запуск, сборка и восстановление (этап 13, подэтап 7)
+
+**Требования.** Windows 10/11 x64; Rust ≥ 1.77 и MSVC Build Tools; Node.js ≥ 20;
+Python 3 в `PATH` (воркеры UIA/TTS; `fetch_runtime.ps1 -Check` проверяет его и
+пакеты); ≈ 20 ГБ на `%LOCALAPPDATA%\ALICE\runtime` (модели, TTS, Vosk,
+Tesseract, llama.cpp).
+
+**Первичная установка зависимостей.**
+
+```powershell
+npm --prefix ui install
+npm --prefix apps/electron install
+powershell -ExecutionPolicy Bypass -File scripts\fetch_runtime.ps1 -Check
+powershell -ExecutionPolicy Bypass -File scripts\fetch_runtime.ps1   # если Check нашёл пробелы
+```
+
+В сети с закрытым GitHub: `$env:ELECTRON_MIRROR = "https://npmmirror.com/mirrors/electron/"`
+перед `npm --prefix apps/electron install`.
+
+**Сборка и запуск Electron.**
+
+```powershell
+npm --prefix ui run build                  # ui/dist — общий renderer
+cargo build --release -p alice-core-daemon # быстрый старт; debug тоже подходит
+npm --prefix apps/electron run build       # main/preload в apps/electron/dist
+npm --prefix apps/electron run start       # собирает debug-daemon и открывает окно
+npm --prefix apps/electron run smoke       # проверка без показа окна, EXIT=0
+```
+
+`run start`/`run smoke` сами собирают daemon (debug). Release-бинарник
+`target\release\alice-core-daemon.exe` клиент находит раньше debug. Dev-режим:
+`ALICE_DEV_URL=http://127.0.0.1:1420` при запущенном `npm --prefix ui run dev`;
+CSP dev-режима разрешает только локальный HMR.
+
+**Откат на Tauri (пока не завершена финальная приёмка).** Откат — через тег, а
+не через сохранение старого UI в рабочем дереве:
+
+```powershell
+git switch --detach pre-electron-0.12.0
+npm --prefix ui install
+npm --prefix ui run build
+cargo run -p alice-desktop
+git switch main                            # вернуться после проверки
+```
+
+Tauri-сборка и Electron используют один `ui/dist`; файл настроек
+`%LOCALAPPDATA%\ALICE\config\alice.toml` и память общие, поэтому данные не
+теряются. Проверено: `target\debug\alice-desktop.exe` открывает окно
+«A.L.I.C.E. - Command Center» и закрывается без остатка процессов.
+
+**Переменные окружения.**
+
+| Переменная | Назначение |
+|---|---|
+| `ALICE_CORE_BIN` | явный путь к `alice-core-daemon.exe` (иначе поиск в `resources/core`, `target/release`, `target/debug`) |
+| `ALICE_DEV_URL` | URL Vite dev-сервера вместо `alice://app/` |
+| `ALICE_TOGGLE_SHORTCUT` | сочетание показа/скрытия окна, по умолчанию `Control+Alt+A` |
+| `ALICE_MODEL_DIR` | каталог модели для llama.cpp |
+| `ALICE_PYTHON` | Python для воркеров UIA/TTS (по умолчанию `python` из PATH) |
+| `ALICE_UIA_WORKER` | путь к `uia_worker.py` вместо встроенной копии |
+| `RUST_LOG` | фильтр журнала (`info`, `debug`, `trace`, …) |
+| `LOCALAPPDATA` | подмена каталога данных для тестов/изоляции |
+
+**Диагностика и восстановление.**
+
+- Ядро не подключено: окно показывает честный статус, `smoke` — ошибку. Собрать
+  `alice-core-daemon`, проверить `ALICE_CORE_BIN` и что бинарник не заблокирован
+  антивирусом.
+- Пустое окно: пересобрать `ui/dist` (`npm --prefix ui run build`) и
+  `apps/electron/dist` (`npm --prefix apps/electron run build`); проверить, что
+  `index.html` существует.
+- Зависшие процессы: `Get-Process electron,alice-core-daemon,alice-desktop`.
+  Ядро завершается само при закрытии stdin; после `Stop-Process` осиротевших
+  `alice-core-daemon` быть не должно (проверено в smoke).
+- Журнал ядра: stderr процесса (в Electron — последняя строка ошибки) и файл
+  `logs\alice.log.<дата>` относительно рабочего каталога ядра. При запуске из
+  корня репозитория это `logs\alice.log.YYYY-MM-DD` (проверено: файлы
+  2026-10-19/20/22); `RUST_LOG=debug` повышает подробность.
+- Память: `%LOCALAPPDATA%\ALICE\memory.sqlite`; согласованные копии —
+  `%LOCALAPPDATA%\ALICE\memory.sqlite.backups\memory-<мс>.sqlite` (создаются
+  импортом/очисткой, хранится ограниченное число). Восстановление — закрыть
+  приложение, сохранить текущий файл, заменить `memory.sqlite` копией.
+- Sentinel: `%LOCALAPPDATA%\ALICE\runtime\sentinel\sentinel.db`.
+- Настройки: `%LOCALAPPDATA%\ALICE\config\alice.toml`, `ui-state.txt`. Копия
+  каталога `config` и `memory.sqlite*` — достаточный бэкап пользовательских
+  данных; `runtime` (модели) можно не копировать, он восстанавливается скриптом.
+
+**Проверка после изменений.**
+
+```powershell
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --offline -- -D warnings
+cargo test -p alice-core-daemon --test parity
+cargo test --workspace --offline
+npm --prefix ui run build
+npm --prefix ui run test
+npm --prefix apps/electron run smoke
+```
+
+Ожидаемый smoke: `"smoke":"ok"`, ядро `ready`, `walk.failures: []`, 20
+открытых страниц. Установщик пока легаси (`scripts\alice.iss`, egui 0.7.0);
+упаковка daemon и Electron — этап 14. Linux не проверялся.
+
 ## 5. Голос
 
 ### 5.1. Ввод
