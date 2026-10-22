@@ -3550,3 +3550,10 @@ a {
   overflow-wrap: anywhere;
   color: var(--muted);
 }
+
+/* Компактные действия в списке навыков (Этап 9). */
+.button--tiny {
+  padding: 3px 8px;
+  border-radius: 7px;
+  font-size: 10.5px;
+}

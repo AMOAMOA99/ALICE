@@ -377,6 +377,17 @@ impl MemoryDb {
         })
     }
 
+    /// Навык по идентификатору.
+    ///
+    /// # Errors
+    /// Ошибка SQLite или навык не найден.
+    pub fn skill(&self, id: &str) -> Result<Skill, DbError> {
+        self.list_skills()?
+            .into_iter()
+            .find(|skill| skill.id == id)
+            .ok_or_else(|| DbError::Logic(format!("навык не найден: {id}")))
+    }
+
     /// Сохранить эксперимент (вставка или обновление по id).
     ///
     /// # Errors
@@ -662,7 +673,8 @@ mod tests {
         db.save_skill(&skill).unwrap();
 
         let stored = db.list_skills().unwrap();
-        assert_eq!(stored, vec![skill]);
+        assert_eq!(stored, vec![skill.clone()]);
+        assert_eq!(db.skill("open-app").unwrap(), skill);
 
         let mut experiment = Experiment::new("e1", "быстрее", "ms", 100.0, 80.0, false, 5.0);
         experiment.evaluate();

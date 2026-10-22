@@ -1159,27 +1159,42 @@ fn sentinel_history(
     }
 }
 
+/// JSON одного навыка (для списка и после изменения статуса).
+fn skill_json(skill: &alice_memory::Skill) -> serde_json::Value {
+    serde_json::json!({
+        "id": skill.id,
+        "purpose": skill.purpose,
+        "steps": skill.steps,
+        "permissions": skill.permissions,
+        "verification": skill.verification,
+        "version": skill.version,
+        "status": skill.status.as_str(),
+        "publishable": skill.can_publish(),
+    })
+}
+
+/// JSON одного эксперимента.
+fn experiment_json(experiment: &alice_memory::Experiment) -> serde_json::Value {
+    serde_json::json!({
+        "id": experiment.id,
+        "hypothesis": experiment.hypothesis,
+        "metric": experiment.metric,
+        "baseline": experiment.baseline,
+        "candidate": experiment.candidate,
+        "higherIsBetter": experiment.higher_is_better,
+        "minGain": experiment.min_gain,
+        "gain": experiment.gain(),
+        "decision": experiment.decision.as_str(),
+    })
+}
+
 /// Навыки Learning Core из памяти (только факты, без выдуманных метрик).
 #[tauri::command]
 fn learning_skills(state: State<'_, Arc<Desktop>>) -> Result<Vec<serde_json::Value>, String> {
     let desktop = state.inner();
     let db = alice_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
     let skills = db.list_skills().map_err(|e| e.to_string())?;
-    Ok(skills
-        .into_iter()
-        .map(|skill| {
-            serde_json::json!({
-                "id": skill.id,
-                "purpose": skill.purpose,
-                "steps": skill.steps,
-                "permissions": skill.permissions,
-                "verification": skill.verification,
-                "version": skill.version,
-                "status": skill.status.as_str(),
-                "publishable": skill.can_publish(),
-            })
-        })
-        .collect())
+    Ok(skills.iter().map(skill_json).collect())
 }
 
 /// Эксперименты Learning Core: гипотеза, база, кандидат, решение.
@@ -1188,22 +1203,7 @@ fn learning_experiments(state: State<'_, Arc<Desktop>>) -> Result<Vec<serde_json
     let desktop = state.inner();
     let db = alice_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
     let experiments = db.list_experiments().map_err(|e| e.to_string())?;
-    Ok(experiments
-        .into_iter()
-        .map(|experiment| {
-            serde_json::json!({
-                "id": experiment.id,
-                "hypothesis": experiment.hypothesis,
-                "metric": experiment.metric,
-                "baseline": experiment.baseline,
-                "candidate": experiment.candidate,
-                "higherIsBetter": experiment.higher_is_better,
-                "minGain": experiment.min_gain,
-                "gain": experiment.gain(),
-                "decision": experiment.decision.as_str(),
-            })
-        })
-        .collect())
+    Ok(experiments.iter().map(experiment_json).collect())
 }
 
 /// Кандидаты в обучение: только метаданные, без значений памяти.
@@ -1257,6 +1257,59 @@ fn learning_dataset(
             })
         })
         .collect())
+}
+
+/// Перевести навык: `test` → Tested, `approve` → Approved, `disable` → Disabled.
+///
+/// Одобрение возможно только из `Tested` и только для полного навыка.
+#[tauri::command]
+fn learning_skill_transition(
+    state: State<'_, Arc<Desktop>>,
+    id: String,
+    action: String,
+) -> Result<serde_json::Value, String> {
+    let desktop = state.inner();
+    let db = alice_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let skill = db.skill(&id).map_err(|e| e.to_string())?;
+    let updated = match action.as_str() {
+        "test" => skill.mark_tested(),
+        "approve" => skill.approve()?,
+        "disable" => skill.disable(),
+        other => return Err(format!("неизвестное действие: {other}")),
+    };
+    db.save_skill(&updated).map_err(|e| e.to_string())?;
+    Ok(skill_json(&updated))
+}
+
+/// Записать эксперимент и сразу принять решение по порогу выигрыша.
+#[tauri::command]
+fn learning_record_experiment(
+    state: State<'_, Arc<Desktop>>,
+    hypothesis: String,
+    metric: String,
+    baseline: f64,
+    candidate: f64,
+    higher_is_better: Option<bool>,
+    min_gain: Option<f64>,
+) -> Result<serde_json::Value, String> {
+    if hypothesis.trim().is_empty() || metric.trim().is_empty() {
+        return Err("нужны гипотеза и метрика".to_string());
+    }
+    let desktop = state.inner();
+    let db = alice_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let id = format!("exp-{}", alice_memory::now_millis());
+    let mut experiment = alice_memory::Experiment::new(
+        id,
+        hypothesis,
+        metric,
+        baseline,
+        candidate,
+        higher_is_better.unwrap_or(true),
+        min_gain.unwrap_or(0.0),
+    );
+    experiment.evaluate();
+    db.save_experiment(&experiment).map_err(|e| e.to_string())?;
+    Ok(experiment_json(&experiment))
 }
 
 const MAX_SPEECH_CHUNKS: usize = 6;
@@ -1376,7 +1429,9 @@ fn main() {
             learning_skills,
             learning_experiments,
             learning_candidates,
-            learning_dataset
+            learning_dataset,
+            learning_skill_transition,
+            learning_record_experiment
         ])
         .run(tauri::generate_context!());
 

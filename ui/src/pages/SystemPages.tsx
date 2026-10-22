@@ -914,8 +914,19 @@ export function LearningPage({ state }: { state: SystemState | null }) {
       .catch((cause) => setLearningError(messageOf(cause)))
       .finally(() => setExporting(false));
   };
-  const candidateStats = new Map<string, { ready: number; total: number }>();
-  for (const candidate of candidates ?? []) {
+  const [busySkill, setBusySkill] = useState<string | null>(null);
+  const transitionSkill = (
+    id: string,
+    action: "test" | "approve" | "disable",
+  ) => {
+    setBusySkill(id);
+    bridge
+      .learningSkillTransition(id, action)
+      .then(() => loadLearning())
+      .catch((cause) => setLearningError(messageOf(cause)))
+      .finally(() => setBusySkill(null));
+  };
+  const candidateStats = new Map<string, { ready: number; total: number }>();  for (const candidate of candidates ?? []) {
     const stats = candidateStats.get(candidate.category) ?? { ready: 0, total: 0 };
     stats.total += 1;
     if (candidate.ready) {
@@ -1145,6 +1156,33 @@ export function LearningPage({ state }: { state: SystemState | null }) {
                           ? "отключён"
                           : "черновик"}
                   </span>
+                  {skill.status === "draft" ? (
+                    <button
+                      className="button button--tiny"
+                      disabled={busySkill !== null}
+                      onClick={() => transitionSkill(skill.id, "test")}
+                    >
+                      Тест
+                    </button>
+                  ) : null}
+                  {skill.status === "tested" ? (
+                    <button
+                      className="button button--tiny"
+                      disabled={busySkill !== null}
+                      onClick={() => transitionSkill(skill.id, "approve")}
+                    >
+                      Одобрить
+                    </button>
+                  ) : null}
+                  {skill.status !== "disabled" ? (
+                    <button
+                      className="button button--tiny"
+                      disabled={busySkill !== null}
+                      onClick={() => transitionSkill(skill.id, "disable")}
+                    >
+                      Отключить
+                    </button>
+                  ) : null}
                 </li>
               ))}
             </ul>

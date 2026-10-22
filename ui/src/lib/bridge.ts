@@ -71,6 +71,20 @@ export const bridge = {
     call<TrainingCandidate[]>("learning_candidates"),
   learningDataset: (limit = 500): Promise<TrainingSample[]> =>
     call<TrainingSample[]>("learning_dataset", { limit }),
+  learningSkillTransition: (
+    id: string,
+    action: "test" | "approve" | "disable",
+  ): Promise<LearningSkill> =>
+    call<LearningSkill>("learning_skill_transition", { id, action }),
+  learningRecordExperiment: (input: {
+    hypothesis: string;
+    metric: string;
+    baseline: number;
+    candidate: number;
+    higherIsBetter?: boolean;
+    minGain?: number;
+  }): Promise<LearningExperiment> =>
+    call<LearningExperiment>("learning_record_experiment", input),
   memoryEntries: (options: {
     query?: string;
     category?: string;
