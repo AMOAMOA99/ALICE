@@ -2,7 +2,7 @@
 //!
 //! Один список на оболочку: renderer не может вызвать ничего вне него, а main
 //! проверяет имя до обращения к процессу ядра. Состав совпадает с
-//! `alice-desktop-core::COMMANDS` (34 команды); расхождение ловится дымовым
+//! `alice-desktop-core::COMMANDS` (35 команд); расхождение ловится дымовым
 //! прогоном `--smoke`.
 
 /// Имена команд, разрешённых к вызову из renderer.
@@ -25,6 +25,7 @@ export const COMMANDS: ReadonlySet<string> = new Set([
   "memory_import_json",
   "memory_prune",
   "memory_export_json",
+  "memory_duplicates",
   "sentinel_history",
   "sentinel_integrity",
   "sentinel_defender",

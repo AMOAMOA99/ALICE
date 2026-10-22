@@ -7,6 +7,7 @@ import {
 } from "react";
 import {
   Brain,
+  Copy,
   Database,
   Eraser,
   HardDrive,
@@ -22,6 +23,7 @@ import { bridge } from "../lib/bridge";
 import { formatBytes, statusLabel } from "../lib/format";
 import type {
   MemoryDomain,
+  MemoryDedupReport,
   MemoryEntry,
   MemoryImportReport,
   MemoryPruneReport,
@@ -89,6 +91,13 @@ function categoryLabel(category: string): string {
   return CATEGORY_LABELS[category] ?? category;
 }
 
+function truncateValue(text: string, max = 96): string {
+  if (text.length <= max) {
+    return text;
+  }
+  return `${text.slice(0, max - 1)}…`;
+}
+
 function formatWhen(value: number): string {
   if (!Number.isFinite(value) || value <= 0) {
     return "—";
@@ -144,6 +153,8 @@ export function MemoryPage({
   });
   const [retentionDays, setRetentionDays] = useState("90");
   const [pruneReport, setPruneReport] = useState<MemoryPruneReport | null>(null);
+  const [dedupReport, setDedupReport] = useState<MemoryDedupReport | null>(null);
+  const [dedupLoading, setDedupLoading] = useState(false);
   const [importJson, setImportJson] = useState("");
   const [importReplace, setImportReplace] = useState(false);
   const [replaceWord, setReplaceWord] = useState("");
@@ -382,6 +393,23 @@ export function MemoryPage({
       );
     } finally {
       setBusy(false);
+    }
+  };
+
+  const loadDuplicates = async () => {
+    setDedupLoading(true);
+    setError(null);
+    try {
+      const report = await bridge.memoryDuplicates();
+      setDedupReport(report);
+    } catch (cause) {
+      setError(
+        cause instanceof Error
+          ? cause.message
+          : "Не удалось построить отчёт о дубликатах",
+      );
+    } finally {
+      setDedupLoading(false);
     }
   };
 
@@ -1006,6 +1034,78 @@ export function MemoryPage({
               ) : null}
             </div>
           </details>
+        </Panel>
+
+        <Panel title="Дубликаты" icon={<Copy size={16} />}>
+          <div className="memory-retention">
+            <button
+              type="button"
+              className="button"
+              disabled={dedupLoading}
+              onClick={() => void loadDuplicates()}
+            >
+              {dedupLoading ? "Анализ…" : "Показать отчёт"}
+            </button>
+          </div>
+          <p className="note">
+            Отчёт ищет повторные факты (одинаковый домен и значение под разными
+            ключами) и дубликаты заметок. Это только анализ — ничего не удаляется
+            автоматически: решение за вами.
+          </p>
+          {dedupReport ? (
+            dedupReport.totalDuplicates === 0 ? (
+              <p className="note">
+                Дубликаты не найдены: память не содержит повторных записей.
+              </p>
+            ) : (
+              <>
+                <p className="note">
+                  Найдено <strong>{dedupReport.totalDuplicates}</strong> лишних
+                  копий.
+                </p>
+                {dedupReport.entryGroups.length > 0 ? (
+                  <section className="memory-dedup">
+                    <h3>Записи памяти</h3>
+                    <ul>
+                      {dedupReport.entryGroups.map((group, index) => (
+                        <li key={`e${index}`}>
+                          <div>
+                            <strong>{group.domain}</strong>
+                            <span title={group.value}>
+                              {truncateValue(group.value)}
+                            </span>
+                          </div>
+                          <small>id: {group.duplicates.join(", ")}</small>
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
+                ) : null}
+                {dedupReport.noteGroups.length > 0 ? (
+                  <section className="memory-dedup">
+                    <h3>Заметки</h3>
+                    <ul>
+                      {dedupReport.noteGroups.map((group, index) => (
+                        <li key={`n${index}`}>
+                          <div>
+                            <strong>{group.domain}</strong>
+                            <span title={group.value}>
+                              {truncateValue(group.value)}
+                            </span>
+                          </div>
+                          <small>id: {group.duplicates.join(", ")}</small>
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
+                ) : null}
+              </>
+            )
+          ) : (
+            <p className="note">
+              Отчёт появится после нажатия «Показать отчёт».
+            </p>
+          )}
         </Panel>
       </div>
 

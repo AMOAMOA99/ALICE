@@ -6,6 +6,7 @@ import type {
   MemoryEntry,
   MemoryImportReport,
   MemoryPruneReport,
+  MemoryDedupReport,
   SpeechAudio,
   SystemState,
   TasksSnapshot,
@@ -159,6 +160,8 @@ export const bridge = {
     }),
   memoryPrune: (days: number): Promise<MemoryPruneReport> =>
     call<MemoryPruneReport>("memory_prune", { days }),
+  memoryDuplicates: (): Promise<MemoryDedupReport> =>
+    call<MemoryDedupReport>("memory_duplicates"),
   memoryExportJson: (): Promise<string> => call<string>("memory_export_json"),
   mediaNowPlaying: (): Promise<MediaNowPlaying | null> =>
     call<MediaNowPlaying | null>("media_now_playing"),

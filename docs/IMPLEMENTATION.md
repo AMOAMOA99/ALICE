@@ -62,7 +62,7 @@ Workspace: 21 крейт + `apps/desktop` (Tauri-оболочка) + `apps/core-
 | `apps/desktop` | Tauri-команды, мост к runtime и подсистемам, владение процессами |
 | `apps/electron` | Electron-оболочка (этап 13): main, sandbox-preload, IPC-контракт; ядро отдельным процессом |
 | `apps/core-daemon` | Процесс ядра (этап 13): JSON-RPC 2.0 по stdio, общий `dispatch` |
-| `alice-desktop-core` | Состояние оболочки и 34 команды без Tauri/Electron (этап 13) |
+| `alice-desktop-core` | Состояние оболочки и 35 команд без Tauri/Electron (этап 13 + 18) |
 
 Правило зависимостей: только вниз по слоям, без циклов. `ui → runtime → {ai,
 autonomy, memory, resources, tools, core}`; обратных зависимостей нет.
@@ -73,7 +73,7 @@ autonomy, memory, resources, tools, core}`; обратных зависимос�
 `serde(rename_all = "camelCase")`. Время — Unix-миллисекунды; отсутствие данных —
 `null`; ошибка — `{ "ok": false, "error": "..." }`.
 
-На время миграции этот же набор (34 команды) — белый список IPC в
+На время миграции этот же набор (35 команд) — белый список IPC в
 `apps/electron/src/core.ts`; renderer не может вызвать ничего вне его.
 
 | Группа | Команды |
@@ -115,7 +115,7 @@ autonomy, memory, resources, tools, core}`; обратных зависимос�
 Rust внутри себя.
 
 - `crates/alice-desktop-core` — состояние `Desktop`, снимки, голос, память,
-  Sentinel, обучение, медиа и погода; 34 команды, аргументы `camelCase`.
+  Sentinel, обучение, медиа и погода; 35 команд, аргументы `camelCase`.
 - `apps/core-daemon` — JSON-RPC 2.0 поверх stdio: одна строка — запрос, одна
   строка — ответ; в stdout только протокол, диагностика в stderr. Запросы
   выполняются параллельно; при закрытии stdin ядро дожидается ответов и
@@ -154,7 +154,7 @@ Rust внутри себя.
   падает, если страница пуста или показала `.notice--error`. В отчёт входит
   `shell: {tray, shortcut, notifications}` и `walk: {pages, failures}`.
 - `apps/core-daemon/tests/parity.rs` — паритет команд: поднимает настоящий
-  daemon с изолированным `LOCALAPPDATA`, проверяет все 34 команды по JSON-RPC
+  daemon с изолированным `LOCALAPPDATA`, проверяет все 35 команд по JSON-RPC
   (формы ответов, память round-trip, импорт с подтверждением, обучение, голос,
   отказ неизвестной команде и неверным аргументам). Живые `send_command` и
   `synthesize_speech` в тесте не вызываются: им нужны модель и Qwen-TTS.
@@ -169,7 +169,7 @@ Rust внутри себя.
 | `tasks` — Планировщик | `tasks`, `system_state` |
 | `monitoring` — Мониторинг | `telemetry`, `system_state` |
 | `events` — Журнал | `events` |
-| `memory` — Память | `memory_entries`, `memory_similar`, `memory_remember`, `memory_forget`, `memory_set_entry_disabled`, `memory_set_domain`, `memory_export_json`, `memory_import_json`, `memory_prune` |
+| `memory` — Память | `memory_entries`, `memory_similar`, `memory_remember`, `memory_forget`, `memory_set_entry_disabled`, `memory_set_domain`, `memory_export_json`, `memory_import_json`, `memory_prune`, `memory_duplicates` |
 | `voice` — Голос | `voice_settings`, `set_voice_setting`, `synthesize_speech`, `stop_speech` |
 | `learning` — Обучение | `learning_skills`, `learning_experiments`, `learning_candidates`, `learning_rules`, `learning_dataset`, `learning_skill_transition`, `learning_skill_rollback`, `learning_evaluate_rule` |
 | `vision` — Зрение | `system_state.vision` |

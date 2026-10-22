@@ -2289,6 +2289,54 @@ fn memory_export_json(desktop: &Arc<Desktop>) -> Result<String, String> {
         .map_err(|error| format!("Не удалось экспортировать память: {error}"))
 }
 
+/// Группа кандидатов-дубликатов (домен/значение и повторяющиеся id).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MemoryDedupGroupState {
+    domain: String,
+    value: String,
+    duplicates: Vec<i64>,
+}
+
+/// Отчёт о дубликатах: только показ, автоматического удаления нет.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MemoryDedupState {
+    entry_groups: Vec<MemoryDedupGroupState>,
+    note_groups: Vec<MemoryDedupGroupState>,
+    total_duplicates: usize,
+}
+
+/// Найти кандидатов на дубликаты (без удаления — решение за пользователем).
+fn memory_duplicates(desktop: &Arc<Desktop>) -> Result<MemoryDedupState, String> {
+    let db = alice_memory::MemoryDb::open(&desktop.memory_path)
+        .map_err(|error| format!("База памяти недоступна: {error}"))?;
+    let report = db
+        .find_duplicates()
+        .map_err(|error| format!("Не удалось построить отчёт о дубликатах: {error}"))?;
+    Ok(MemoryDedupState {
+        entry_groups: report
+            .entry_groups
+            .into_iter()
+            .map(|group| MemoryDedupGroupState {
+                domain: group.domain,
+                value: group.value,
+                duplicates: group.duplicates,
+            })
+            .collect(),
+        note_groups: report
+            .note_groups
+            .into_iter()
+            .map(|group| MemoryDedupGroupState {
+                domain: group.domain,
+                value: group.value,
+                duplicates: group.duplicates,
+            })
+            .collect(),
+        total_duplicates: report.total_duplicates,
+    })
+}
+
 fn memory_snapshot(path: &std::path::Path) -> MemoryState {
     let size_bytes = std::fs::metadata(path).ok().map(|metadata| metadata.len());
     match alice_memory::MemoryDb::open(path) {

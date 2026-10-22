@@ -130,10 +130,10 @@ fn array_len(value: &Value) -> usize {
 fn every_command_answers_over_json_rpc() {
     let mut daemon = Daemon::start();
 
-    // Служебный статус: ровно 34 команды.
+    // Служебный статус: ровно 35 команд.
     let status = daemon.ok("core_status", json!({}));
     assert_eq!(status["state"], "ready");
-    assert_eq!(array_len(&status["commands"]), 34);
+    assert_eq!(array_len(&status["commands"]), 35);
     assert_eq!(status["version"], env!("CARGO_PKG_VERSION"));
 
     // Снимки и журналы.
@@ -252,6 +252,12 @@ fn memory_commands_round_trip_on_isolated_storage() {
     let pruned = daemon.ok("memory_prune", json!({ "days": 3650 }));
     assert!(pruned["backupPath"].is_string());
     assert!(pruned["cutoffMs"].is_number());
+
+    // Отчёт о дубликатах: отчёт, а не удаление. На пустом хранилище — ноль.
+    let dedup = daemon.ok("memory_duplicates", json!({}));
+    assert_eq!(dedup["totalDuplicates"], 0);
+    assert!(dedup["entryGroups"].is_array());
+    assert!(dedup["noteGroups"].is_array());
 
     assert_eq!(daemon.ok("memory_forget", json!({ "id": id })), json!(true));
     assert_eq!(

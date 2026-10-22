@@ -111,6 +111,20 @@ export interface MemoryPruneReport {
   backupPath: string;
 }
 
+/** Группа кандидатов-дубликатов (отчёт, не удаление). */
+export interface MemoryDedupGroup {
+  domain: string;
+  value: string;
+  duplicates: number[];
+}
+
+/** Отчёт о дубликатах памяти: только показ, автоматического удаления нет. */
+export interface MemoryDedupReport {
+  entryGroups: MemoryDedupGroup[];
+  noteGroups: MemoryDedupGroup[];
+  totalDuplicates: number;
+}
+
 /** Событие из Sentinel-истории. */
 export interface SentinelEvent {
   id: number;
