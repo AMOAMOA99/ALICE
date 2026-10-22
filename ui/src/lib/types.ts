@@ -158,6 +158,14 @@ export interface TrainingCandidate {
   reason: string | null;
 }
 
+/** Готовая строка датасета. */
+export interface TrainingSample {
+  category: string;
+  key: string;
+  value: string;
+  source: string;
+}
+
 export interface MemoryStatus {
   status: Status;
   domains: number | null;

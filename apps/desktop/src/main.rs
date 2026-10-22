@@ -1234,6 +1234,31 @@ fn learning_candidates(state: State<'_, Arc<Desktop>>) -> Result<Vec<serde_json:
         .collect())
 }
 
+/// Готовый датасет (JSONL-строки собирает UI). Только по явному запросу.
+#[tauri::command]
+fn learning_dataset(
+    state: State<'_, Arc<Desktop>>,
+    limit: Option<usize>,
+) -> Result<Vec<serde_json::Value>, String> {
+    let desktop = state.inner();
+    let db = alice_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let limit = limit.unwrap_or(500).clamp(1, 5000);
+    let samples = db
+        .training_dataset(limit)
+        .map_err(|error| error.to_string())?;
+    Ok(samples
+        .into_iter()
+        .map(|sample| {
+            serde_json::json!({
+                "category": sample.category,
+                "key": sample.key,
+                "value": sample.value,
+                "source": sample.source,
+            })
+        })
+        .collect())
+}
+
 const MAX_SPEECH_CHUNKS: usize = 6;
 fn synthesize_chunks(
     primary: &Arc<dyn SpeechService>,
@@ -1350,7 +1375,8 @@ fn main() {
             sentinel_history,
             learning_skills,
             learning_experiments,
-            learning_candidates
+            learning_candidates,
+            learning_dataset
         ])
         .run(tauri::generate_context!());
 

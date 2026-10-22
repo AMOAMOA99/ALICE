@@ -889,6 +889,31 @@ export function LearningPage({ state }: { state: SystemState | null }) {
   useEffect(() => {
     loadLearning();
   }, [loadLearning]);
+  const [exporting, setExporting] = useState(false);
+  const readyTotal = (candidates ?? []).filter((candidate) => candidate.ready).length;
+  const exportDataset = () => {
+    setExporting(true);
+    bridge
+      .learningDataset(500)
+      .then((samples) => {
+        if (samples.length === 0) {
+          setLearningError("В датасете нет готовых записей.");
+          return;
+        }
+        const jsonl = samples.map((sample) => JSON.stringify(sample)).join("\n");
+        const url = URL.createObjectURL(
+          new Blob([jsonl], { type: "application/x-ndjson" }),
+        );
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = "alice-dataset.jsonl";
+        link.click();
+        URL.revokeObjectURL(url);
+        setLearningError(null);
+      })
+      .catch((cause) => setLearningError(messageOf(cause)))
+      .finally(() => setExporting(false));
+  };
   const candidateStats = new Map<string, { ready: number; total: number }>();
   for (const candidate of candidates ?? []) {
     const stats = candidateStats.get(candidate.category) ?? { ready: 0, total: 0 };
@@ -987,6 +1012,20 @@ export function LearningPage({ state }: { state: SystemState | null }) {
           title="Кандидаты в данные"
           icon={<Database size={16} />}
           className="span-2"
+          aside={
+            <button
+              className="button"
+              onClick={exportDataset}
+              disabled={exporting || readyTotal === 0}
+              title={
+                readyTotal === 0
+                  ? "Нет готовых записей"
+                  : `Скачать ${readyTotal} готовых записей в JSONL`
+              }
+            >
+              <Save size={13} /> {exporting ? "Экспорт…" : "Скачать JSONL"}
+            </button>
+          }
         >
           <div className="table-wrap">
             <table className="memory-table">

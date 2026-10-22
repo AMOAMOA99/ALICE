@@ -14,6 +14,7 @@ import type {
   LearningSkill,
   LearningExperiment,
   TrainingCandidate,
+  TrainingSample,
 } from "./types";
 
 // Оболочка Tauri внедряет __TAURI_INTERNALS__. В обычном браузере (vite dev)
@@ -68,6 +69,8 @@ export const bridge = {
     call<LearningExperiment[]>("learning_experiments"),
   learningCandidates: (): Promise<TrainingCandidate[]> =>
     call<TrainingCandidate[]>("learning_candidates"),
+  learningDataset: (limit = 500): Promise<TrainingSample[]> =>
+    call<TrainingSample[]>("learning_dataset", { limit }),
   memoryEntries: (options: {
     query?: string;
     category?: string;

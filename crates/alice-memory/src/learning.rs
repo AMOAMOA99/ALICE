@@ -556,6 +556,64 @@ impl MemoryDb {
     }
 }
 
+/// Готовая строка датасета (только по явному действию пользователя).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrainingSample {
+    /// Идентификатор записи.
+    pub id: i64,
+    /// Категория.
+    pub category: String,
+    /// Ключ.
+    pub key: String,
+    /// Значение.
+    pub value: String,
+    /// Источник.
+    pub source: String,
+}
+
+impl MemoryDb {
+    /// Датасет из готовых кандидатов, не больше `limit` строк.
+    ///
+    /// Отбор тот же, что у [`MemoryDb::training_candidates`]: факт от
+    /// пользователя без признаков чувствительных данных. Значения попадают
+    /// только в явно запрошенный экспорт, а не в списки.
+    ///
+    /// # Errors
+    /// Ошибка SQLite.
+    pub fn training_dataset(&self, limit: usize) -> Result<Vec<TrainingSample>, DbError> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, domain, key, value, source
+                 FROM memory_entries WHERE disabled = 0 ORDER BY domain, key",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok(TrainingSample {
+                    id: row.get(0)?,
+                    category: row.get(1)?,
+                    key: row.get(2)?,
+                    value: row.get(3)?,
+                    source: row.get(4)?,
+                })
+            })?;
+            let mut samples = Vec::new();
+            for row in rows {
+                let sample = row?;
+                if samples.len() >= limit {
+                    break;
+                }
+                if !sample.source.starts_with("user")
+                    || looks_sensitive(&sample.key)
+                    || looks_sensitive(&sample.value)
+                {
+                    continue;
+                }
+                samples.push(sample);
+            }
+            Ok(samples)
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -634,5 +692,11 @@ mod tests {
             hypothesis.verdict(),
             Err("источник не подтверждён пользователем")
         );
+
+        let dataset = db.training_dataset(10).unwrap();
+        assert_eq!(dataset.len(), 1);
+        assert_eq!(dataset[0].key, "theme");
+        assert_eq!(dataset[0].value, "dark");
+        assert!(db.training_dataset(0).unwrap().is_empty());
     }
 }
