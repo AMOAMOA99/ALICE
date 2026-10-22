@@ -1,4 +1,5 @@
 import {
+  Blocks,
   Brain,
   GraduationCap,
   LayoutDashboard,
@@ -17,7 +18,6 @@ export type SectionId =
   | "memory"
   | "voice"
   | "vision"
-  | "control"
   | "models"
   | "integrations"
   | "monitoring"
@@ -56,7 +56,10 @@ export const NAV_GROUPS: NavGroup[] = [
   },
   {
     title: "Приложение",
-    items: [{ id: "settings", label: "Настройки", icon: Settings }],
+    items: [
+      { id: "integrations", label: "Интеграции", icon: Blocks },
+      { id: "settings", label: "Настройки", icon: Settings },
+    ],
   },
 ];
 
@@ -70,7 +73,6 @@ export const SECTION_TITLES: Record<SectionId, string> = {
   memory: "Память",
   voice: "Голос",
   vision: "Зрение",
-  control: "Управление ПК",
   models: "Модели",
   integrations: "Интеграции",
   monitoring: "Мониторинг",
@@ -89,7 +91,6 @@ export const SECTION_SUBTITLES: Record<SectionId, string> = {
   memory: "Долговременная память A.L.I.C.E.",
   voice: "Синтез и распознавание речи",
   vision: "Машинное зрение и UI Automation",
-  control: "Управление приложениями и вводом",
   models: "Языковые модели и провайдеры",
   integrations: "Подключённые сервисы",
   monitoring: "Ресурсы компьютера",

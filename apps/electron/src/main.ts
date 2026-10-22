@@ -44,7 +44,7 @@ const PRELOAD = path.join(__dirname, "preload.js");
 const DEV_URL = process.env.ALICE_DEV_URL ?? null;
 /// Дымовой режим: окно загружается, печатается результат, процесс выходит.
 const SMOKE = process.argv.includes("--smoke");
-const SMOKE_TIMEOUT_MS = 30_000;
+const SMOKE_TIMEOUT_MS = 120_000;
 
 const CSP = [
   "default-src 'self'",
@@ -334,13 +334,14 @@ interface SmokeInfo {
   bridge?: boolean;
   core?: unknown;
   denied?: string | null;
+  walk?: { pages?: Array<{ name: string; nodes: number; error: string | null }>; failures?: string[] };
   title?: string;
   url?: string;
 }
 
 /// Дымовая проверка renderer: React смонтирован, preload-мост есть,
 /// неизвестная команда отклоняется, обращение к ещё не подключённому ядру
-/// даёт честную ошибку.
+/// даёт честную ошибку, а каждая страница открывается без ошибок моста.
 const SMOKE_SCRIPT = `(async () => {
   const rootNodes = document.getElementById("root")?.childElementCount ?? 0;
   const bridge = typeof window.alice?.invoke === "function";
@@ -359,11 +360,68 @@ const SMOKE_SCRIPT = `(async () => {
       denied = String(error?.message ?? error);
     }
   }
+
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const walk = { pages: [], failures: [] };
+  const readError = () => {
+    const alert = document.querySelector(".notice--error");
+    if (!alert) return null;
+    return (alert.textContent ?? "").trim().slice(0, 200) || "ошибка без текста";
+  };
+  const visit = async (name) => {
+    await sleep(600);
+    const content = document.getElementById("content");
+    const nodes = content ? content.querySelectorAll("*").length : 0;
+    const error = readError();
+    walk.pages.push({ name, nodes, error });
+    if (error) walk.failures.push(name + ": " + error);
+    if (nodes < 2) walk.failures.push(name + ": пустая страница");
+  };
+
+  if (bridge) {
+    for (const button of Array.from(document.querySelectorAll(".nav__item"))) {
+      const name = (button.textContent ?? "").trim() || "раздел";
+      button.click();
+      await visit(name);
+    }
+
+    const walkButtons = async (selector) => {
+      document.querySelector(".brand")?.click();
+      await sleep(500);
+      const total = document.querySelectorAll(selector).length;
+      for (let index = 0; index < total; index += 1) {
+        document.querySelector(".brand")?.click();
+        await sleep(400);
+        const target = document.querySelectorAll(selector)[index];
+        if (!target) {
+          walk.failures.push(selector + "[" + index + "]: кнопка исчезла");
+          continue;
+        }
+        const name =
+          (target.getAttribute("title") ||
+            target.getAttribute("aria-label") ||
+            selector) +
+          " #" +
+          (index + 1);
+        target.click();
+        await visit(name);
+      }
+    };
+
+    await walkButtons(".stat--button");
+    await walkButtons(".unavailable--button");
+    await walkButtons(".panel__open");
+
+    document.querySelector(".brand")?.click();
+    await sleep(400);
+  }
+
   return {
     rootNodes,
     bridge,
     core,
     denied,
+    walk,
     title: document.title,
     url: location.href,
   };
@@ -434,12 +492,20 @@ async function boot(): Promise<void> {
           const deniedOk =
             typeof info?.denied === "string" &&
             info.denied.includes("не разрешена");
-          const ok = rootNodes > 0 && Boolean(info?.bridge) && coreOk && deniedOk;
+          const walk = info?.walk;
+          const pages = walk?.pages ?? [];
+          const failures = walk?.failures ?? [];
+          const walkOk =
+            pages.length >= 18 &&
+            failures.length === 0 &&
+            pages.every((page) => page.nodes > 1 && page.error === null);
+          const ok =
+            rootNodes > 0 && Boolean(info?.bridge) && coreOk && deniedOk && walkOk;
           finishSmoke(
             ok,
             ok
-              ? "окно загружено, мост и IPC-контракт отвечают"
-              : "окно загружено, но проверка моста не прошла",
+              ? "окно загружено, мост, IPC и все страницы проверены"
+              : "окно загружено, но проверка моста или страниц не прошла",
             info,
           );
         })

@@ -113,6 +113,10 @@ async fn handle(desktop: Arc<alice_desktop_core::Desktop>, output: Output, line:
 }
 
 fn main() {
+    // stdout — только протокол: журнал ядра уходит в stderr, иначе его
+    // строки перемешаются с ответами JSON-RPC.
+    alice_core::logging::set_console(alice_core::logging::Console::Stderr);
+
     let runtime = match Runtime::new() {
         Ok(runtime) => runtime,
         Err(error) => {

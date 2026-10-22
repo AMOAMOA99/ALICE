@@ -217,8 +217,10 @@ dependencies = [
 name = "alice-core-daemon"
 version = "0.12.0"
 dependencies = [
+ "alice-core",
  "alice-desktop-core",
  "serde_json",
+ "tempfile",
  "tokio",
 ]
 

@@ -18,7 +18,6 @@ const ALL_SECTIONS: SectionId[] = [
   "memory",
   "voice",
   "vision",
-  "control",
   "models",
   "integrations",
   "monitoring",
@@ -38,6 +37,7 @@ describe("navigation", () => {
         "chat",
         "memory",
         "learning",
+        "integrations",
         "settings",
       ]);
       expect(new Set(items.map((item) => item.id)).size).toBe(items.length);

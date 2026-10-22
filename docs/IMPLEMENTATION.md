@@ -107,7 +107,7 @@ autonomy, memory, resources, tools, core}`; обратных зависимос�
   конфиги, а также egui-окно удаляются полностью (ADR-0021/0022). React-страницы
   могут быть перенесены в Electron renderer, но без Tauri-моста.
 
-### 4.1. Electron-оболочка (этап 13, подэтапы 1–5)
+### 4.1. Electron-оболочка (этап 13, подэтапы 1–6)
 
 Ядро вынесено из Tauri в независимый крейт `alice-desktop-core` и отдельный
 процесс `alice-core-daemon`. Tauri и Electron вызывают один и тот же
@@ -119,7 +119,9 @@ Rust внутри себя.
 - `apps/core-daemon` — JSON-RPC 2.0 поверх stdio: одна строка — запрос, одна
   строка — ответ; в stdout только протокол, диагностика в stderr. Запросы
   выполняются параллельно; при закрытии stdin ядро дожидается ответов и
-  выходит. Методы `core_status` и `core_shutdown` — служебные.
+  выходит. Методы `core_status` и `core_shutdown` — служебные. Журнал ядра
+  направляется в stderr явно (`alice_core::logging::set_console(Console::Stderr)`):
+  иначе консольный слой tracing писал в stdout и его строки попадали в протокол.
 - `apps/electron` — main + sandbox-preload; React-рендерер общий с Tauri.
   `main.ts` держит процесс ядра, `preload` отдаёт только `window.alice`
   (`invoke`, `coreStatus`, `version`).
@@ -147,8 +149,39 @@ Rust внутри себя.
   событию — падение процесса ядра; `Notification.isSupported()` проверяется;
 - `--smoke` — дымовой прогон: загружает окно и проверяет, что React смонтирован,
   мост есть, неизвестная команда отклонена, а `system_state` либо реально
-  отвечает, либо честно сообщает, что ядро не собрано; в отчёт входит
-  `shell: {tray, shortcut, notifications}`.
+  отвечает, либо честно сообщает, что ядро не собрано; затем обходит все
+  страницы (пункты навигации, плитки, карточки и панели Командного центра) и
+  падает, если страница пуста или показала `.notice--error`. В отчёт входит
+  `shell: {tray, shortcut, notifications}` и `walk: {pages, failures}`.
+- `apps/core-daemon/tests/parity.rs` — паритет команд: поднимает настоящий
+  daemon с изолированным `LOCALAPPDATA`, проверяет все 34 команды по JSON-RPC
+  (формы ответов, память round-trip, импорт с подтверждением, обучение, голос,
+  отказ неизвестной команде и неверным аргументам). Живые `send_command` и
+  `synthesize_speech` в тесте не вызываются: им нужны модель и Qwen-TTS.
+
+**Таблица паритета (этап 13, подэтап 6).** Tauri и Electron вызывают один
+`dispatch`; ниже — что именно запрашивает каждая страница.
+
+| Раздел (`SectionId`) | Команды и данные |
+|---|---|
+| `home` — Командный центр | `system_state`, `telemetry`, `events`, `tasks`, `media_now_playing`, `weather` |
+| `chat` — Диалог | `send_command`, `synthesize_speech`, `stop_speech` (голос) |
+| `tasks` — Планировщик | `tasks`, `system_state` |
+| `monitoring` — Мониторинг | `telemetry`, `system_state` |
+| `events` — Журнал | `events` |
+| `memory` — Память | `memory_entries`, `memory_similar`, `memory_remember`, `memory_forget`, `memory_set_entry_disabled`, `memory_set_domain`, `memory_export_json`, `memory_import_json`, `memory_prune` |
+| `voice` — Голос | `voice_settings`, `set_voice_setting`, `synthesize_speech`, `stop_speech` |
+| `learning` — Обучение | `learning_skills`, `learning_experiments`, `learning_candidates`, `learning_rules`, `learning_dataset`, `learning_skill_transition`, `learning_skill_rollback`, `learning_evaluate_rule` |
+| `vision` — Зрение | `system_state.vision` |
+| `models` — Модели | `system_state.ai` |
+| `integrations` — Интеграции | `system_state.integrations` |
+| `settings` — Настройки | `sentinel_history`, `sentinel_integrity`, `sentinel_policy`, `sentinel_defender`, `performance_metrics`, `system_state` |
+| `mail` / `calendar` / `notes` | нет команд: честная страница «Не подключено», без фиктивных данных |
+
+Всего 15 разделов; smoke открывает 20 экранов (6 пунктов навигации, 4 плитки,
+4 карточки, 6 панелей). Не вызывается ни одной страницей только
+`learning_record_experiment` — команда есть в контракте и parity-тесте, но
+кнопки в UI нет (общий пробел Tauri/Electron, закрывается этапом 18).
 
 ```powershell
 npm --prefix ui run build

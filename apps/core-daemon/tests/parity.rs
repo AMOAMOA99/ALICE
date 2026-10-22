@@ -1,0 +1,329 @@
+//! Паритет команд: каждая из 34 команд доступна через процесс ядра.
+//!
+//! Тест поднимает настоящий `alice-core-daemon` с изолированным `LOCALAPPDATA`
+//! и проверяет JSON-контракт: те же имена, те же аргументы `camelCase`, те же
+//! формы ответов и честные ошибки. Живые `send_command`/`synthesize_speech`
+//! здесь не вызываются: им нужны модель и Qwen-TTS — это проверяется отдельно.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::time::Duration;
+
+use serde_json::{json, Value};
+
+const CALL_TIMEOUT: Duration = Duration::from_secs(90);
+
+struct Daemon {
+    child: Child,
+    stdin: ChildStdin,
+    lines: Receiver<String>,
+    next_id: i64,
+    _dir: tempfile::TempDir,
+}
+
+impl Daemon {
+    fn start() -> Self {
+        let dir = tempfile::tempdir().expect("временный каталог");
+        let mut child = Command::new(env!("CARGO_BIN_EXE_alice-core-daemon"))
+            .env("LOCALAPPDATA", dir.path())
+            .env_remove("ALICE_MODEL_DIR")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("процесс ядра запускается");
+        let stdin = child.stdin.take().expect("stdin ядра");
+        let stdout = child.stdout.take().expect("stdout ядра");
+        let (sender, lines) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                if sender.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+
+        let daemon = Self {
+            child,
+            stdin,
+            lines,
+            next_id: 1,
+            _dir: dir,
+        };
+        let ready = daemon.read_line(Duration::from_secs(60));
+        assert!(
+            ready.contains("core_ready"),
+            "ядро не сообщило о готовности: {ready}"
+        );
+        daemon
+    }
+
+    fn read_line(&self, timeout: Duration) -> String {
+        self.lines
+            .recv_timeout(timeout)
+            .expect("ядро ответило вовремя")
+    }
+
+    fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let request = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params,
+        });
+        writeln!(self.stdin, "{request}").expect("запрос записан");
+        self.stdin.flush().expect("stdin сброшен");
+
+        loop {
+            let line = self.read_line(CALL_TIMEOUT);
+            let reply: Value = serde_json::from_str(&line).expect("ответ — JSON");
+            if reply.get("id").and_then(Value::as_i64) != Some(id) {
+                continue;
+            }
+            if let Some(error) = reply.get("error") {
+                return Err(error
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("ошибка без текста")
+                    .to_string());
+            }
+            return Ok(reply.get("result").cloned().unwrap_or(Value::Null));
+        }
+    }
+
+    fn ok(&mut self, method: &str, params: Value) -> Value {
+        match self.call(method, params) {
+            Ok(value) => value,
+            Err(error) => panic!("{method} вернула ошибку: {error}"),
+        }
+    }
+
+    fn err(&mut self, method: &str, params: Value) -> String {
+        match self.call(method, params) {
+            Ok(value) => panic!("{method} должна была отказать, вернула {value}"),
+            Err(error) => error,
+        }
+    }
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn array_len(value: &Value) -> usize {
+    value
+        .as_array()
+        .map(|items| items.len())
+        .unwrap_or_else(|| panic!("ожидался массив, получено {value}"))
+}
+
+#[test]
+fn every_command_answers_over_json_rpc() {
+    let mut daemon = Daemon::start();
+
+    // Служебный статус: ровно 34 команды.
+    let status = daemon.ok("core_status", json!({}));
+    assert_eq!(status["state"], "ready");
+    assert_eq!(array_len(&status["commands"]), 34);
+    assert_eq!(status["version"], env!("CARGO_PKG_VERSION"));
+
+    // Снимки и журналы.
+    let state = daemon.ok("system_state", json!({}));
+    assert_eq!(state["schemaVersion"], 1);
+    assert!(state["core"]["status"].is_string());
+    assert!(state["memory"]["domains"].is_number());
+    assert!(state["voice"]["engine"].is_string());
+    assert!(state["capturedAt"].is_number());
+
+    let telemetry = daemon.ok("telemetry", json!({}));
+    assert!(telemetry.is_null() || telemetry["capturedAt"].is_number());
+
+    assert!(daemon.ok("events", json!({ "limit": 5 })).is_array());
+    assert!(daemon.ok("tasks", json!({}))["items"].is_array());
+    assert!(daemon.ok("voice_settings", json!({}))["language"].is_string());
+    assert!(daemon
+        .ok("sentinel_history", json!({ "limit": 5 }))
+        .is_array());
+    assert!(daemon.ok("sentinel_integrity", json!({})).is_array());
+    assert!(daemon.ok("sentinel_defender", json!({}))["available"].is_boolean());
+    let policy = daemon.ok("sentinel_policy", json!({}));
+    assert!(policy["detectors"].is_number());
+    assert!(policy["policy"].is_array());
+
+    // Learning Core.
+    assert!(daemon.ok("learning_skills", json!({})).is_array());
+    assert!(daemon.ok("learning_experiments", json!({})).is_array());
+    assert!(daemon.ok("learning_candidates", json!({})).is_array());
+    assert!(daemon.ok("learning_rules", json!({})).is_array());
+    assert!(daemon
+        .ok("learning_dataset", json!({ "limit": 5 }))
+        .is_array());
+    assert!(daemon.ok("performance_metrics", json!({}))["points"].is_array());
+
+    // Медиа и погода: либо реальные данные, либо честный отказ.
+    let media = daemon.ok("media_now_playing", json!({}));
+    assert!(media.is_null() || media["title"].is_string());
+    let weather = daemon.ok("weather", json!({}));
+    assert_eq!(weather["status"], "unavailable");
+    assert!(weather["note"].is_string());
+
+    // Безопасная команда без моделей.
+    assert!(daemon.ok("stop_speech", json!({})).is_null());
+}
+
+#[test]
+fn memory_commands_round_trip_on_isolated_storage() {
+    let mut daemon = Daemon::start();
+
+    let entry = daemon.ok(
+        "memory_remember",
+        json!({ "category": "preferences", "key": "parity", "value": "ok" }),
+    );
+    let id = entry["id"].as_i64().expect("id записи");
+    assert_eq!(entry["source"], "command-center");
+    assert_eq!(entry["value"], "ok");
+
+    let found = daemon.ok("memory_entries", json!({ "query": "parity" }));
+    assert_eq!(array_len(&found), 1);
+    assert_eq!(found[0]["id"], json!(id));
+    assert!(daemon
+        .ok("memory_similar", json!({ "query": "parity" }))
+        .is_array());
+
+    assert_eq!(
+        daemon.ok(
+            "memory_set_entry_disabled",
+            json!({ "id": id, "disabled": true })
+        ),
+        json!(true)
+    );
+    assert_eq!(
+        array_len(&daemon.ok("memory_entries", json!({ "query": "parity" }))),
+        0
+    );
+    let hidden = daemon.ok(
+        "memory_entries",
+        json!({ "query": "parity", "includeDisabled": true }),
+    );
+    assert_eq!(array_len(&hidden), 1);
+    assert_eq!(hidden[0]["disabled"], json!(true));
+
+    assert_eq!(
+        daemon.ok(
+            "memory_set_domain",
+            json!({ "domain": "notes", "enabled": false })
+        ),
+        json!(true)
+    );
+    assert_eq!(
+        daemon.ok(
+            "memory_set_domain",
+            json!({ "domain": "notes", "enabled": true })
+        ),
+        json!(true)
+    );
+
+    let exported = daemon.ok("memory_export_json", json!({}));
+    let document = exported.as_str().expect("экспорт — строка JSON");
+    assert!(document.contains("parity"));
+
+    let report = daemon.ok(
+        "memory_import_json",
+        json!({ "json": document, "replace": false, "confirmReplace": false }),
+    );
+    assert_eq!(report["mode"], "merge");
+    assert!(report["backupPath"].is_string());
+
+    let refused = daemon.err(
+        "memory_import_json",
+        json!({ "json": document, "replace": true, "confirmReplace": false }),
+    );
+    assert!(refused.contains("подтвержд"), "ожидался отказ: {refused}");
+
+    let pruned = daemon.ok("memory_prune", json!({ "days": 3650 }));
+    assert!(pruned["backupPath"].is_string());
+    assert!(pruned["cutoffMs"].is_number());
+
+    assert_eq!(daemon.ok("memory_forget", json!({ "id": id })), json!(true));
+    assert_eq!(
+        array_len(&daemon.ok(
+            "memory_entries",
+            json!({ "query": "parity", "includeDisabled": true })
+        )),
+        0
+    );
+}
+
+#[test]
+fn learning_and_voice_commands_validate_their_input() {
+    let mut daemon = Daemon::start();
+
+    let experiment = daemon.ok(
+        "learning_record_experiment",
+        json!({
+            "hypothesis": "паритет",
+            "metric": "accuracy",
+            "baseline": 0.5,
+            "candidate": 0.7,
+            "higherIsBetter": true,
+            "minGain": 0.1,
+        }),
+    );
+    assert!(experiment["id"].is_string());
+    assert!(experiment["gain"].is_number());
+
+    let missing_skill = daemon.err(
+        "learning_skill_transition",
+        json!({ "id": "no-such-skill", "action": "test" }),
+    );
+    assert!(!missing_skill.is_empty());
+    let missing_rule = daemon.err("learning_evaluate_rule", json!({ "name": "no-such-rule" }));
+    assert!(!missing_rule.is_empty());
+
+    let changed = daemon.ok(
+        "set_voice_setting",
+        json!({ "key": "voice_language", "value": "ru" }),
+    );
+    assert_eq!(changed["language"], "ru");
+    let restored = daemon.ok(
+        "set_voice_setting",
+        json!({ "key": "voice_language", "value": "auto" }),
+    );
+    assert_eq!(restored["language"], "auto");
+    let invalid = daemon.err(
+        "set_voice_setting",
+        json!({ "key": "voice_language", "value": "de" }),
+    );
+    assert!(
+        invalid.contains("auto"),
+        "ожидался список языков: {invalid}"
+    );
+}
+
+#[test]
+fn protocol_rejects_unknown_commands_and_bad_arguments() {
+    let mut daemon = Daemon::start();
+
+    let unknown = daemon.err("rm_rf", json!({}));
+    assert!(unknown.contains("Неизвестная команда"), "{unknown}");
+
+    let bad_type = daemon.err("memory_forget", json!({ "id": "nope" }));
+    assert!(bad_type.contains("id"), "{bad_type}");
+
+    // send_command без текста обязан отказать до вызова модели.
+    let missing = daemon.err("send_command", json!({}));
+    assert!(missing.contains("text"), "{missing}");
+
+    // Неизвестное имя метода не должно выглядеть успехом.
+    let bad_method = daemon.err("weather_now", json!({}));
+    assert!(bad_method.contains("Неизвестная команда"), "{bad_method}");
+}

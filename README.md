@@ -89,8 +89,14 @@ npm --prefix apps/electron run smoke   # дымовой прогон без по
 запрещены. Трей: открыть/свернуть окно и выход; `Ctrl+Alt+A` — показать/скрыть
 окно (голосовая клавиша `Ctrl+Alt+Space` остаётся за ядром).
 
+`npm --prefix apps/electron run smoke` не только проверяет мост, но и обходит
+все разделы интерфейса; пустая страница или `.notice--error` считаются
+провалом.
+
 Полный набор тестов — `cargo test --workspace --locked`; фактический прогон:
-**859 passed, 0 failed, 5 ignored** (87 наборов; см. `docs/STATUS.md`).
+**863 passed, 0 failed, 5 ignored**, `EXIT=0` (см. `docs/STATUS.md`).
+Паритет команд Electron/Tauri — `cargo test -p alice-core-daemon --test parity`
+(поднимает настоящий daemon с изолированным `LOCALAPPDATA`).
 Точечные прогоны:
 
 ```powershell
