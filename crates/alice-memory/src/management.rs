@@ -396,6 +396,29 @@ impl MemoryDb {
         self.import_snapshot(&snapshot, mode)
     }
 
+    /// Импортировать память с явным подтверждением разрушающего режима.
+    ///
+    /// `ImportMode::Replace` стирает текущее содержимое доменов. Чтобы защитить
+    /// память от случайной перезаписи (например, из UI), этот метод требует
+    /// `confirmed = true` для `Replace`. Для `Merge` подтверждение не требуется.
+    ///
+    /// # Errors
+    /// `DbError::Logic`, если `Replace` без подтверждения; иначе как у
+    /// [`MemoryDb::import_json`].
+    pub fn import_json_confirmed(
+        &self,
+        json: &str,
+        mode: ImportMode,
+        confirmed: bool,
+    ) -> Result<ImportReport, DbError> {
+        if mode == ImportMode::Replace && !confirmed {
+            return Err(DbError::Logic(
+                "импорт в режиме Replace требует явного подтверждения (confirmed = true)".into(),
+            ));
+        }
+        self.import_json(json, mode)
+    }
+
     /// Удалить исторические записи старше `cutoff_ms`.
     ///
     /// Предпочтения, правила и заметки не затрагиваются: очищаются только
@@ -905,6 +928,31 @@ mod tests {
             target.stats(crate::stats::SCOPE_TOOL).unwrap()[0].successes,
             1
         );
+    }
+
+    #[test]
+    fn replace_import_requires_confirmation() {
+        let db = MemoryDb::open_in_memory().unwrap();
+        db.remember(CATEGORY_PREFERENCES, "keep", "value", "test")
+            .unwrap();
+        let json = db.export_json().unwrap();
+
+        // Replace без подтверждения — отказ, данные целы.
+        let err = db
+            .import_json_confirmed(&json, ImportMode::Replace, false)
+            .unwrap_err();
+        assert!(err.to_string().contains("подтверждения"));
+        assert_eq!(db.entries(None, true).unwrap().len(), 1);
+
+        // Merge не требует подтверждения.
+        assert!(db
+            .import_json_confirmed(&json, ImportMode::Merge, false)
+            .is_ok());
+
+        // Replace с подтверждением — работает.
+        assert!(db
+            .import_json_confirmed(&json, ImportMode::Replace, true)
+            .is_ok());
     }
 
     #[test]
