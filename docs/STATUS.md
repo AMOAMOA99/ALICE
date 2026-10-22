@@ -259,6 +259,9 @@ Ignored — ручные/средовые сценарии: бенчмарк FTS
     false_positive/pending, `false_positive_rate`); оператор помечает
     срабатывание ложным через `mark_false_positive`. 30 unit по alice-events,
     clippy чисто.
+20. **Дедупликация памяти:** `MemoryDb::find_duplicates()` → `DedupReport`
+    (повторные факты под разными ключами, дубликаты заметок; без авто-
+    удаления). 41 unit по alice-memory, clippy чисто.
 
 ## 7. Что НЕ проверено
 

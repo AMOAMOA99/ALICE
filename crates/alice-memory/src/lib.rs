@@ -50,8 +50,8 @@ pub use long_term::{
     CATEGORY_RULES,
 };
 pub use management::{
-    DomainOverview, ImportMode, ImportReport, MemorySnapshot, Note, RetentionReport, SettingPair,
-    SNAPSHOT_FORMAT,
+    DedupGroup, DedupReport, DomainOverview, ImportMode, ImportReport, MemorySnapshot, Note,
+    RetentionReport, SettingPair, SNAPSHOT_FORMAT,
 };
 pub use short_term::{ShortTermMemory, Turn, TurnRole};
 pub use stats::{

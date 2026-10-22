@@ -565,6 +565,103 @@ impl MemoryDb {
         tx.commit()?;
         Ok(report)
     }
+
+    /// Найти кандидатов на дубликаты в памяти.
+    ///
+    /// Это **отчёт**, а не автоматическое удаление: Guard-style правило —
+    /// ничего не стирать без подтверждения. Дубликатами считаются:
+    /// - записи с одинаковым доменом и нормализованным значением, но разными
+    ///   ключами (повторный факт);
+    /// - заметки с одинаковой нормализованной парой «заголовок + текст».
+    ///
+    /// # Errors
+    /// Ошибка SQLite.
+    pub fn find_duplicates(&self) -> Result<DedupReport, DbError> {
+        let entries = self.entries(None, true)?;
+        let mut entry_groups: std::collections::BTreeMap<(String, String), Vec<i64>> =
+            std::collections::BTreeMap::new();
+        for e in &entries {
+            // Записи с одним ключом не могут дублироваться (UNIQUE(domain,key));
+            // ищем повторные факты под разными ключами.
+            entry_groups
+                .entry((e.category.clone(), normalize_text(&e.value)))
+                .or_default()
+                .push(e.id);
+        }
+        let entry_groups: Vec<DedupGroup> = entry_groups
+            .into_iter()
+            .filter(|(_, ids)| ids.len() > 1)
+            .map(|((domain, value), duplicates)| DedupGroup {
+                domain,
+                value,
+                duplicates,
+            })
+            .collect();
+
+        let notes = self.notes(true)?;
+        let mut note_groups: std::collections::BTreeMap<(String, String), Vec<i64>> =
+            std::collections::BTreeMap::new();
+        for n in &notes {
+            note_groups
+                .entry((normalize_text(&n.title), normalize_text(&n.body)))
+                .or_default()
+                .push(n.id);
+        }
+        let note_groups: Vec<DedupGroup> = note_groups
+            .into_iter()
+            .filter(|(_, ids)| ids.len() > 1)
+            .map(|((title, body), duplicates)| DedupGroup {
+                domain: title,
+                value: body,
+                duplicates,
+            })
+            .collect();
+
+        let total_duplicates = entry_groups
+            .iter()
+            .map(|g| g.duplicates.len().saturating_sub(1))
+            .chain(
+                note_groups
+                    .iter()
+                    .map(|g| g.duplicates.len().saturating_sub(1)),
+            )
+            .sum();
+        Ok(DedupReport {
+            entry_groups,
+            note_groups,
+            total_duplicates,
+        })
+    }
+}
+
+/// Нормализация текста для сравнения: строчные, схлопывание пробелов.
+fn normalize_text(text: &str) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+/// Группа кандидатов-дубликатов.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DedupGroup {
+    /// Домен/заголовок группы.
+    pub domain: String,
+    /// Значение/текст группы.
+    pub value: String,
+    /// Идентификаторы записей/заметок.
+    pub duplicates: Vec<i64>,
+}
+
+/// Отчёт о дубликатах (без автоматического удаления).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DedupReport {
+    /// Группы дублирующихся записей памяти.
+    pub entry_groups: Vec<DedupGroup>,
+    /// Группы дублирующихся заметок.
+    pub note_groups: Vec<DedupGroup>,
+    /// Общее число лишних копий (группа из n → n−1 дубль).
+    pub total_duplicates: usize,
 }
 
 #[cfg(test)]
@@ -604,6 +701,44 @@ mod tests {
         assert_eq!(prefs.count, 1);
         let notes = ov.iter().find(|d| d.domain == "notes").unwrap();
         assert_eq!(notes.count, 1);
+    }
+
+    #[test]
+    fn dedup_finds_repeated_facts_and_notes_without_deleting() {
+        let db = MemoryDb::open_in_memory().unwrap();
+        // Повторные факты под разными ключами (одинаковое значение).
+        db.remember(CATEGORY_PREFERENCES, "city_a", "Москва", "test")
+            .unwrap();
+        db.remember(CATEGORY_PREFERENCES, "city_b", "  москва ", "test")
+            .unwrap();
+        db.remember(CATEGORY_PREFERENCES, "unique", "значение", "test")
+            .unwrap();
+        // Дубликат заметки.
+        db.add_note("Заголовок", "текст заметки", "test").unwrap();
+        db.add_note("  заголовок ", "Текст заметки", "test")
+            .unwrap();
+        db.add_note("другая", "заметка", "test").unwrap();
+
+        let report = db.find_duplicates().unwrap();
+        // Одна группа записей (город) + одна группа заметок.
+        assert!(!report.entry_groups.is_empty());
+        assert!(!report.note_groups.is_empty());
+        assert!(report.total_duplicates >= 2);
+        // Ничего не удалено.
+        assert_eq!(db.entries(None, true).unwrap().len(), 3);
+        assert_eq!(db.notes(true).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn dedup_reports_empty_for_unique_data() {
+        let db = MemoryDb::open_in_memory().unwrap();
+        db.remember(CATEGORY_PREFERENCES, "a", "1", "test").unwrap();
+        db.remember(CATEGORY_PREFERENCES, "b", "2", "test").unwrap();
+        db.add_note("один", "раз", "test").unwrap();
+        let report = db.find_duplicates().unwrap();
+        assert!(report.entry_groups.is_empty());
+        assert!(report.note_groups.is_empty());
+        assert_eq!(report.total_duplicates, 0);
     }
 
     #[test]
