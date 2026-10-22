@@ -1789,14 +1789,31 @@ fn memory_entries_from_db(
     limit: usize,
 ) -> Result<Vec<MemoryEntryState>, String> {
     let category = category.filter(|value| !value.trim().is_empty());
-    let entries = db
-        .entries(category, include_disabled)
-        .map_err(|error| format!("Записи памяти: {error}"))?;
     let needle = query.unwrap_or_default().trim().to_lowercase();
+    // С непустым запросом работает FTS5 (префиксы слов). Отключённые записи
+    // остаются доступны только явным переключателем и ищутся подстрокой.
+    let (entries, prefiltered) = if needle.is_empty() || include_disabled {
+        (
+            db.entries(category, include_disabled)
+                .map_err(|error| format!("Записи памяти: {error}"))?,
+            false,
+        )
+    } else {
+        (
+            db.search(&needle, 500)
+                .map_err(|error| format!("Поиск по памяти: {error}"))?,
+            true,
+        )
+    };
     let mut items: Vec<MemoryEntryState> = entries
         .into_iter()
+        .filter(|entry| match category {
+            Some(value) => entry.category == value,
+            None => true,
+        })
         .filter(|entry| {
-            needle.is_empty()
+            prefiltered
+                || needle.is_empty()
                 || entry.key.to_lowercase().contains(&needle)
                 || entry.value.to_lowercase().contains(&needle)
                 || entry.source.to_lowercase().contains(&needle)

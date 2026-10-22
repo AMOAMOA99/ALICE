@@ -31,6 +31,7 @@ pub mod evaluation;
 pub mod learning;
 pub mod long_term;
 pub mod management;
+pub mod search;
 pub mod short_term;
 pub mod stats;
 

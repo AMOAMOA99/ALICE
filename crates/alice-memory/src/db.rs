@@ -15,7 +15,7 @@ use std::sync::{Mutex, MutexGuard};
 use rusqlite::{Connection, OptionalExtension};
 
 /// Текущая версия схемы (последняя применённая миграция).
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 /// Сколько резервных копий хранится (старые вытесняются).
 pub const MAX_BACKUPS: usize = 5;
@@ -259,6 +259,37 @@ CREATE TABLE IF NOT EXISTS learning_experiments (
     decision          TEXT NOT NULL,
     created_at_ms     INTEGER NOT NULL
 );
+"#,
+        },
+        Migration {
+            version: 3,
+            sql: r#"
+-- Полнотекстовый поиск по памяти (FTS5). Внешнее содержимое — memory_entries,
+-- синхронизация триггерами.
+CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(
+    key, value, domain, source,
+    content='memory_entries',
+    content_rowid='id'
+);
+
+CREATE TRIGGER IF NOT EXISTS memory_entries_ai AFTER INSERT ON memory_entries BEGIN
+    INSERT INTO memory_fts(rowid, key, value, domain, source)
+    VALUES (new.id, new.key, new.value, new.domain, new.source);
+END;
+
+CREATE TRIGGER IF NOT EXISTS memory_entries_ad AFTER DELETE ON memory_entries BEGIN
+    INSERT INTO memory_fts(memory_fts, rowid, key, value, domain, source)
+    VALUES ('delete', old.id, old.key, old.value, old.domain, old.source);
+END;
+
+CREATE TRIGGER IF NOT EXISTS memory_entries_au AFTER UPDATE ON memory_entries BEGIN
+    INSERT INTO memory_fts(memory_fts, rowid, key, value, domain, source)
+    VALUES ('delete', old.id, old.key, old.value, old.domain, old.source);
+    INSERT INTO memory_fts(rowid, key, value, domain, source)
+    VALUES (new.id, new.key, new.value, new.domain, new.source);
+END;
+
+INSERT INTO memory_fts(memory_fts) VALUES('rebuild');
 "#,
         },
     ]
