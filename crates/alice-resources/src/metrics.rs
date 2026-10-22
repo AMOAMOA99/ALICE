@@ -88,6 +88,9 @@ pub struct MetricsLedger {
 }
 
 impl MetricsLedger {
+    /// Предел числа точек: книга не растёт бесконечно за долгую сессию.
+    pub const MAX_POINTS: usize = 512;
+
     /// Пустая книга.
     pub fn new() -> Self {
         Self::default()
@@ -100,9 +103,15 @@ impl MetricsLedger {
     }
 
     /// Записать реальное измерение точки.
+    ///
+    /// При переполнении удаляются самые старые точки (ограниченная память).
     pub fn record(&self, kind: MeasurePointKind) -> MeasurePoint {
         let p = MeasurePoint::measure_now(kind);
-        self.lock().push(p.clone());
+        let mut points = self.lock();
+        if points.len() >= Self::MAX_POINTS {
+            points.remove(0);
+        }
+        points.push(p.clone());
         p
     }
 
@@ -173,6 +182,24 @@ mod tests {
         let pts = ledger.snapshot();
         assert_eq!(pts[0].kind, MeasurePointKind::Startup);
         assert_eq!(pts[2].kind, MeasurePointKind::MultiTask);
+    }
+
+    #[test]
+    fn ledger_is_bounded_for_long_sessions() {
+        let ledger = MetricsLedger::new();
+        for index in 0..MetricsLedger::MAX_POINTS + 8 {
+            ledger.record(if index % 2 == 0 {
+                MeasurePointKind::Idle
+            } else {
+                MeasurePointKind::VoiceInput
+            });
+        }
+        assert_eq!(ledger.len(), MetricsLedger::MAX_POINTS);
+        // Последняя запись остаётся в книге, самые старые вытесняются.
+        assert_eq!(
+            ledger.snapshot().last().map(|point| point.kind),
+            Some(MeasurePointKind::VoiceInput)
+        );
     }
 
     #[test]
