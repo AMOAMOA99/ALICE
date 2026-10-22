@@ -26,9 +26,9 @@ use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
     eConsole, eRender, waveInAddBuffer, waveInClose, waveInGetDevCapsW, waveInGetNumDevs,
     waveInOpen, waveInPrepareHeader, waveInReset, waveInStart, waveInStop, waveInUnprepareHeader,
-    IMMDeviceEnumerator, MMDeviceEnumerator, PlaySoundW, CALLBACK_EVENT, HWAVEIN, SND_ASYNC,
-    SND_MEMORY, SND_NODEFAULT, SND_PURGE, WAVEFORMATEX, WAVEHDR, WAVEINCAPSW, WAVE_FORMAT_PCM,
-    WAVE_MAPPER, WHDR_DONE,
+    waveOutGetDevCapsW, waveOutGetNumDevs, IMMDeviceEnumerator, MMDeviceEnumerator, PlaySoundW,
+    CALLBACK_EVENT, HWAVEIN, SND_ASYNC, SND_MEMORY, SND_NODEFAULT, SND_PURGE, WAVEFORMATEX,
+    WAVEHDR, WAVEINCAPSW, WAVEOUTCAPSW, WAVE_FORMAT_PCM, WAVE_MAPPER, WHDR_DONE,
 };
 use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
 use windows::Win32::System::Com::{
@@ -57,7 +57,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::error::{PlatformError, Result};
 use crate::traits::{
     AudioCapture, AudioChunk, HotkeyModifiers, HotkeyRegistration, HotkeySpec, InputDevice,
-    MonitorInfo, PcmFormat, SpeechVoice, WindowState,
+    MonitorInfo, OutputDevice, PcmFormat, SpeechVoice, WindowState,
 };
 
 /// Сколько окон просматривать не больше (защита от бесконечного перебора).
@@ -924,6 +924,37 @@ impl Drop for WaveInCapture {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+/// Перечислить выходные аудиоустройства (для воспроизведения речи).
+pub fn output_devices() -> Result<Vec<OutputDevice>> {
+    let count = unsafe { waveOutGetNumDevs() };
+    let mut devices = Vec::new();
+    for id in 0..count {
+        let mut caps = WAVEOUTCAPSW::default();
+        let code = unsafe {
+            waveOutGetDevCapsW(
+                id as usize,
+                &mut caps,
+                std::mem::size_of::<WAVEOUTCAPSW>() as u32,
+            )
+        };
+        if code != 0 {
+            continue;
+        }
+        let name = unsafe { std::ptr::read_unaligned(std::ptr::addr_of!(caps.szPname)) };
+        let name = utf16_to_string(&name);
+        devices.push(OutputDevice {
+            id: id.to_string(),
+            name: if name.is_empty() {
+                format!("выходное устройство #{id}")
+            } else {
+                name
+            },
+            is_default: id == 0,
+        });
+    }
+    Ok(devices)
 }
 
 /// Перечислить входные аудиоустройства.

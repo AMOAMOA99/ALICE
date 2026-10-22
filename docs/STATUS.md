@@ -250,6 +250,11 @@ Ignored — ручные/средовые сценарии: бенчмарк FTS
     затем честный `GiveUp` с причиной. `OutputDevice` + `SpeechService::output_devices`
     (контракт; маршрутизация воспроизведения на устройство ещё не подключена).
     Прогон: 79 unit по alice-voice, clippy чисто.
+18. **Перечисление устройств вывода:** `Win32::output_devices()` использует
+    `waveOutGetNumDevs`/`waveOutGetDevCapsW`; подключено к `WinRtSpeechService`.
+    Тест `output_devices_are_enumerated_honestly` (122 unit по alice-platform,
+    clippy чисто). Маршрутизация воспроизведения на выбранное устройство — ещё
+    не реализована.
 
 ## 7. Что НЕ проверено
 

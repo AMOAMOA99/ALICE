@@ -389,6 +389,27 @@ mod tests {
     }
 
     #[test]
+    fn output_devices_are_enumerated_honestly() {
+        bounded(
+            "выходные устройства",
+            Duration::from_secs(10),
+            || {
+                // Честный прогон: либо устройства есть (список непуст), либо
+                // машина без устройств вывода — пустой список, но не ошибка.
+                let devices = win32::output_devices().expect("перечисление выходных устройств");
+                // Первое устройство (id=0) — по умолчанию.
+                for device in &devices {
+                    assert!(!device.id.is_empty());
+                    assert!(!device.name.is_empty());
+                }
+                if !devices.is_empty() {
+                    assert!(devices.iter().any(|device| device.is_default));
+                }
+            },
+        );
+    }
+
+    #[test]
     fn hotkey_registration_is_real_and_released_on_drop() {
         bounded(
             "горячая клавиша",

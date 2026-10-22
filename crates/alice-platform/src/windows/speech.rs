@@ -56,6 +56,10 @@ impl SpeechService for WinRtSpeechService {
         win32::speech_voices()
     }
 
+    fn output_devices(&self) -> Result<Vec<crate::traits::OutputDevice>> {
+        win32::output_devices()
+    }
+
     fn synthesize(&self, request: &SpeechRequest) -> Result<Vec<u8>> {
         request.validate()?;
         win32::synthesize_speech(
