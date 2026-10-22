@@ -727,4 +727,33 @@ mod tests {
         }
         assert!(Domain::parse("unknown").is_err());
     }
+
+    #[test]
+    fn open_rejects_garbage_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("broken.sqlite");
+        std::fs::write(&path, b"this is not a sqlite database").unwrap();
+        assert!(
+            MemoryDb::open(&path).is_err(),
+            "повреждённый файл — ошибка, а не паника"
+        );
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn repeated_open_close_releases_file_handles() {
+        let tmp = tempfile::tempdir().unwrap();
+        for index in 0..30 {
+            let path = tmp.path().join(format!("memory-{index}.sqlite"));
+            {
+                let db = MemoryDb::open(&path).unwrap();
+                db.set_setting("k", "v").unwrap();
+                assert_eq!(db.get_setting("k").unwrap().as_deref(), Some("v"));
+            }
+            // На Windows открытый файл удалить нельзя: успешное удаление
+            // доказывает, что соединение и хендлы освобождены.
+            std::fs::remove_file(&path)
+                .unwrap_or_else(|error| panic!("файл {index} не освобождён: {error}"));
+        }
+    }
 }

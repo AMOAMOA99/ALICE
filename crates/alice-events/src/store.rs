@@ -326,4 +326,31 @@ mod tests {
         store.clear().unwrap();
         assert_eq!(store.count().unwrap(), 0);
     }
+
+    /// Нагрузочный прогон квоты (Этап 12): 20 000 вставок при квоте 1 000.
+    /// `cargo test -p alice-events load_quota -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "нагрузочный прогон"]
+    fn load_quota_keeps_store_bounded() {
+        use std::time::Instant;
+
+        const TOTAL: u64 = 20_000;
+        const QUOTA: u64 = 1_000;
+        let mut store = EventStore::open_in_memory(QUOTA, None).expect("store");
+        let started = Instant::now();
+        for id in 1..=TOTAL {
+            store
+                .push(&event(id, id * 1000, EventKind::ModuleReady, "load"))
+                .unwrap();
+        }
+        let elapsed = started.elapsed();
+        assert_eq!(store.count().unwrap(), QUOTA);
+        assert_eq!(store.stats().pruned, TOTAL - QUOTA);
+        assert_eq!(store.recent(1).unwrap()[0].id, TOTAL);
+        println!(
+            "=== event store load: {TOTAL} вставок за {:?} ({:.0} соб/с), осталось {QUOTA} ===",
+            elapsed,
+            TOTAL as f64 / elapsed.as_secs_f64()
+        );
+    }
 }
