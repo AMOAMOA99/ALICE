@@ -3606,3 +3606,354 @@ a {
   border-radius: 7px;
   font-size: 10.5px;
 }
+
+/* ---------- Оформление: настройки интерфейса ---------- */
+/* data-атрибуты выставляет useUiPreferences; значения по умолчанию — tokens.css. */
+
+html[data-accent="indigo"] {
+  --violet: #6366f1;
+  --violet-bright: #818cf8;
+  --indigo: #4f46e5;
+  --accent-soft: rgba(99, 102, 241, 0.16);
+  --accent-line: rgba(99, 102, 241, 0.42);
+}
+
+html[data-accent="cyan"] {
+  --violet: #0ea5e9;
+  --violet-bright: #38bdf8;
+  --indigo: #0284c7;
+  --accent-soft: rgba(14, 165, 233, 0.16);
+  --accent-line: rgba(14, 165, 233, 0.42);
+}
+
+html[data-glow="off"] .hero {
+  box-shadow: var(--shadow-panel);
+}
+
+html[data-glow="off"] .panel {
+  box-shadow: none;
+}
+
+html[data-glow="off"] .core__halo {
+  opacity: 0.32;
+  animation: none;
+}
+
+html[data-glow="off"] .core__scp,
+html[data-glow="off"] .core__scp-gear,
+html[data-glow="off"] .core__scp-arrow,
+html[data-glow="off"] .core__scp-iris,
+html[data-glow="off"] .core__scp-eye-outline {
+  filter: none;
+}
+
+html[data-glow="strong"] .hero {
+  box-shadow: var(--shadow-panel), 0 0 110px rgba(139, 92, 246, 0.3);
+}
+
+html[data-glow="strong"] .core__scp {
+  filter: drop-shadow(0 0 34px rgba(139, 92, 246, 0.62));
+}
+
+html[data-glow="strong"] .panel {
+  box-shadow: 0 16px 44px rgba(0, 0, 0, 0.26), 0 0 40px rgba(139, 92, 246, 0.06);
+}
+
+html[data-transparency="off"] {
+  --panel: #0f0f18;
+  --panel-strong: #14141f;
+}
+
+html[data-transparency="off"] .sidebar,
+html[data-transparency="off"] .topbar {
+  backdrop-filter: none;
+  background: #08080e;
+}
+
+html[data-transparency="off"] .panel {
+  background: #0f0f18;
+}
+
+html[data-transparency="off"] .panel--quiet {
+  background: #0c0c14;
+}
+
+html[data-transparency="off"] .hero {
+  background: linear-gradient(150deg, #141222, #0a0a11);
+}
+
+html[data-density="compact"] .content {
+  padding: 14px 22px 40px;
+}
+
+html[data-density="compact"] .center,
+html[data-density="compact"] .stack,
+html[data-density="compact"] .page-grid,
+html[data-density="compact"] .grid {
+  gap: 12px;
+}
+
+html[data-density="compact"] .hero {
+  padding: 16px 18px;
+}
+
+html[data-density="compact"] .panel__head {
+  padding: 10px 13px 0;
+}
+
+html[data-density="compact"] .panel__body {
+  padding: 9px 13px 12px;
+}
+
+html[data-density="compact"] .stat {
+  padding: 9px 11px;
+}
+
+/* Ручное отключение анимаций (настройка интерфейса). */
+html[data-motion="off"] *,
+html[data-motion="off"] *::before,
+html[data-motion="off"] *::after {
+  animation: none !important;
+  transition: none !important;
+}
+
+/* ---------- Ядро: живые состояния ---------- */
+
+.core--listening .core__scp {
+  animation-duration: 2.4s;
+}
+
+.core--listening .core__scan {
+  opacity: 0.55;
+}
+
+.core--listening .core__halo {
+  animation-duration: 2.6s;
+}
+
+.core--thinking .core__scan {
+  opacity: 1;
+}
+
+.core--thinking .core__scan::after {
+  animation-duration: 1.1s;
+}
+
+.core--thinking .core__scp {
+  animation-duration: 1.5s;
+}
+
+.core--thinking .core__scp-gear-spin {
+  animation-duration: 12s;
+}
+
+.core--thinking .core__scp-orbit {
+  animation-duration: 6s;
+}
+
+.core--speaking .core__scp {
+  animation-duration: 1.1s;
+}
+
+.core--speaking .core__halo {
+  animation-duration: 1.2s;
+}
+
+.core--executing .core__scan {
+  opacity: 0.8;
+}
+
+.core--executing .core__scp-orbit {
+  animation-duration: 4s;
+}
+
+.core--paused .core__stage * {
+  animation-play-state: paused !important;
+}
+
+.core--paused .core__scp {
+  opacity: 0.72;
+}
+
+/* ---------- Модули: компактный обзор подсистем ---------- */
+
+.modules {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.module {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: rgba(255, 255, 255, 0.02);
+  color: var(--text);
+  text-align: left;
+}
+
+.module:hover {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+
+.module__text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.module__text strong {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.module__text small {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 10.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.module__chevron {
+  flex: none;
+  color: var(--faint);
+}
+
+/* ---------- Настройки интерфейса ---------- */
+
+.prefs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 12px;
+}
+
+.pref {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+}
+
+.pref > span {
+  color: var(--text-soft);
+  font-weight: 600;
+}
+
+.pref select {
+  padding: 7px 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: rgba(12, 12, 20, 0.9);
+  color: var(--text);
+}
+
+.pref small {
+  color: var(--muted);
+  font-size: 10.5px;
+}
+
+.pref--check > span {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.prefs__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-top: 14px;
+}
+
+@media (max-width: 760px) {
+  .modules {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ---------- Hero: текущее медиа и погода ---------- */
+.hero__live {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.livecard {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: rgba(255, 255, 255, 0.022);
+  color: var(--text);
+  text-align: left;
+}
+
+.livecard:hover {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+
+.livecard__icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--violet-bright);
+}
+
+.livecard__text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 0;
+  min-width: 0;
+}
+
+.livecard__text small {
+  color: var(--muted);
+  font-size: 9.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.livecard__text strong {
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.livecard__state {
+  flex: none;
+  overflow: hidden;
+  max-width: 96px;
+  color: var(--faint);
+  font-size: 10.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 760px) {
+  .hero__live {
+    grid-template-columns: 1fr;
+  }
+}

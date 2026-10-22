@@ -19,13 +19,16 @@ import {
 } from "lucide-react";
 import type { ChatState } from "../hooks/useChat";
 import type { VoiceController } from "../hooks/useVoice";
-import { useNow, usePolled } from "../hooks/usePolled";
+import { usePolled } from "../hooks/usePolled";
 import {
+  aiModeLabel,
   clockTime,
+  engineLabel,
   gib,
   pct,
   ratio,
   statusLabel,
+  taskStateLabel,
   uptime,
 } from "../lib/format";
 import type {
@@ -42,6 +45,7 @@ import { Gauge } from "../components/Gauge";
 import { NeuralCore, type CoreVisual } from "../components/NeuralCore";
 import { Panel, StatusPill } from "../components/Panel";
 import { StatTile } from "../components/StatTile";
+import { SubsystemOverview } from "../components/SubsystemOverview";
 import { UnavailableCard } from "../components/UnavailableCard";
 import { VoiceEqualizer } from "../components/VoiceEqualizer";
 
@@ -70,23 +74,28 @@ export function CommandCenter({
   now,
   onNavigate,
 }: CommandCenterProps) {
-  const clock = useNow(1000);
   const nowPlaying = usePolled(() => bridge.mediaNowPlaying(), 5000);
   const weatherState = usePolled(() => bridge.weather(), 300000);
   const coreStatus = state?.core.status ?? "initializing";
-  const visual = visualFor(coreStatus, chat.busy);
+  const runningTask =
+    tasks?.items.find((task) =>
+      /^(running|awaitingconfirmation|cancelling)$/i.test(task.state),
+    ) ?? null;
+  const visual = visualFor(coreStatus, chat.busy, voice, runningTask !== null);
   const label = labelFor(visual, chat.busy);
   const elapsed = chat.startedAt ? Math.max(0, (now - chat.startedAt) / 1000) : 0;
 
-  const detail = chat.busy
-    ? `«${truncate(chat.pendingText ?? "запрос", 64)}» · ${elapsed.toFixed(1)} с`
-    : coreStatus === "failed"
-      ? (state?.core.message ?? "Ядро не запустилось")
-      : coreStatus === "degraded"
-        ? "Ядро работает с ограничениями"
-        : coreStatus === "ready"
-          ? "Ожидаю команду"
-          : "Инициализация ядра";
+  const detail = coreDetail({
+    visual,
+    state,
+    chatBusy: chat.busy,
+    pendingText: chat.pendingText,
+    lastText: chat.lastResult?.ok ? chat.lastResult.text : null,
+    elapsed,
+    runningTask: runningTask?.title ?? null,
+    micError: voice.micError,
+    aliceError: voice.aliceError,
+  });
 
   const meta = state
     ? `профиль ${state.profile} · ${uptime(state.uptimeSecs)}`
@@ -107,19 +116,29 @@ export function CommandCenter({
           <div className="hero__grid">
             <StatTile
               label="Модель"
-              value={state?.ai.model ?? "по требованию"}
-              hint={state?.ai.provider ?? "провайдер не сообщён"}
+              value={state ? (state.ai.model ?? "не выбрана") : "—"}
+              hint={
+                state
+                  ? [state.ai.provider, aiModeLabel(state.ai.mode)]
+                      .filter(Boolean)
+                      .join(" · ") || "провайдер не сообщён"
+                  : "нет данных"
+              }
               icon={<Cpu size={15} />}
               tone="violet"
               onOpen={() => onNavigate("models")}
             />
             <StatTile
               label="Голос"
-              value={state?.voice.speaker ?? "—"}
+              value={state?.voice.speaker ?? "клон не настроен"}
               hint={
-                state?.voice.tts === "ready"
-                  ? "Silero · готов"
-                  : "синтез недоступен"
+                state
+                  ? `${engineLabel(state.voice.engine)} · ${
+                      state.voice.tts === "ready"
+                        ? "готов"
+                        : statusLabel(state.voice.tts)
+                    }`
+                  : "движок не сообщён"
               }
               icon={<Mic size={15} />}
               tone="cyan"
@@ -144,7 +163,7 @@ export function CommandCenter({
             <StatTile
               label="Планировщик"
               value={statusLabel(state?.planner ?? "initializing")}
-              hint={`uptime ${state ? uptime(state.uptimeSecs) : "—"}`}
+              hint={`в очереди: ${tasks?.items.length ?? "—"}`}
               icon={<ListTodo size={15} />}
               tone="amber"
               onOpen={() => onNavigate("tasks")}
@@ -178,10 +197,73 @@ export function CommandCenter({
             </button>
           </div>
 
+          <div className="hero__live">
+            <button
+              type="button"
+              className="livecard"
+              onClick={() => scrollToPanel("panel-media")}
+              title="Подробнее: сейчас играет"
+            >
+              <span className="livecard__icon" aria-hidden="true">
+                {nowPlaying.data?.playing ? (
+                  <Volume2 size={15} />
+                ) : (
+                  <VolumeX size={15} />
+                )}
+              </span>
+              <span className="livecard__text">
+                <small>Сейчас играет</small>
+                <strong>
+                  {nowPlaying.data
+                    ? nowPlaying.data.title || "Без названия"
+                    : "Нет медиасеанса"}
+                </strong>
+              </span>
+              <span className="livecard__state">
+                {nowPlaying.data
+                  ? nowPlaying.data.artist ||
+                    nowPlaying.data.app ||
+                    (nowPlaying.data.playing ? "играет" : "пауза")
+                  : "SMTC"}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              className="livecard"
+              onClick={() => scrollToPanel("panel-weather")}
+              title="Подробнее: погода"
+            >
+              <span className="livecard__icon" aria-hidden="true">
+                <CloudSun size={15} />
+              </span>
+              <span className="livecard__text">
+                <small>Погода</small>
+                <strong>
+                  {weatherState.data?.status === "ready"
+                    ? `${
+                        weatherState.data.temperatureC != null
+                          ? `${weatherState.data.temperatureC} °C`
+                          : "—"
+                      }${
+                        weatherState.data.condition
+                          ? ` · ${weatherState.data.condition}`
+                          : ""
+                      }`
+                    : "Не подключена"}
+                </strong>
+              </span>
+              <span className="livecard__state">
+                {weatherState.data?.status === "ready"
+                  ? weatherState.data.city ?? "источник"
+                  : "нет источника"}
+              </span>
+            </button>
+          </div>
+
           <div className="hero__foot">
             <span className={`dot dot--${visual}`} aria-hidden="true" />
             <span>{state?.ai.note ?? "Локальный runtime, модель запускается по запросу"}</span>
-            <span className="hero__clock mono">{clockTime(clock)}</span>
           </div>
         </div>
       </section>
@@ -191,11 +273,20 @@ export function CommandCenter({
           title="Сейчас"
           icon={<Activity size={16} />}
           className="span-2"
-          aside={<StatusPill status={chat.busy ? "initializing" : coreStatus} label={chat.busy ? "выполняется" : "ожидание"} compact />}
-          onOpen={() => onNavigate("chat")}
+          aside={
+            <StatusPill
+              status={chat.busy ? "initializing" : runningTask ? "ready" : coreStatus}
+              label={chat.busy ? "выполняется" : runningTask ? "задача" : "ожидание"}
+              compact
+            />
+          }
+          onOpen={() => onNavigate(runningTask ? "tasks" : "chat")}
         >
           <div className="activity">
-            <div className="activity__pulse" data-busy={chat.busy || undefined}>
+            <div
+              className="activity__pulse"
+              data-busy={chat.busy || runningTask ? true : undefined}
+            >
               <Zap size={20} />
             </div>
             <div className="activity__text">
@@ -203,6 +294,14 @@ export function CommandCenter({
                 <>
                   <strong>{chat.pendingText}</strong>
                   <span>Обрабатываю запрос · {elapsed.toFixed(1)} с</span>
+                </>
+              ) : runningTask ? (
+                <>
+                  <strong>{runningTask.title}</strong>
+                  <span>
+                    Задача · {taskStateLabel(runningTask.state)} · приоритет{" "}
+                    {runningTask.priority}
+                  </span>
                 </>
               ) : chat.lastResult ? (
                 <>
@@ -252,7 +351,9 @@ export function CommandCenter({
               {tasks.items.slice(0, 4).map((task) => (
                 <li key={task.id} className="task">
                   <span className="task__title">{task.title}</span>
-                  <span className="task__state">{task.state}</span>
+                  <span className="task__state">
+                    {taskStateLabel(task.state)}
+                  </span>
                   {task.progress != null ? (
                     <span className="mono">{pct(task.progress)}</span>
                   ) : null}
@@ -353,6 +454,12 @@ export function CommandCenter({
           ) : null}
         </Panel>
 
+        <SubsystemOverview
+          state={state}
+          tasksCount={tasks?.items.length ?? null}
+          onNavigate={onNavigate}
+        />
+
         <Panel
           title="Зрение и управление"
           icon={<Eye size={16} />}
@@ -394,6 +501,7 @@ export function CommandCenter({
 
         <Panel
           title="Сейчас играет"
+          id="panel-media"
           icon={<Music size={16} />}
           aside={
             nowPlaying.data ? (
@@ -431,7 +539,7 @@ export function CommandCenter({
           )}
         </Panel>
 
-        <Panel title="Погода" icon={<CloudSun size={16} />}>
+        <Panel title="Погода" id="panel-weather" icon={<CloudSun size={16} />}>
           {weatherState.data?.status === "ready" ? (
             <div className="weather">
               <div className="weather__temp">
@@ -526,33 +634,61 @@ export function CommandCenter({
   );
 }
 
-function visualFor(core: SystemState["core"]["status"], busy: boolean): CoreVisual {
-  if (busy) {
-    return "busy";
+function visualFor(
+  core: SystemState["core"]["status"],
+  chatBusy: boolean,
+  voice: VoiceController,
+  taskRunning: boolean,
+): CoreVisual {
+  if (core === "failed") {
+    return "error";
+  }
+  if (core === "paused") {
+    return "paused";
+  }
+  if (chatBusy) {
+    return "thinking";
+  }
+  if (voice.aliceState === "synthesizing") {
+    return "thinking";
+  }
+  if (voice.aliceState === "speaking") {
+    return "speaking";
+  }
+  if (voice.aliceState === "error" || voice.micState === "error") {
+    return "limited";
+  }
+  if (taskRunning) {
+    return "executing";
+  }
+  if (voice.micState === "on") {
+    return "listening";
   }
   switch (core) {
     case "ready":
       return "idle";
     case "degraded":
-    case "paused":
     case "unavailable":
       return "limited";
-    case "failed":
-      return "error";
     case "initializing":
       return "boot";
   }
 }
 
-function labelFor(visual: CoreVisual, busy: boolean): string {
-  if (busy) {
-    return "Обрабатываю запрос";
-  }
+function labelFor(visual: CoreVisual, chatBusy: boolean): string {
   switch (visual) {
+    case "thinking":
+      return chatBusy ? "Обрабатываю запрос" : "Готовлю голос";
     case "idle":
       return "Готова к работе";
-    case "busy":
-      return "Обрабатываю запрос";
+    case "listening":
+      return "Слушаю микрофон";
+    case "speaking":
+      return "Говорю";
+    case "executing":
+      return "Выполняю задачу";
+    case "paused":
+      return "Пауза";
     case "limited":
       return "Ограниченный режим";
     case "error":
@@ -562,8 +698,58 @@ function labelFor(visual: CoreVisual, busy: boolean): string {
   }
 }
 
-function truncate(text: string, max: number): string {
-  if (text.length <= max) {
+function coreDetail(input: {
+  visual: CoreVisual;
+  state: SystemState | null;
+  chatBusy: boolean;
+  pendingText: string | null;
+  lastText: string | null;
+  elapsed: number;
+  runningTask: string | null;
+  micError: string | null;
+  aliceError: string | null;
+}): string {
+  const { visual, state } = input;
+  switch (visual) {
+    case "thinking":
+      return input.chatBusy
+        ? `«${truncate(input.pendingText ?? "запрос", 64)}» · ${input.elapsed.toFixed(1)} с`
+        : "Синтез голоса A.L.I.C.E.";
+    case "speaking":
+      return input.lastText
+        ? truncate(input.lastText, 72)
+        : "Воспроизвожу ответ";
+    case "executing":
+      return input.runningTask
+        ? truncate(input.runningTask, 72)
+        : "Выполняю задачу";
+    case "listening":
+      return "Микрофон включён: уровень реальный";
+    case "paused":
+      return "Выполнение приостановлено";
+    case "limited":
+      return (
+        input.micError ??
+        input.aliceError ??
+        state?.core.message ??
+        "Работа с ограничениями"
+      );
+    case "error":
+      return state?.core.message ?? "Ядро не запустилось";
+    case "idle":
+      return "Ожидаю команду";
+    case "boot":
+      return "Инициализация ядра";
+  }
+}
+
+function scrollToPanel(id: string): void {
+  document
+    .getElementById(id)
+    ?.scrollIntoView({ behavior: "smooth", block: "center" });
+}
+
+function truncate(text: string, max: number): string {  if (text.length <= max) {
     return text;
   }
   return `${text.slice(0, max - 1)}…`;

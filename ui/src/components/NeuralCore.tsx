@@ -1,4 +1,13 @@
-export type CoreVisual = "boot" | "idle" | "busy" | "limited" | "error";
+export type CoreVisual =
+  | "boot"
+  | "idle"
+  | "listening"
+  | "thinking"
+  | "speaking"
+  | "executing"
+  | "paused"
+  | "limited"
+  | "error";
 
 interface NeuralCoreProps {
   visual: CoreVisual;
@@ -10,7 +19,11 @@ interface NeuralCoreProps {
 const LABELS: Record<CoreVisual, string> = {
   boot: "ЗАПУСК",
   idle: "ГОТОВА",
-  busy: "РАБОТАЮ",
+  listening: "СЛУШАЮ",
+  thinking: "ДУМАЮ",
+  speaking: "ГОВОРЮ",
+  executing: "ВЫПОЛНЯЮ",
+  paused: "ПАУЗА",
   limited: "ОГРАНИЧЕННЫЙ РЕЖИМ",
   error: "ОШИБКА",
 };

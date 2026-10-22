@@ -76,7 +76,7 @@ export function useChat(onAnswer?: (text: string) => void): ChatState {
           at: Date.now(),
         });
         if (result.ok && result.text.trim()) {
-          // Озвучка идёт через реальный Silero в Rust; ошибка синтеза
+          // Озвучка идёт через реальный Qwen3-TTS в Rust; ошибка синтеза
           // показывается в эквалайзере и не отменяет текстовый ответ.
           onAnswer?.(result.text);
         }

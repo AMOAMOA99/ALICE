@@ -16,6 +16,7 @@ import {
   Play,
   Plug,
   RefreshCw,
+  RotateCcw,
   Save,
   Settings,
   ShieldCheck,
@@ -26,7 +27,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { bridge, hasCore } from "../lib/bridge";
-import { formatBytes, statusLabel } from "../lib/format";
+import { engineLabel, formatBytes, statusLabel } from "../lib/format";
 import type {
   SystemState,
   VoiceSettings,
@@ -43,10 +44,7 @@ import type {
 } from "../lib/types";
 import { Panel, StatusPill } from "../components/Panel";
 import { UnavailablePage } from "../components/UnavailableCard";
-
-const ENGINE_LABEL: Record<string, string> = {
-  "qwen3-tts": "Qwen3-TTS Base",
-};
+import type { UiPreferences } from "../lib/preferences";
 
 const LANGUAGE_LABEL: Record<string, string> = {
   auto: "Авто (по тексту)",
@@ -246,7 +244,7 @@ export function VoicePage({ state }: { state: SystemState | null }) {
       setPlaying(true);
       setNotice(
         `Синтез выполнен через ${
-          ENGINE_LABEL[speech.engine] ?? speech.engine
+          engineLabel(speech.engine)
         }${speech.truncated ? " (текст сокращён)" : ""}.`,
       );
     } catch (cause) {
@@ -274,7 +272,7 @@ export function VoicePage({ state }: { state: SystemState | null }) {
         <ul className="facts">
           <li>
             <span>Движок</span>
-            <strong>{ENGINE_LABEL[engine] ?? engine}</strong>
+            <strong>{engineLabel(engine)}</strong>
           </li>
           <li>
             <span>Модель</span>
@@ -496,7 +494,7 @@ export function VoicePage({ state }: { state: SystemState | null }) {
         className="span-2"
         aside={
           <span className="tag mono">
-            {lastEngine ? (ENGINE_LABEL[lastEngine] ?? lastEngine) : "нет прогона"}
+            {lastEngine ? engineLabel(lastEngine) : "нет прогона"}
           </span>
         }
       >
@@ -565,7 +563,7 @@ export function VoicePage({ state }: { state: SystemState | null }) {
         <p className="note">
           Микрофон включается в эквалайзере командного центра: уровень
           анализируется реальным Web Audio. Полный контур ASR/VAD остаётся в
-          alice-voice и подключается на этапе 4.
+          alice-voice и требует отдельного подключения к оболочке.
         </p>
       </Panel>
     </div>
@@ -699,9 +697,24 @@ export function IntegrationsPage({ state }: { state: SystemState | null }) {
   );
 }
 
-export function SettingsPage({ state }: { state: SystemState | null }) {
+export function SettingsPage({
+  state,
+  preferences,
+  onPreferencesChange,
+  onPreferencesReset,
+}: {
+  state: SystemState | null;
+  preferences: UiPreferences;
+  onPreferencesChange: (patch: Partial<UiPreferences>) => void;
+  onPreferencesReset: () => void;
+}) {
   return (
     <div className="page-grid">
+      <InterfacePanel
+        preferences={preferences}
+        onChange={onPreferencesChange}
+        onReset={onPreferencesReset}
+      />
       <Panel
         title="Оболочка"
         icon={<Settings size={16} />}
@@ -726,8 +739,9 @@ export function SettingsPage({ state }: { state: SystemState | null }) {
           </li>
         </ul>
         <p className="note">
-          Настройки голоса, модели и разрешений пока редактируются в текущем
-          интерфейсе. Перенос без перезапуска — этап 4–5.
+          Голос, клонированный профиль и разрешения редактируются в
+          соответствующих разделах. Настройки оформления применяются сразу,
+          без перезапуска окна.
         </p>
       </Panel>
       <Panel
@@ -748,8 +762,138 @@ export function SettingsPage({ state }: { state: SystemState | null }) {
   );
 }
 
-function onOff(value: boolean | undefined): string {
-  if (value === undefined) {
+/** Оформление: токены и частота опроса применяются без перезапуска. */
+function InterfacePanel({
+  preferences,
+  onChange,
+  onReset,
+}: {
+  preferences: UiPreferences;
+  onChange: (patch: Partial<UiPreferences>) => void;
+  onReset: () => void;
+}) {
+  return (
+    <Panel
+      title="Интерфейс"
+      icon={<Sparkles size={16} />}
+      className="span-2"
+      aside={<span className="tag">сохраняется локально</span>}
+    >
+      <div className="prefs">
+        <label className="pref">
+          <span>Анимация</span>
+          <select
+            value={preferences.motion}
+            onChange={(event) =>
+              onChange({
+                motion: event.target.value as UiPreferences["motion"],
+              })
+            }
+          >
+            <option value="system">Как в системе</option>
+            <option value="full">Полная</option>
+            <option value="off">Без анимаций</option>
+          </select>
+          <small>«Как в системе» учитывает уменьшение движения Windows.</small>
+        </label>
+
+        <label className="pref">
+          <span>Свечение</span>
+          <select
+            value={preferences.glow}
+            onChange={(event) =>
+              onChange({
+                glow: event.target.value as UiPreferences["glow"],
+              })
+            }
+          >
+            <option value="soft">Мягкое</option>
+            <option value="strong">Усиленное</option>
+            <option value="off">Выключено</option>
+          </select>
+          <small>Свечение панелей и ядра; «выключено» экономит GPU.</small>
+        </label>
+
+        <label className="pref">
+          <span>Плотность</span>
+          <select
+            value={preferences.density}
+            onChange={(event) =>
+              onChange({
+                density: event.target.value as UiPreferences["density"],
+              })
+            }
+          >
+            <option value="comfortable">Обычная</option>
+            <option value="compact">Компактная</option>
+          </select>
+          <small>Компактный режим уменьшает отступы для небольших экранов.</small>
+        </label>
+
+        <label className="pref">
+          <span>Акцент</span>
+          <select
+            value={preferences.accent}
+            onChange={(event) =>
+              onChange({
+                accent: event.target.value as UiPreferences["accent"],
+              })
+            }
+          >
+            <option value="violet">Фиолетовый</option>
+            <option value="indigo">Индиго</option>
+            <option value="cyan">Голубой</option>
+          </select>
+          <small>Цветовой профиль акцентов дизайн-системы.</small>
+        </label>
+
+        <label className="pref">
+          <span>Телеметрия</span>
+          <select
+            value={preferences.refreshMs}
+            onChange={(event) =>
+              onChange({
+                refreshMs: Number(
+                  event.target.value,
+                ) as UiPreferences["refreshMs"],
+              })
+            }
+          >
+            <option value={1000}>Каждую секунду</option>
+            <option value={2000}>Каждые 2 секунды</option>
+            <option value={5000}>Каждые 5 секунд</option>
+          </select>
+          <small>Частота опроса CPU/RAM/GPU в командном центре.</small>
+        </label>
+
+        <label className="pref pref--check">
+          <span>
+            <input
+              type="checkbox"
+              checked={preferences.transparency}
+              onChange={(event) =>
+                onChange({ transparency: event.target.checked })
+              }
+            />
+            Полупрозрачные поверхности
+          </span>
+          <small>Отключение убирает размытие фона и повышает контраст.</small>
+        </label>
+      </div>
+
+      <div className="prefs__actions">
+        <button type="button" className="button" onClick={onReset}>
+          <RotateCcw size={13} /> Значения по умолчанию
+        </button>
+        <span className="note">
+          Изменения применяются сразу и сохраняются в этом профиле.
+        </span>
+      </div>
+    </Panel>
+  );
+}
+
+function onOff(value: boolean | undefined): string {  if (value === undefined) {
     return "—";
   }
   return value ? "включён" : "выключен";

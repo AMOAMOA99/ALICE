@@ -26,6 +26,8 @@ interface PanelProps {
   children: ReactNode;
   className?: string;
   tone?: "default" | "quiet";
+  /** Якорь для перехода из компактных индикаторов. */
+  id?: string;
   /** Нажатие на панель раскрывает подробный раздел. */
   onOpen?: () => void;
 }
@@ -37,6 +39,7 @@ export function Panel({
   children,
   className = "",
   tone = "default",
+  id,
   onOpen,
 }: PanelProps) {
   const handleClick = (event: MouseEvent<HTMLElement>) => {
@@ -53,6 +56,7 @@ export function Panel({
 
   return (
     <section
+      id={id}
       className={`panel panel--${tone}${onOpen ? " panel--clickable" : ""} ${className}`}
       onClick={onOpen ? handleClick : undefined}
       title={onOpen ? "Открыть подробный раздел" : undefined}

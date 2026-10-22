@@ -195,7 +195,7 @@ export function VoiceEqualizer({ voice, compact = false }: VoiceEqualizerProps) 
           }
           title={
             voice.speakEnabled
-              ? "Озвучка ответов включена (Silero)"
+              ? "Озвучка ответов включена (Qwen3-TTS Base)"
               : "Озвучивать ответы голосом A.L.I.C.E."
           }
           onClick={voice.toggleSpeak}

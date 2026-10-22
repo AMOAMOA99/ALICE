@@ -1,5 +1,5 @@
 import { ListTodo } from "lucide-react";
-import { clockTime, statusLabel } from "../lib/format";
+import { clockTime, statusLabel, taskStateLabel } from "../lib/format";
 import type { SystemState, TasksSnapshot } from "../lib/types";
 import { Panel, StatusPill } from "../components/Panel";
 
@@ -37,7 +37,7 @@ export function TasksPage({
               {tasks.items.map((task) => (
                 <tr key={task.id}>
                   <td>{task.title}</td>
-                  <td>{task.state}</td>
+                  <td>{taskStateLabel(task.state)}</td>
                   <td>{task.priority}</td>
                   <td>{task.progress != null ? `${Math.round(task.progress * 100)} %` : "—"}</td>
                   <td className="mono">{clockTime(task.startedAt)}</td>
@@ -68,7 +68,7 @@ export function TasksPage({
         <div className="info">
           <span className="info__label">История</span>
           <strong>Журнал событий</strong>
-          <p>Завершённые задачи попадут в журнал через события ядра (этап 4).</p>
+          <p>Завершённые задачи отражаются в журнале событий ядра.</p>
         </div>
       </div>
     </div>

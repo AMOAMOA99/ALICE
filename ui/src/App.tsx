@@ -2,6 +2,7 @@ import { useCallback, useMemo, useState } from "react";
 import { bridge, hasCore } from "./lib/bridge";
 import { usePolled, useNow } from "./hooks/usePolled";
 import { useChat } from "./hooks/useChat";
+import { useUiPreferences } from "./hooks/useUiPreferences";
 import { useVoice } from "./hooks/useVoice";
 import {
   SECTION_SUBTITLES,
@@ -32,9 +33,13 @@ import {
 export function App() {
   const [section, setSection] = useState<SectionId>("home");
   const now = useNow(1000);
+  const ui = useUiPreferences();
 
   const system = usePolled(() => bridge.systemState(), 5000);
-  const telemetry = usePolled(() => bridge.telemetry(), 1000);
+  const telemetry = usePolled(
+    () => bridge.telemetry(),
+    ui.preferences.refreshMs,
+  );
   const events = usePolled(() => bridge.events(80), 2000);
   const tasks = usePolled(() => bridge.tasks(), 5000);
 
@@ -89,7 +94,14 @@ export function App() {
       case "integrations":
         return <IntegrationsPage state={state} />;
       case "settings":
-        return <SettingsPage state={state} />;
+        return (
+          <SettingsPage
+            state={state}
+            preferences={ui.preferences}
+            onPreferencesChange={ui.update}
+            onPreferencesReset={ui.reset}
+          />
+        );
       case "mail":
         return <MailPage />;
       case "calendar":
@@ -110,6 +122,9 @@ export function App() {
     voice,
     now,
     onNavigate,
+    ui.preferences,
+    ui.update,
+    ui.reset,
   ]);
 
   return (

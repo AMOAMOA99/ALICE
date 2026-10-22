@@ -1,4 +1,4 @@
-import type { Status } from "./types";
+import type { AiMode, Status } from "./types";
 
 export const STATUS_LABEL: Record<Status, string> = {
   ready: "Готово",
@@ -11,6 +11,57 @@ export const STATUS_LABEL: Record<Status, string> = {
 
 export function statusLabel(status: Status): string {
   return STATUS_LABEL[status];
+}
+
+// Единственный TTS проекта — Qwen3-TTS Base (ADR-0019). Не подменяем
+// фактический движок демонстрационным названием.
+export const ENGINE_LABEL: Record<string, string> = {
+  "qwen3-tts": "Qwen3-TTS Base",
+};
+
+export function engineLabel(engine: string | null | undefined): string {
+  if (!engine) {
+    return "движок не сообщён";
+  }
+  return ENGINE_LABEL[engine] ?? engine;
+}
+
+export function taskStateLabel(state: string): string {
+  switch (state.replace(/_/g, "").toLowerCase()) {
+    case "created":
+      return "Создана";
+    case "awaitingplanning":
+      return "Ждёт плана";
+    case "running":
+      return "Выполняется";
+    case "awaitingconfirmation":
+      return "Ждёт подтверждения";
+    case "suspended":
+      return "Приостановлена";
+    case "cancelling":
+      return "Отменяется";
+    case "completed":
+      return "Завершена";
+    case "partiallycompleted":
+      return "Завершена частично";
+    case "failed":
+      return "Ошибка";
+    default:
+      return state;
+  }
+}
+
+export function aiModeLabel(mode: AiMode | null | undefined): string {
+  switch (mode) {
+    case "local":
+      return "локально";
+    case "remote":
+      return "удалённо";
+    case "unavailable":
+      return "недоступно";
+    default:
+      return "режим не сообщён";
+  }
 }
 
 export function statusTone(status: Status): "ok" | "warn" | "err" | "idle" {

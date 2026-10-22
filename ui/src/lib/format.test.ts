@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+  engineLabel,
   formatBytes,
   pct,
   ratio,
   statusLabel,
   statusTone,
+  taskStateLabel,
   uptime,
 } from "./format";
 
@@ -52,6 +54,20 @@ describe("format", () => {
       expect(uptime(0)).toBe("0 с");
       expect(uptime(65)).toBe("1 мин 05 с");
       expect(uptime(3670)).toBe("1 ч 01 мин");
+    },
+    TEST_TIMEOUT,
+  );
+
+  it(
+    "labels the real TTS engine and task states for people",
+    () => {
+      expect(engineLabel("qwen3-tts")).toBe("Qwen3-TTS Base");
+      expect(engineLabel(null)).toBe("движок не сообщён");
+      expect(taskStateLabel("Running")).toBe("Выполняется");
+      expect(taskStateLabel("AwaitingConfirmation")).toBe("Ждёт подтверждения");
+      expect(taskStateLabel("PartiallyCompleted")).toBe("Завершена частично");
+      expect(taskStateLabel("partially_completed")).toBe("Завершена частично");
+      expect(taskStateLabel("custom")).toBe("custom");
     },
     TEST_TIMEOUT,
   );
