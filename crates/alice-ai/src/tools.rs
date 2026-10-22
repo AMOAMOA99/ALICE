@@ -12,12 +12,12 @@ use crate::message::{ChatRequest, ChatResponse, Message, ToolCall, ToolSpec};
 use crate::provider::AiProvider;
 use alice_core::cancel::CancelScope;
 use alice_core::result::OperationStatus;
-use alice_security::{Decision, PermissionPolicy, PermissionRequest};
+use alice_security::{Decision, PermissionPolicy, PermissionRequest, RiskClass};
 use alice_tools::contract::{ContractedTool, ToolContract};
 use alice_tools::safety::check_schema;
 use serde_json::{json, Map, Value};
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
 use tokio_util::sync::CancellationToken;
 
 /// Итог одного вызова инструмента.
@@ -54,6 +54,9 @@ pub struct ToolBridge {
     tools: BTreeMap<String, Arc<dyn ContractedTool>>,
     policy: PermissionPolicy,
     confirmer: Option<Arc<dyn Confirmer>>,
+    /// Подтверждённые рискованные действия (имя × класс) на текущий сеанс.
+    /// Повторный рискованный вызов того же инструмента за сеанс не переспрашивает.
+    session_confirmed: Mutex<BTreeSet<(String, RiskClass)>>,
 }
 
 /// Подтверждение рискованного действия у пользователя.
@@ -77,6 +80,22 @@ impl ToolBridge {
             tools: BTreeMap::new(),
             policy,
             confirmer: None,
+            session_confirmed: Mutex::new(BTreeSet::new()),
+        }
+    }
+
+    /// Пометить действие как подтверждённое на текущий сеанс: повторный
+    /// вызов того же инструмента с тем же классом риска не переспрашивает.
+    pub fn remember_confirmation(&self, action: &str, risk: RiskClass) {
+        if let Ok(mut remembered) = self.session_confirmed.lock() {
+            remembered.insert((action.to_string(), risk));
+        }
+    }
+
+    /// Сбросить «запомненные» подтверждения (например, при смене сеанса).
+    pub fn clear_session_confirmations(&self) {
+        if let Ok(mut remembered) = self.session_confirmed.lock() {
+            remembered.clear();
         }
     }
 
@@ -172,7 +191,21 @@ impl ToolBridge {
         let pending = match self.policy.decide(&request) {
             Decision::Deny { reason } => return fail(OperationStatus::Fail, reason),
             Decision::Allow => None,
-            Decision::Confirm { reason } => Some(reason),
+            Decision::Confirm { reason } => {
+                // «Запомнить разрешение на сеанс»: уже подтверждённое за этот
+                // сеанс действие не переспрашивается.
+                let risk_class = RiskClass::from_tool(contract.risk);
+                let remembered = self
+                    .session_confirmed
+                    .lock()
+                    .map(|set| set.contains(&(call.name.clone(), risk_class)))
+                    .unwrap_or(false);
+                if remembered {
+                    None
+                } else {
+                    Some(reason)
+                }
+            }
         };
 
         let Some(arguments) = call.arguments.as_object() else {
@@ -204,6 +237,8 @@ impl ToolBridge {
                     format!("пользователь не подтвердил: {description}"),
                 );
             }
+            // Пользователь разрешил действие — запоминаем на сеанс.
+            self.remember_confirmation(&call.name, RiskClass::from_tool(contract.risk));
         }
 
         let args = call.arguments.to_string();
@@ -528,6 +563,65 @@ mod tests {
                 1,
                 "после согласия действие выполнено"
             );
+        })
+        .await;
+        result.expect("верхняя граница времени");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn confirmed_action_is_remembered_for_the_session() {
+        let result = tokio::time::timeout(LIMIT, async {
+            let asked = Arc::new(AtomicUsize::new(0));
+            let confirmer = Arc::new(TestConfirmer {
+                answer: true,
+                asked: Arc::clone(&asked),
+            });
+            let (bridge, calls) =
+                bridge_with(&["filesystem.read"], RiskLevel::Medium, Some(confirmer));
+
+            // Первый рискованный вызов: спрашиваем один раз, выполняем.
+            let first = bridge
+                .execute(&call("первый"), &CancellationToken::new())
+                .await;
+            assert!(first.is_success(), "{first:?}");
+            assert_eq!(asked.load(Ordering::SeqCst), 1);
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+            // Второй такой же вызов за сеанс: больше не переспрашиваем.
+            let second = bridge
+                .execute(&call("второй"), &CancellationToken::new())
+                .await;
+            assert!(second.is_success(), "{second:?}");
+            assert_eq!(
+                asked.load(Ordering::SeqCst),
+                1,
+                "запоминание на сеанс: второй раз не спрашиваем"
+            );
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+            // Сброс сеанса: снова спрашиваем.
+            bridge.clear_session_confirmations();
+            let third = bridge
+                .execute(&call("третий"), &CancellationToken::new())
+                .await;
+            assert!(third.is_success(), "{third:?}");
+            assert_eq!(asked.load(Ordering::SeqCst), 2);
+            assert_eq!(calls.load(Ordering::SeqCst), 3);
+        })
+        .await;
+        result.expect("верхняя граница времени");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn remembered_confirmation_requires_permission_unchanged() {
+        let result = tokio::time::timeout(LIMIT, async {
+            // Даже если действие «запомнено», без разрешения оно всё равно запрещено.
+            let bridge = ToolBridge::new(std::iter::empty());
+            bridge.remember_confirmation("echo", RiskClass::Significant);
+            let outcome = bridge
+                .execute(&call("привет"), &CancellationToken::new())
+                .await;
+            assert_eq!(outcome.status, OperationStatus::Fail, "{outcome:?}");
         })
         .await;
         result.expect("верхняя граница времени");
