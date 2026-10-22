@@ -19,6 +19,7 @@ cargo check -p alice-desktop
 cargo build --release -p alice-desktop
 cargo fmt --check
 cargo clippy -p alice-memory -p alice-events -p alice-resources -- -D warnings
+cargo run --release -p alice-memory --example memory_bench -- 10000
 ```
 
 - Продуктовое окно — Tauri 2; frontend собирается в `ui/dist`, `beforeBuildCommand`
@@ -27,7 +28,8 @@ cargo clippy -p alice-memory -p alice-events -p alice-resources -- -D warnings
   озвучки и иконок; `connect-src` — только IPC.
 - Установщик `scripts/alice.iss` пока собирает **легаси `alice-ui.exe`**
   (версия в нём 0.7.0). Переключение на Tauri — после паритета и отдельного
-  шага; Tauri-конфигурация не удаляется.
+  шага; Tauri-конфигурация не удаляется до паритета, после Electron — удаляется
+  полностью (ADR-0021).
 - Модели, Vosk, Tesseract, Qwen3-TTS и `llama-server` в репозиторий не входят.
 
 ## 2. Крейты
