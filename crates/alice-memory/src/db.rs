@@ -11,6 +11,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension};
 
@@ -19,6 +20,12 @@ pub const SCHEMA_VERSION: i64 = 4;
 
 /// Сколько резервных копий хранится (старые вытесняются).
 pub const MAX_BACKUPS: usize = 5;
+
+/// Сколько ждать освобождения блокировки записи, прежде чем вернуть ошибку.
+///
+/// Без этого SQLite по умолчанию отвечает `SQLITE_BUSY` сразу, и параллельная
+/// запись из второго процесса (desktop + CLI) выглядит как отказ базы.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Ошибка работы с базой памяти.
 #[derive(Debug, thiserror::Error)]
@@ -346,6 +353,8 @@ impl MemoryDb {
     }
 
     fn prepare(conn: Connection, path: Option<PathBuf>) -> Result<Self, DbError> {
+        // Ждать освобождения блокировки, а не падать сразу с SQLITE_BUSY.
+        conn.busy_timeout(BUSY_TIMEOUT)?;
         // WAL даёт устойчивость к падениям на слабых машинах (ADR-0003).
         // In-memory база не поддерживает WAL — команда безвредна (игнорируем).
         conn.pragma_update(None, "journal_mode", "WAL").ok();
