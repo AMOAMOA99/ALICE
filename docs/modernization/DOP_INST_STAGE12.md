@@ -2,24 +2,42 @@
 
 Дата: 2026-10-22 · Версия: 0.12.0
 
-Статус: **~40 %**. Ниже — только то, что реально проверено, и явно
+Статус: **~55 %**. Ниже — только то, что реально проверено, и явно
 помеченные пробелы. Полный `cargo test --workspace` не перезапускался по
 решению пользователя; общие цифры не подтверждены.
 
-## 1. Регрессия (точечно)
+## 1. Регрессия (lib-тесты всех крейтов)
 
-| Проверка | Результат |
+Прогон `cargo test -p <crate> --lib --quiet` по 18 крейтам:
+
+| Крейт | Результат |
 |---|---|
-| `cargo test -p alice-memory --lib` | 39 passed, 1 ignored (бенчмарк) |
-| `cargo test -p alice-events --lib` | 28 passed, 1 ignored (нагрузка) |
-| `cargo test -p alice-resources --lib` | 30 passed |
-| `cargo clippy -p alice-memory -p alice-resources --all-targets -- -D warnings` | чисто |
-| `cargo check -p alice-desktop` | успешно |
-| `npm --prefix ui run build` | успешно |
-| `vitest` | 6 файлов, 21 passed |
+| alice-core | 43 passed |
+| alice-ai | 58 passed |
+| alice-memory | 39 passed, 1 ignored (бенчмарк) |
+| alice-events | 28 passed, 1 ignored (нагрузка) |
+| alice-resources | 30 passed |
+| alice-voice | 66 passed |
+| alice-platform | 121 passed, 2 ignored |
+| alice-autonomy | 73 passed |
+| alice-tasks | 22 passed |
+| alice-runtime | 8 passed |
+| alice-fault | 13 passed |
+| alice-intent | 33 passed |
+| alice-modules | 0 тестов (lib) |
+| alice-plugins | 21 passed |
+| alice-security | 8 passed |
+| alice-services | 7 passed |
+| alice-telemetry | 3 passed |
+| alice-tools | 10 passed |
+| **Итого** | **583 passed, 0 failed, 4 ignored** |
 
-Пробел: `cargo test --workspace`, интеграционные наборы `alice-ui`,
-`alice-runtime` и другие крейты после последних правок не перепроверялись.
+Также: `clippy -p alice-memory -p alice-events -p alice-resources --all-targets
+-- -D warnings` — чисто; `cargo check -p alice-desktop` — успешно;
+`npm --prefix ui run build` — успешно; `vitest` — 6 файлов, 21 passed.
+
+Пробел: `cargo test --workspace` (интеграционные `tests/` всех крейтов,
+`alice-ui`, `alice-cli`) не перезапускался; полные цифры не подтверждены.
 
 ## 2. Нагрузка
 
