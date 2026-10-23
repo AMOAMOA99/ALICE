@@ -206,7 +206,7 @@ integration- и doc-тесты всех членов workspace. Ignored — ру
 | 16. Документация | В работе |
 | 17. Голос | Заменён ADR-0019 |
 | 18. UI по референсу | Частично (токены, настройки оформления, модули, живые состояния ядра; нет эталонного скриншота и DPI-прогона) |
-| 19. Автономное обучение | Не начат |
+| 19. Автономное обучение | В работе (реестр источников и миграция v5; индексатор, планировщик, датасеты — нет) |
 
 ## 6. Что фактически проверено
 
@@ -376,6 +376,25 @@ integration- и doc-тесты всех членов workspace. Ignored — ру
     Факт: `cargo test -p alice-core-daemon --test parity` — 4/4; clippy чисто;
     UI build зелёный, Vitest 31/31; Electron smoke — `commands: 39`,
     `walk.failures: []`.
+33. **Реестр источников обучения (этап 19, первый шаг):** миграция схемы памяти
+    v4→v5 — таблица `learning_sources` (URI уникален, тип, название, лицензия,
+    доверие `fact/hypothesis/inference`, контрольная сумма, статус
+    `registered`/`indexing`/`indexed`/`error`, время добавления и индексации).
+    `alice-memory`: `LearningSource`, `add_source` (отказ на пустой URI и
+    дубликат), `list_sources`, `remove_source`, `set_source_status`; `Trust`
+    получил `as_str`/`parse`. Ядро: `learning_sources`,
+    `learning_source_add`, `learning_source_remove`,
+    `learning_source_set_status`; контракт 39 → 43 (dispatch, IPC-белый список,
+    parity). UI: панель «Источники данных» в разделе «Обучение» — форма
+    добавления, таблица со статусом и кнопками «индексирован»/«сброс»/удалить.
+    Реестр — только каталог происхождения: контент не скачивается, индексатор
+    не запускается, поэтому статус `indexed` выставляет оператор вручную.
+    Факт: `cargo test -p alice-memory --lib` — 43/43 (+1 ignored), parity —
+    4/4 (включая round-trip источника), clippy `-D warnings` чисто,
+    `cargo fmt --check` чисто, UI build зелёный, Vitest 31/31, ESLint чисто,
+    Electron smoke — `commands: 43`, `walk.failures: []` (раздел «Обучение»,
+    384 узла). Не проверено: реальная индексация, планировщик простоя, сбор
+    контента и обучение — этих частей ещё нет.
 
 ### Пакет готовности к гейту X (этап 13)
 

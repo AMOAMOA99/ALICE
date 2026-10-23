@@ -83,7 +83,7 @@ autonomy, memory, resources, tools, core}`; обратных зависимос�
 | Голос | `synthesize_speech`, `stop_speech`, `voice_settings`, `set_voice_setting` |
 | Память | `memory_entries`, `memory_similar`, `memory_remember`, `memory_forget`, `memory_set_entry_disabled`, `memory_set_domain`, `memory_import_json`, `memory_prune`, `memory_export_json` |
 | Sentinel | `sentinel_history`, `sentinel_integrity`, `sentinel_defender`, `sentinel_policy` |
-| Обучение | `learning_skills`, `learning_experiments`, `learning_candidates`, `learning_dataset`, `learning_skill_transition`, `learning_skill_rollback`, `learning_rules`, `learning_evaluate_rule`, `learning_record_experiment` |
+| Обучение | `learning_skills`, `learning_experiments`, `learning_candidates`, `learning_dataset`, `learning_skill_transition`, `learning_skill_rollback`, `learning_rules`, `learning_evaluate_rule`, `learning_record_experiment`, `learning_sources`, `learning_source_add`, `learning_source_remove`, `learning_source_set_status` |
 | Метрики | `performance_metrics` |
 | Медиа/погода | `media_now_playing`, `weather` |
 
@@ -171,7 +171,7 @@ Rust внутри себя.
 | `events` — Журнал | `events` |
 | `memory` — Память | `memory_entries`, `memory_similar`, `memory_remember`, `memory_forget`, `memory_set_entry_disabled`, `memory_set_domain`, `memory_export_json`, `memory_import_json`, `memory_prune`, `memory_duplicates` |
 | `voice` — Голос | `voice_settings`, `set_voice_setting`, `synthesize_speech`, `stop_speech` |
-| `learning` — Обучение | `learning_skills`, `learning_experiments`, `learning_candidates`, `learning_rules`, `learning_dataset`, `learning_skill_transition`, `learning_skill_rollback`, `learning_evaluate_rule` |
+| `learning` — Обучение | `learning_skills`, `learning_experiments`, `learning_candidates`, `learning_rules`, `learning_dataset`, `learning_skill_transition`, `learning_skill_rollback`, `learning_evaluate_rule`, `learning_sources`, `learning_source_add`, `learning_source_remove`, `learning_source_set_status` |
 | `vision` — Зрение | `system_state.vision` |
 | `models` — Модели | `system_state.ai` |
 | `integrations` — Интеграции | `system_state.integrations` |
@@ -435,14 +435,14 @@ OBSERVE → INTERPRET → PLAN → VALIDATE → EXECUTE → VERIFY → (RECOVER)
 ### 7.1. Хранилище
 
 - SQLite, `bundled`, WAL, `synchronous=NORMAL`, `busy_timeout` 5 с.
-- Миграции версионируются; текущая схема — v4.
+- Миграции версионируются; текущая схема — v5.
 - `PRAGMA integrity_check` при открытии.
 - Бэкапы `VACUUM INTO`, `MAX_BACKUPS=5`.
 
 Таблицы: `settings`, `memory_entries`, `memory_entry_history`, `notes`,
 `task_history`, `tool_results`, `statistics`, `corrections`, `adaptive_rules`,
 `rule_evaluations`, `disabled_domains`, `learning_skills`,
-`learning_experiments`, `learning_skill_history`, `memory_fts`.
+`learning_experiments`, `learning_skill_history`, `learning_sources`, `memory_fts`.
 
 ### 7.2. Поиск
 
@@ -469,6 +469,13 @@ OBSERVE → INTERPRET → PLAN → VALIDATE → EXECUTE → VERIFY → (RECOVER)
 - `learning_evaluate_rule` проверяет правило на реальных исправлениях и
   откатывает версию при ухудшении.
 - Публикация навыка только из `Tested`; «обучено» без измерений не заявляется.
+- Реестр источников (этап 19, задел): `LearningSource` — URI, тип, лицензия,
+  доверие, контрольная сумма, статус `registered`/`indexing`/`indexed`/`error`.
+  Таблица `learning_sources` (схема v5, `uri` уникален); команды
+  `learning_sources`, `learning_source_add`, `learning_source_remove`,
+  `learning_source_set_status`. Реестр хранит только происхождение: контент не
+  загружается, индексатор и планировщик простоя ещё не реализованы, поэтому
+  раздел остаётся честно «частично».
 
 ## 8. Sentinel
 

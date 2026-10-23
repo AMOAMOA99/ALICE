@@ -144,6 +144,20 @@ export interface GuardMetrics {
   falsePositiveRate: number;
 }
 
+/** Источник данных автономного обучения (реестр, не контент). */
+export interface LearningSource {
+  id: number;
+  uri: string;
+  kind: string;
+  title: string;
+  license: string;
+  trust: "fact" | "hypothesis" | "inference";
+  checksum: string;
+  status: string;
+  addedAtMs: number;
+  lastIndexedAtMs: number | null;
+}
+
 /** Событие из Sentinel-истории. */
 export interface SentinelEvent {
   id: number;

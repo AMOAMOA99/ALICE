@@ -15,6 +15,7 @@ import {
   NotebookPen,
   Play,
   Plug,
+  Plus,
   RefreshCw,
   RotateCcw,
   Save,
@@ -22,10 +23,17 @@ import {
   ShieldCheck,
   Sparkles,
   Square,
+  Trash2,
   Volume2,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import { bridge, hasCore } from "../lib/bridge";
 import { clockTime, engineLabel, formatBytes, statusLabel } from "../lib/format";
 import type {
@@ -43,6 +51,7 @@ import type {
   TrainingCandidate,
   PermissionDecision,
   GuardMetrics,
+  LearningSource,
 } from "../lib/types";
 import { Panel, StatusPill } from "../components/Panel";
 import { UnavailablePage } from "../components/UnavailableCard";
@@ -2000,32 +2009,36 @@ export function LearningPage({ state }: { state: SystemState | null }) {
             Состояние контура: {statusLabel(learningStatus)}.
           </p>
         </Panel>
+
+        <SourcesPanel onChanged={loadLearning} />
       </div>
 
       <Panel title="Границы раздела" icon={<Brain size={16} />}>
         <div className="info-grid">
           <div className="info">
             <span className="info__label">Что уже есть</span>
-            <strong>Память и журнал</strong>
+            <strong>Память, журнал, реестр источников</strong>
             <p>
-              Домены памяти и события ядра доступны только для чтения — этого
+              Домены памяти и события ядра доступны только для чтения; реестр
+              хранит происхождение, лицензию и статус источников. Этого
               достаточно для наблюдения, но не для обучения.
             </p>
           </div>
           <div className="info">
             <span className="info__label">Чего нет</span>
-            <strong>Датасет, оценка, откат</strong>
+            <strong>Индексация, датасет, откат</strong>
             <p>
-              Без них любой прогон был бы необратимым изменением поведения без
-              доказательства пользы.
+              Контент не собирается, планировщик простоя не запускается. Без
+              оценки и отката любой прогон был бы необратимым изменением
+              поведения без доказательства пользы.
             </p>
           </div>
           <div className="info">
             <span className="info__label">Когда включится</span>
-            <strong>Этап 19</strong>
+            <strong>Шаги этапа 19</strong>
             <p>
-              После появления воспроизводимого контура и решения по политике
-              данных. До этого раздел остаётся Unavailable.
+              После появления индексатора, планировщика и решения по политике
+              данных. До этого обучение остаётся Unavailable.
             </p>
           </div>
         </div>
@@ -2034,8 +2047,257 @@ export function LearningPage({ state }: { state: SystemState | null }) {
   );
 }
 
-export function MailPage() {
+/** Реестр источников автономного обучения: происхождение и статус обработки. */
+function SourcesPanel({ onChanged }: { onChanged: () => void }) {
+  const [sources, setSources] = useState<LearningSource[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [draft, setDraft] = useState({
+    uri: "",
+    kind: "local_file",
+    title: "",
+    license: "",
+    trust: "fact" as LearningSource["trust"],
+  });
+
+  const load = useCallback(() => {
+    if (!hasCore()) {
+      setError("Оболочка Tauri/Electron не запущена: реестр источников недоступен.");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    bridge
+      .learningSources()
+      .then(setSources)
+      .catch((cause) => setError(messageOf(cause)))
+      .finally(() => setBusy(false));
+  }, []);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const addSource = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!draft.uri.trim()) {
+      setError("Укажите URI источника.");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await bridge.learningSourceAdd(draft);
+      setDraft({ uri: "", kind: draft.kind, title: "", license: "", trust: draft.trust });
+      await load();
+      onChanged();
+    } catch (cause) {
+      setError(messageOf(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const removeSource = async (id: number) => {
+    if (!window.confirm("Удалить источник из реестра? Данные памяти не изменяются.")) {
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await bridge.learningSourceRemove(id);
+      await load();
+      onChanged();
+    } catch (cause) {
+      setError(messageOf(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const setStatus = async (id: number, status: string) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await bridge.learningSourceSetStatus(id, status);
+      await load();
+      onChanged();
+    } catch (cause) {
+      setError(messageOf(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
+    <Panel
+      title="Источники данных"
+      icon={<Database size={16} />}
+      className="span-2"
+      aside={
+        sources ? (
+          <span className="tag">{sources.length}</span>
+        ) : (
+          <StatusPill status="initializing" compact />
+        )
+      }
+    >
+      {error ? (
+        <div className="notice notice--error" role="alert">
+          {error}
+        </div>
+      ) : null}
+
+      <form className="source-form" onSubmit={(event) => void addSource(event)}>
+        <label>
+          URI (путь, URL, репозиторий, API)
+          <input
+            type="text"
+            value={draft.uri}
+            placeholder="C:/docs/guide.md"
+            onChange={(event) => setDraft({ ...draft, uri: event.target.value })}
+          />
+        </label>
+        <label>
+          Тип
+          <select
+            value={draft.kind}
+            onChange={(event) => setDraft({ ...draft, kind: event.target.value })}
+          >
+            <option value="local_file">Локальный файл</option>
+            <option value="web">Веб-страница</option>
+            <option value="code_repo">Репозиторий кода</option>
+            <option value="api">API</option>
+            <option value="dataset">Датасет</option>
+          </select>
+        </label>
+        <label>
+          Название
+          <input
+            type="text"
+            value={draft.title}
+            placeholder="Руководство"
+            onChange={(event) => setDraft({ ...draft, title: event.target.value })}
+          />
+        </label>
+        <label>
+          Лицензия
+          <input
+            type="text"
+            value={draft.license}
+            placeholder="CC BY, MIT, …"
+            onChange={(event) => setDraft({ ...draft, license: event.target.value })}
+          />
+        </label>
+        <label>
+          Доверие
+          <select
+            value={draft.trust}
+            onChange={(event) =>
+              setDraft({
+                ...draft,
+                trust: event.target.value as LearningSource["trust"],
+              })
+            }
+          >
+            <option value="fact">Факт</option>
+            <option value="hypothesis">Гипотеза</option>
+            <option value="inference">Вывод</option>
+          </select>
+        </label>
+        <button type="submit" className="button button--primary" disabled={busy}>
+          <Plus size={13} /> Добавить
+        </button>
+      </form>
+
+      <p className="note">
+        Реестр хранит только происхождение и статус обработки. Контент не
+        загружается; сбор и индексация выполняются планировщиком простоя.
+        Доверие «факт» — единственное, что допускается в обучающие примеры.
+      </p>
+
+      {sources === null ? (
+        <p className="note">Читаю реестр…</p>
+      ) : sources.length === 0 ? (
+        <div className="empty">
+          <Database size={22} />
+          <strong>Источники не добавлены</strong>
+          <span>Реестр пуст: обучению пока не из чего строить выборку.</span>
+        </div>
+      ) : (
+        <div className="table-wrap">
+          <table className="memory-table">
+            <thead>
+              <tr>
+                <th scope="col">Источник</th>
+                <th scope="col">Тип</th>
+                <th scope="col">Доверие</th>
+                <th scope="col">Статус</th>
+                <th scope="col" />
+              </tr>
+            </thead>
+            <tbody>
+              {sources.map((source) => (
+                <tr key={source.id}>
+                  <td>
+                    <strong>{source.title || source.kind}</strong>
+                    <span className="muted mono">{source.uri}</span>
+                    {source.license ? (
+                      <span className="muted"> · {source.license}</span>
+                    ) : null}
+                  </td>
+                  <td className="mono">{source.kind}</td>
+                  <td>{TRUST_LABEL[source.trust] ?? source.trust}</td>
+                  <td className="mono">{source.status}</td>
+                  <td>
+                    <div className="row">
+                      {source.status !== "indexed" ? (
+                        <button
+                          type="button"
+                          className="button button--tiny"
+                          disabled={busy}
+                          onClick={() => void setStatus(source.id, "indexed")}
+                        >
+                          индексирован
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="button button--tiny"
+                          disabled={busy}
+                          onClick={() => void setStatus(source.id, "registered")}
+                        >
+                          сброс
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="button button--tiny"
+                        disabled={busy}
+                        onClick={() => void removeSource(source.id)}
+                        aria-label={`Удалить ${source.uri}`}
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Panel>
+  );
+}
+
+const TRUST_LABEL: Record<LearningSource["trust"], string> = {
+  fact: "Факт",
+  hypothesis: "Гипотеза",
+  inference: "Вывод",
+};
+
+export function MailPage() {  return (
     <UnavailablePage
       icon={<Mail size={28} />}
       title="Почта не подключена"

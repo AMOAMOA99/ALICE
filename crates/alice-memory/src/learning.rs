@@ -31,6 +31,25 @@ impl Trust {
     pub fn usable_for_training(self) -> bool {
         matches!(self, Self::Fact)
     }
+
+    /// Строковое представление для хранения.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Fact => "fact",
+            Self::Hypothesis => "hypothesis",
+            Self::Inference => "inference",
+        }
+    }
+
+    /// Разбор строки (неизвестное значение — гипотеза).
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "fact" => Some(Self::Fact),
+            "hypothesis" => Some(Self::Hypothesis),
+            "inference" => Some(Self::Inference),
+            _ => None,
+        }
+    }
 }
 
 /// Запись опыта с контролем качества.
@@ -701,6 +720,174 @@ impl MemoryDb {
     }
 }
 
+/// Источник данных автономного обучения (Этап 19).
+///
+/// Реестр хранит происхождение, лицензию, уровень доверия, контрольную сумму
+/// и статус обработки. Это только каталог: сам сбор и индексация выполняется
+/// планировщиком простоя, а не этим вызовом.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LearningSource {
+    /// Идентификатор в реестре.
+    pub id: i64,
+    /// URI источника (путь, URL, репозиторий, API).
+    pub uri: String,
+    /// Категория: local_file, web, code_repo, api, dataset, …
+    pub kind: String,
+    /// Человекочитаемое название.
+    pub title: String,
+    /// Лицензионные ограничения (если известны).
+    pub license: String,
+    /// Уровень доверия содержимому.
+    pub trust: Trust,
+    /// Контрольная сумма (для обнаружения изменений/повторов).
+    pub checksum: String,
+    /// Статус обработки: registered → indexing → indexed | error.
+    pub status: String,
+    /// Когда добавлен.
+    pub added_at_ms: i64,
+    /// Когда последний раз индексирован.
+    pub last_indexed_at_ms: Option<i64>,
+}
+
+impl MemoryDb {
+    /// Все источники реестра (новейшие первые).
+    ///
+    /// # Errors
+    /// Ошибка SQLite.
+    pub fn list_sources(&self) -> Result<Vec<LearningSource>, DbError> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, uri, kind, title, license, trust, checksum, status,
+                        added_at_ms, last_indexed_at_ms
+                 FROM learning_sources ORDER BY added_at_ms DESC, id",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                let trust: String = row.get(5)?;
+                Ok(LearningSource {
+                    id: row.get(0)?,
+                    uri: row.get(1)?,
+                    kind: row.get(2)?,
+                    title: row.get(3)?,
+                    license: row.get(4)?,
+                    trust: Trust::parse(&trust).unwrap_or(Trust::Hypothesis),
+                    checksum: row.get(6)?,
+                    status: row.get(7)?,
+                    added_at_ms: row.get(8)?,
+                    last_indexed_at_ms: row.get(9)?,
+                })
+            })?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+    }
+
+    /// Добавить источник в реестр (дубликат URI отклоняется).
+    ///
+    /// # Errors
+    /// Ошибка SQLite или пустой URI.
+    pub fn add_source(
+        &self,
+        uri: &str,
+        kind: &str,
+        title: &str,
+        license: &str,
+        trust: Trust,
+    ) -> Result<LearningSource, DbError> {
+        if uri.trim().is_empty() {
+            return Err(DbError::Logic("источник без URI".to_string()));
+        }
+        self.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO learning_sources
+                   (uri, kind, title, license, trust, status, added_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'registered', ?6)",
+                rusqlite::params![
+                    uri.trim(),
+                    kind.trim(),
+                    title.trim(),
+                    license.trim(),
+                    trust.as_str(),
+                    now_millis()
+                ],
+            )?;
+            let id = conn.last_insert_rowid();
+            let mut stmt = conn.prepare(
+                "SELECT id, uri, kind, title, license, trust, checksum, status,
+                        added_at_ms, last_indexed_at_ms
+                 FROM learning_sources WHERE id = ?1",
+            )?;
+            let source = stmt.query_row([id], |row| {
+                let trust: String = row.get(5)?;
+                Ok(LearningSource {
+                    id: row.get(0)?,
+                    uri: row.get(1)?,
+                    kind: row.get(2)?,
+                    title: row.get(3)?,
+                    license: row.get(4)?,
+                    trust: Trust::parse(&trust).unwrap_or(Trust::Hypothesis),
+                    checksum: row.get(6)?,
+                    status: row.get(7)?,
+                    added_at_ms: row.get(8)?,
+                    last_indexed_at_ms: row.get(9)?,
+                })
+            })?;
+            Ok(source)
+        })
+    }
+
+    /// Удалить источник из реестра.
+    ///
+    /// # Errors
+    /// Ошибка SQLite.
+    pub fn remove_source(&self, id: i64) -> Result<bool, DbError> {
+        self.with_conn(|conn| {
+            let changed = conn.execute("DELETE FROM learning_sources WHERE id = ?1", [id])?;
+            Ok(changed > 0)
+        })
+    }
+
+    /// Обновить статус обработки источника.
+    ///
+    /// # Errors
+    /// Ошибка SQLite.
+    pub fn set_source_status(
+        &self,
+        id: i64,
+        status: &str,
+    ) -> Result<Option<LearningSource>, DbError> {
+        self.with_conn(|conn| {
+            conn.execute(
+                "UPDATE learning_sources SET status = ?1, last_indexed_at_ms = CASE
+                    WHEN ?1 = 'indexed' THEN ?2 ELSE last_indexed_at_ms END
+                  WHERE id = ?3",
+                rusqlite::params![status, now_millis(), id],
+            )?;
+            let mut stmt = conn.prepare(
+                "SELECT id, uri, kind, title, license, trust, checksum, status,
+                        added_at_ms, last_indexed_at_ms
+                 FROM learning_sources WHERE id = ?1",
+            )?;
+            let source = stmt
+                .query_row([id], |row| {
+                    let trust: String = row.get(5)?;
+                    Ok(LearningSource {
+                        id: row.get(0)?,
+                        uri: row.get(1)?,
+                        kind: row.get(2)?,
+                        title: row.get(3)?,
+                        license: row.get(4)?,
+                        trust: Trust::parse(&trust).unwrap_or(Trust::Hypothesis),
+                        checksum: row.get(6)?,
+                        status: row.get(7)?,
+                        added_at_ms: row.get(8)?,
+                        last_indexed_at_ms: row.get(9)?,
+                    })
+                })
+                .optional()?;
+            Ok(source)
+        })
+    }
+}
+
 /// Готовая строка датасета (только по явному действию пользователя).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrainingSample {
@@ -774,6 +961,43 @@ mod tests {
         assert!(!record.training_ready());
         record.sensitive = false;
         assert!(record.training_ready());
+    }
+
+    #[test]
+    fn source_registry_roundtrips_and_rejects_empty_uri() {
+        let db = MemoryDb::open_in_memory().unwrap();
+        assert!(db.list_sources().unwrap().is_empty());
+
+        let source = db
+            .add_source(
+                "C:/docs/guide.md",
+                "local_file",
+                "Руководство",
+                "CC BY",
+                Trust::Fact,
+            )
+            .unwrap();
+        assert_eq!(source.uri, "C:/docs/guide.md");
+        assert_eq!(source.status, "registered");
+        assert_eq!(source.trust, Trust::Fact);
+
+        // Дубликат URI отклоняется, как и пустой URI.
+        assert!(db
+            .add_source("C:/docs/guide.md", "local_file", "", "", Trust::Fact)
+            .is_err());
+        assert!(db
+            .add_source("  ", "local_file", "", "", Trust::Fact)
+            .is_err());
+
+        // Статус и индексация.
+        let updated = db.set_source_status(source.id, "indexed").unwrap().unwrap();
+        assert_eq!(updated.status, "indexed");
+        assert!(updated.last_indexed_at_ms.is_some());
+
+        // Удаление.
+        assert_eq!(db.list_sources().unwrap().len(), 1);
+        assert!(db.remove_source(source.id).unwrap());
+        assert!(db.list_sources().unwrap().is_empty());
     }
 
     #[test]

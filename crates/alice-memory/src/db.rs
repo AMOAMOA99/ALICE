@@ -16,7 +16,7 @@ use std::time::Duration;
 use rusqlite::{Connection, OptionalExtension};
 
 /// Текущая версия схемы (последняя применённая миграция).
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 /// Сколько резервных копий хранится (старые вытесняются).
 pub const MAX_BACKUPS: usize = 5;
@@ -317,6 +317,24 @@ CREATE TABLE IF NOT EXISTS learning_skill_history (
 
 CREATE INDEX IF NOT EXISTS learning_skill_history_skill
     ON learning_skill_history(skill_id, history_id);
+"#,
+        },
+        Migration {
+            version: 5,
+            sql: r#"
+-- Реестр источников автономного обучения (Этап 19): происхождение данных.
+CREATE TABLE IF NOT EXISTS learning_sources (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    uri TEXT NOT NULL UNIQUE,
+    kind TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    license TEXT NOT NULL DEFAULT '',
+    trust TEXT NOT NULL DEFAULT 'hypothesis',
+    checksum TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'registered',
+    added_at_ms INTEGER NOT NULL,
+    last_indexed_at_ms INTEGER
+);
 "#,
         },
     ]

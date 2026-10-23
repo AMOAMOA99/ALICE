@@ -9,6 +9,7 @@ import type {
   MemoryDedupReport,
   PermissionDecision,
   GuardMetrics,
+  LearningSource,
   SpeechAudio,
   SystemState,
   TasksSnapshot,
@@ -172,6 +173,21 @@ export const bridge = {
   guardClassify: (
     verdict: "false_positive" | "confirmed",
   ): Promise<void> => call<void>("guard_classify", { verdict }),
+  learningSources: (): Promise<LearningSource[]> =>
+    call<LearningSource[]>("learning_sources"),
+  learningSourceAdd: (input: {
+    uri: string;
+    kind: string;
+    title?: string;
+    license?: string;
+    trust?: "fact" | "hypothesis" | "inference";
+  }): Promise<LearningSource> => call<LearningSource>("learning_source_add", input),
+  learningSourceRemove: (id: number): Promise<boolean> =>
+    call<boolean>("learning_source_remove", { id }),
+  learningSourceSetStatus: (
+    id: number,
+    status: string,
+  ): Promise<LearningSource> => call<LearningSource>("learning_source_set_status", { id, status }),
   memoryExportJson: (): Promise<string> => call<string>("memory_export_json"),
   mediaNowPlaying: (): Promise<MediaNowPlaying | null> =>
     call<MediaNowPlaying | null>("media_now_playing"),

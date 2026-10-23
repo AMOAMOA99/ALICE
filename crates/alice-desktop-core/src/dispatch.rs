@@ -50,6 +50,10 @@ pub const COMMANDS: &[&str] = &[
     "learning_evaluate_rule",
     "performance_metrics",
     "learning_record_experiment",
+    "learning_sources",
+    "learning_source_add",
+    "learning_source_remove",
+    "learning_source_set_status",
     "media_now_playing",
     "weather",
 ];
@@ -179,6 +183,21 @@ pub async fn dispatch(desktop: &Arc<Desktop>, command: &str, args: Value) -> Res
             opt(&args, "higherIsBetter")?,
             opt(&args, "minGain")?,
         )?),
+        "learning_sources" => to_json(learning_sources(desktop)?),
+        "learning_source_add" => to_json(learning_source_add(
+            desktop,
+            arg(&args, "uri")?,
+            arg(&args, "kind")?,
+            opt(&args, "title")?.unwrap_or_default(),
+            opt(&args, "license")?.unwrap_or_default(),
+            opt(&args, "trust")?.unwrap_or_else(|| "fact".to_string()),
+        )?),
+        "learning_source_remove" => to_json(learning_source_remove(desktop, arg(&args, "id")?)?),
+        "learning_source_set_status" => to_json(learning_source_set_status(
+            desktop,
+            arg(&args, "id")?,
+            arg(&args, "status")?,
+        )?),
         "media_now_playing" => to_json(media_now_playing()),
         "weather" => to_json(weather()),
         other => Err(format!("Неизвестная команда ядра: {other}")),
@@ -193,7 +212,7 @@ mod tests {
     #[test]
     fn commands_match_the_interface_contract() {
         let unique: HashSet<&str> = COMMANDS.iter().copied().collect();
-        assert_eq!(COMMANDS.len(), 39, "контракт — 39 команд");
+        assert_eq!(COMMANDS.len(), 43, "контракт — 43 команды");
         assert_eq!(unique.len(), COMMANDS.len(), "имена не повторяются");
         for name in [
             "system_state",

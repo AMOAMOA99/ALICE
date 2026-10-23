@@ -892,7 +892,8 @@ fn system_state(desktop: &Arc<Desktop>) -> SystemState {
         ],
         learning: LearningState {
             status: "unavailable",
-            note: "Автономное обучение не реализовано (этап 19)".to_string(),
+            note: "Реестр источников есть; индексация и обучение не реализованы (этап 19)"
+                .to_string(),
         },
         captured_at: now_ms(),
     }
@@ -1456,6 +1457,77 @@ fn learning_dataset(
             })
         })
         .collect())
+}
+
+/// Сводка источника автономного обучения: происхождение и статус обработки.
+fn source_json(source: &alice_memory::LearningSource) -> serde_json::Value {
+    serde_json::json!({
+        "id": source.id,
+        "uri": source.uri,
+        "kind": source.kind,
+        "title": source.title,
+        "license": source.license,
+        "trust": source.trust.as_str(),
+        "checksum": source.checksum,
+        "status": source.status,
+        "addedAtMs": source.added_at_ms,
+        "lastIndexedAtMs": source.last_indexed_at_ms,
+    })
+}
+
+/// Реестр источников автономного обучения.
+fn learning_sources(desktop: &Arc<Desktop>) -> Result<Vec<serde_json::Value>, String> {
+    let db = alice_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let sources = db.list_sources().map_err(|e| e.to_string())?;
+    Ok(sources.iter().map(source_json).collect())
+}
+
+/// Добавить источник в реестр.
+fn learning_source_add(
+    desktop: &Arc<Desktop>,
+    uri: String,
+    kind: String,
+    title: String,
+    license: String,
+    trust: String,
+) -> Result<serde_json::Value, String> {
+    let db = alice_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let trust = match trust.as_str() {
+        "fact" => alice_memory::Trust::Fact,
+        "hypothesis" => alice_memory::Trust::Hypothesis,
+        "inference" => alice_memory::Trust::Inference,
+        other => return Err(format!("неизвестный уровень доверия: {other}")),
+    };
+    let source = db
+        .add_source(&uri, &kind, &title, &license, trust)
+        .map_err(|e| e.to_string())?;
+    desktop.event(
+        "learning_source_added",
+        "learning",
+        format!("Добавлен источник: {uri}"),
+        "info",
+    );
+    Ok(source_json(&source))
+}
+
+/// Удалить источник из реестра.
+fn learning_source_remove(desktop: &Arc<Desktop>, id: i64) -> Result<bool, String> {
+    let db = alice_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    db.remove_source(id).map_err(|e| e.to_string())
+}
+
+/// Обновить статус обработки источника.
+fn learning_source_set_status(
+    desktop: &Arc<Desktop>,
+    id: i64,
+    status: String,
+) -> Result<serde_json::Value, String> {
+    let db = alice_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let source = db
+        .set_source_status(id, &status)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Источник id={id} не найден"))?;
+    Ok(source_json(&source))
 }
 
 /// Перевести навык: `test` → Tested, `approve` → Approved, `disable` → Disabled.
