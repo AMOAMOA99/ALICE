@@ -22,7 +22,7 @@
 
 use std::time::Instant;
 
-use alice_autonomy::{locate, Strategy, Target, TargetQuery};
+use alice_autonomy::{locate, Strategy, TargetQuery};
 use alice_platform::Platform;
 
 fn percentile(mut values: Vec<f64>, p: f64) -> f64 {
@@ -96,37 +96,45 @@ fn main() {
     }
 
     let mut timings = Vec::new();
-    let mut found_reliable = 0usize;
-    let mut found_unreliable = 0usize;
-    let mut not_found = 0usize;
+    let mut true_positive = 0usize;
+    let mut false_negative = 0usize;
+    let mut false_positive = 0usize;
+    let mut true_negative = 0usize;
 
     for case in &cases {
         let query = TargetQuery::text(case.text.clone());
-        let mut reliable_target: Option<Target> = None;
-        let mut any_result = false;
+        let mut reliable_target = false;
         for _ in 0..iterations {
             let start = Instant::now();
             let result = locate(&platform, &query);
             timings.push(start.elapsed().as_secs_f64() * 1000.0);
             if let Ok(target) = result {
-                any_result = true;
                 if target.is_reliable() && target.strategy != Strategy::Coordinates {
-                    reliable_target = Some(target);
+                    reliable_target = true;
                 }
             }
         }
-        if reliable_target.is_some() {
-            found_reliable += 1;
-        } else if any_result {
-            found_unreliable += 1;
-        } else {
-            not_found += 1;
+        match (reliable_target, case.expected_present) {
+            (true, true) => true_positive += 1,
+            (false, true) => false_negative += 1,
+            (true, false) => false_positive += 1,
+            (false, false) => true_negative += 1,
         }
     }
 
     let total = cases.len().max(1) as f64;
-    let accuracy = found_reliable as f64 / total;
-    let erroneous = found_unreliable as f64 / total;
+    let accuracy = (true_positive + true_negative) as f64 / total;
+    let erroneous = false_positive as f64 / total;
+    let precision = if true_positive + false_positive == 0 {
+        0.0
+    } else {
+        true_positive as f64 / (true_positive + false_positive) as f64
+    };
+    let recall = if true_positive + false_negative == 0 {
+        0.0
+    } else {
+        true_positive as f64 / (true_positive + false_negative) as f64
+    };
 
     if json_output {
         println!(
@@ -134,11 +142,14 @@ fn main() {
             serde_json::json!({
                 "cases": cases.len(),
                 "iterations": iterations,
-                "found_reliable": found_reliable,
-                "found_unreliable": found_unreliable,
-                "not_found": not_found,
+                "true_positive": true_positive,
+                "false_negative": false_negative,
+                "false_positive": false_positive,
+                "true_negative": true_negative,
                 "accuracy_pct": (accuracy * 100.0 * 10.0).round() / 10.0,
                 "erroneous_pct": (erroneous * 100.0 * 10.0).round() / 10.0,
+                "precision_pct": (precision * 100.0 * 10.0).round() / 10.0,
+                "recall_pct": (recall * 100.0 * 10.0).round() / 10.0,
                 "locate_ms": {
                     "p50": (percentile(timings.clone(), 0.50) * 10.0).round() / 10.0,
                     "p95": (percentile(timings.clone(), 0.95) * 10.0).round() / 10.0,
@@ -147,11 +158,14 @@ fn main() {
         );
     } else {
         println!("всего запросов: {}", cases.len());
-        println!("найдено надёжно: {found_reliable}");
-        println!("найдено ненадёжно: {found_unreliable}");
-        println!("не найдено: {not_found}");
-        println!("точность: {:.1}%", accuracy * 100.0);
-        println!("доля ненадёжных (ошибочных): {:.1}%", erroneous * 100.0);
+        println!("истинно положительных: {true_positive}");
+        println!("ложно отрицательных (пропуски): {false_negative}");
+        println!("ложно положительных: {false_positive}");
+        println!("истинно отрицательных: {true_negative}");
+        println!("точность (accuracy): {:.1}%", accuracy * 100.0);
+        println!("precision: {:.1}%", precision * 100.0);
+        println!("recall: {:.1}%", recall * 100.0);
+        println!("доля ошибочных действий: {:.1}%", erroneous * 100.0);
         println!(
             "locate p50/p95: {:.1}/{:.1} мс",
             percentile(timings.clone(), 0.50),
