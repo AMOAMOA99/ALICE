@@ -41,6 +41,8 @@ const UI_DIST = path.join(ROOT, "ui", "dist");
 const PRELOAD = path.join(__dirname, "preload.js");
 /// Иконка окна/панели задач: тот же «глаз», что в трее и установщике.
 const APP_ICON = path.join(ROOT, "assets", "alice.ico");
+/// Windows: единый AUMID для панели задач, уведомлений и ярлыка.
+app.setAppUserModelId("local.alice.command-center");
 
 /// Dev-режим: `ALICE_DEV_URL=http://127.0.0.1:1420`.
 const DEV_URL = process.env.ALICE_DEV_URL ?? null;
@@ -262,6 +264,17 @@ function createWindow(): BrowserWindow {
 
   window.removeMenu();
 
+  // Windows: значок кнопки панели задач берётся из AppUserModel, а не из exe.
+  window.setAppDetails({
+    appId: "local.alice.command-center",
+    appIconPath: APP_ICON,
+    appIconIndex: 0,
+    relaunchDisplayName: "A.L.I.C.E. Command Center",
+    relaunchCommand: app.isPackaged
+      ? `"${process.execPath}"`
+      : `"${process.execPath}" "${app.getAppPath()}"`,
+  });
+
   // Навигация только внутри оболочки; внешние ссылки не открываются.
   window.webContents.on("will-navigate", (event, target) => {
     const allowed = DEV_URL
@@ -432,7 +445,6 @@ const SMOKE_SCRIPT = `(async () => {
 
 async function boot(): Promise<void> {
   Menu.setApplicationMenu(null);
-  app.setAppUserModelId("local.alice.command-center");
 
   await protocol.handle(APP_SCHEME, serveApp);
   registerIpc();
