@@ -10,6 +10,7 @@ import type {
   PermissionDecision,
   GuardMetrics,
   LearningSource,
+  SourceIndexReport,
   SpeechAudio,
   SystemState,
   TasksSnapshot,
@@ -188,6 +189,8 @@ export const bridge = {
     id: number,
     status: string,
   ): Promise<LearningSource> => call<LearningSource>("learning_source_set_status", { id, status }),
+  learningIndexSource: (id: number, maxBytes?: number): Promise<SourceIndexReport> =>
+    call<SourceIndexReport>("learning_index_source", { id, maxBytes }),
   memoryExportJson: (): Promise<string> => call<string>("memory_export_json"),
   mediaNowPlaying: (): Promise<MediaNowPlaying | null> =>
     call<MediaNowPlaying | null>("media_now_playing"),

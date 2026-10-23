@@ -739,7 +739,7 @@ pub struct LearningSource {
     pub license: String,
     /// Уровень доверия содержимому.
     pub trust: Trust,
-    /// Контрольная сумма (для обнаружения изменений/повторов).
+    /// Контрольная сумма проиндексированного содержимого.
     pub checksum: String,
     /// Статус обработки: registered → indexing → indexed | error.
     pub status: String,
@@ -747,6 +747,68 @@ pub struct LearningSource {
     pub added_at_ms: i64,
     /// Когда последний раз индексирован.
     pub last_indexed_at_ms: Option<i64>,
+    /// Сколько фрагментов индекса сохранено.
+    pub chunks: i64,
+}
+
+/// Фрагмент индекса источника (локальный текст, без векторов).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LearningChunk {
+    /// Идентификатор фрагмента.
+    pub id: i64,
+    /// Источник.
+    pub source_id: i64,
+    /// Порядковый номер внутри источника.
+    pub ordinal: i64,
+    /// Текст фрагмента.
+    pub text: String,
+    /// Контрольная сумма фрагмента.
+    pub checksum: String,
+    /// Когда создан.
+    pub created_at_ms: i64,
+}
+
+/// Результат ручной индексации: источник, число фрагментов и символов.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceIndexReport {
+    /// Обновлённый источник.
+    pub source: LearningSource,
+    /// Число фрагментов.
+    pub chunks: usize,
+    /// Суммарное число символов.
+    pub characters: usize,
+}
+
+const SOURCE_COLUMNS: &str = "s.id, s.uri, s.kind, s.title, s.license, s.trust, \
+     s.checksum, s.status, s.added_at_ms, s.last_indexed_at_ms, \
+     (SELECT COUNT(*) FROM learning_chunks c WHERE c.source_id = s.id)";
+
+fn source_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<LearningSource> {
+    let trust: String = row.get(5)?;
+    Ok(LearningSource {
+        id: row.get(0)?,
+        uri: row.get(1)?,
+        kind: row.get(2)?,
+        title: row.get(3)?,
+        license: row.get(4)?,
+        trust: Trust::parse(&trust).unwrap_or(Trust::Hypothesis),
+        checksum: row.get(6)?,
+        status: row.get(7)?,
+        added_at_ms: row.get(8)?,
+        last_indexed_at_ms: row.get(9)?,
+        chunks: row.get(10)?,
+    })
+}
+
+fn chunk_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<LearningChunk> {
+    Ok(LearningChunk {
+        id: row.get(0)?,
+        source_id: row.get(1)?,
+        ordinal: row.get(2)?,
+        text: row.get(3)?,
+        checksum: row.get(4)?,
+        created_at_ms: row.get(5)?,
+    })
 }
 
 impl MemoryDb {
@@ -756,27 +818,28 @@ impl MemoryDb {
     /// Ошибка SQLite.
     pub fn list_sources(&self) -> Result<Vec<LearningSource>, DbError> {
         self.with_conn(|conn| {
-            let mut stmt = conn.prepare(
-                "SELECT id, uri, kind, title, license, trust, checksum, status,
-                        added_at_ms, last_indexed_at_ms
-                 FROM learning_sources ORDER BY added_at_ms DESC, id",
-            )?;
-            let rows = stmt.query_map([], |row| {
-                let trust: String = row.get(5)?;
-                Ok(LearningSource {
-                    id: row.get(0)?,
-                    uri: row.get(1)?,
-                    kind: row.get(2)?,
-                    title: row.get(3)?,
-                    license: row.get(4)?,
-                    trust: Trust::parse(&trust).unwrap_or(Trust::Hypothesis),
-                    checksum: row.get(6)?,
-                    status: row.get(7)?,
-                    added_at_ms: row.get(8)?,
-                    last_indexed_at_ms: row.get(9)?,
-                })
-            })?;
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {SOURCE_COLUMNS}
+                 FROM learning_sources s ORDER BY s.added_at_ms DESC, s.id"
+            ))?;
+            let rows = stmt.query_map([], source_from_row)?;
             Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+    }
+
+    /// Один источник по идентификатору.
+    ///
+    /// # Errors
+    /// Ошибка SQLite.
+    pub fn source(&self, id: i64) -> Result<Option<LearningSource>, DbError> {
+        self.with_conn(|conn| {
+            conn.query_row(
+                &format!("SELECT {SOURCE_COLUMNS} FROM learning_sources s WHERE s.id = ?1"),
+                [id],
+                source_from_row,
+            )
+            .optional()
+            .map_err(DbError::from)
         })
     }
 
@@ -810,82 +873,250 @@ impl MemoryDb {
                 ],
             )?;
             let id = conn.last_insert_rowid();
-            let mut stmt = conn.prepare(
-                "SELECT id, uri, kind, title, license, trust, checksum, status,
-                        added_at_ms, last_indexed_at_ms
-                 FROM learning_sources WHERE id = ?1",
-            )?;
-            let source = stmt.query_row([id], |row| {
-                let trust: String = row.get(5)?;
-                Ok(LearningSource {
-                    id: row.get(0)?,
-                    uri: row.get(1)?,
-                    kind: row.get(2)?,
-                    title: row.get(3)?,
-                    license: row.get(4)?,
-                    trust: Trust::parse(&trust).unwrap_or(Trust::Hypothesis),
-                    checksum: row.get(6)?,
-                    status: row.get(7)?,
-                    added_at_ms: row.get(8)?,
-                    last_indexed_at_ms: row.get(9)?,
-                })
-            })?;
-            Ok(source)
+            conn.query_row(
+                &format!("SELECT {SOURCE_COLUMNS} FROM learning_sources s WHERE s.id = ?1"),
+                [id],
+                source_from_row,
+            )
+            .map_err(DbError::from)
         })
     }
 
-    /// Удалить источник из реестра.
+    /// Удалить источник вместе с его индексом.
     ///
     /// # Errors
     /// Ошибка SQLite.
     pub fn remove_source(&self, id: i64) -> Result<bool, DbError> {
         self.with_conn(|conn| {
-            let changed = conn.execute("DELETE FROM learning_sources WHERE id = ?1", [id])?;
+            let tx = conn.unchecked_transaction()?;
+            tx.execute("DELETE FROM learning_chunks WHERE source_id = ?1", [id])?;
+            let changed = tx.execute("DELETE FROM learning_sources WHERE id = ?1", [id])?;
+            tx.commit()?;
             Ok(changed > 0)
         })
     }
 
     /// Обновить статус обработки источника.
     ///
+    /// `registered` — сброс: фрагменты индекса удаляются, контрольная сумма
+    /// очищается. `indexed` без фрагментов отклоняется: статус не должен
+    /// опережать реальную индексацию.
+    ///
     /// # Errors
-    /// Ошибка SQLite.
+    /// Ошибка SQLite, неизвестный статус или `indexed` без индекса.
     pub fn set_source_status(
         &self,
         id: i64,
         status: &str,
     ) -> Result<Option<LearningSource>, DbError> {
+        if !matches!(status, "registered" | "indexing" | "indexed" | "error") {
+            return Err(DbError::Logic(format!("неизвестный статус: {status}")));
+        }
         self.with_conn(|conn| {
-            conn.execute(
-                "UPDATE learning_sources SET status = ?1, last_indexed_at_ms = CASE
-                    WHEN ?1 = 'indexed' THEN ?2 ELSE last_indexed_at_ms END
-                  WHERE id = ?3",
-                rusqlite::params![status, now_millis(), id],
-            )?;
-            let mut stmt = conn.prepare(
-                "SELECT id, uri, kind, title, license, trust, checksum, status,
-                        added_at_ms, last_indexed_at_ms
-                 FROM learning_sources WHERE id = ?1",
-            )?;
-            let source = stmt
-                .query_row([id], |row| {
-                    let trust: String = row.get(5)?;
-                    Ok(LearningSource {
-                        id: row.get(0)?,
-                        uri: row.get(1)?,
-                        kind: row.get(2)?,
-                        title: row.get(3)?,
-                        license: row.get(4)?,
-                        trust: Trust::parse(&trust).unwrap_or(Trust::Hypothesis),
-                        checksum: row.get(6)?,
-                        status: row.get(7)?,
-                        added_at_ms: row.get(8)?,
-                        last_indexed_at_ms: row.get(9)?,
-                    })
+            let exists: bool = conn
+                .query_row("SELECT 1 FROM learning_sources WHERE id = ?1", [id], |_| {
+                    Ok(true)
                 })
-                .optional()?;
-            Ok(source)
+                .optional()?
+                .unwrap_or(false);
+            if !exists {
+                return Ok(None);
+            }
+            let tx = conn.unchecked_transaction()?;
+            if status == "registered" {
+                tx.execute("DELETE FROM learning_chunks WHERE source_id = ?1", [id])?;
+                tx.execute(
+                    "UPDATE learning_sources
+                        SET status = 'registered', checksum = '', last_indexed_at_ms = NULL
+                      WHERE id = ?1",
+                    [id],
+                )?;
+            } else if status == "indexed" {
+                let chunks: i64 = tx.query_row(
+                    "SELECT COUNT(*) FROM learning_chunks WHERE source_id = ?1",
+                    [id],
+                    |row| row.get(0),
+                )?;
+                if chunks == 0 {
+                    return Err(DbError::Logic(
+                        "нечего помечать готовым: сначала проиндексируйте источник".to_string(),
+                    ));
+                }
+                tx.execute(
+                    "UPDATE learning_sources
+                        SET status = 'indexed', last_indexed_at_ms = ?1
+                      WHERE id = ?2",
+                    rusqlite::params![now_millis(), id],
+                )?;
+            } else {
+                tx.execute(
+                    "UPDATE learning_sources SET status = ?1 WHERE id = ?2",
+                    rusqlite::params![status, id],
+                )?;
+            }
+            tx.commit()?;
+            conn.query_row(
+                &format!("SELECT {SOURCE_COLUMNS} FROM learning_sources s WHERE s.id = ?1"),
+                [id],
+                source_from_row,
+            )
+            .optional()
+            .map_err(DbError::from)
         })
     }
+
+    /// Фрагменты индекса источника по порядку.
+    ///
+    /// # Errors
+    /// Ошибка SQLite.
+    pub fn source_chunks(&self, source_id: i64) -> Result<Vec<LearningChunk>, DbError> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, source_id, ordinal, text, checksum, created_at_ms
+                 FROM learning_chunks WHERE source_id = ?1 ORDER BY ordinal",
+            )?;
+            let rows = stmt.query_map([source_id], chunk_from_row)?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+    }
+
+    /// Проиндексировать локальный текстовый файл.
+    ///
+    /// Читает только локальный файл, только UTF-8, без сети и без исполнения
+    /// содержимого. Старый индекс источника заменяется атомарно. Размер
+    /// ограничен `max_bytes` (1 КиБ … 8 МиБ).
+    ///
+    /// # Errors
+    /// Источник не найден или не локальный файл; файл недоступен, двоичный,
+    /// больше лимита или без текста; ошибка SQLite.
+    pub fn index_source(&self, id: i64, max_bytes: usize) -> Result<SourceIndexReport, DbError> {
+        let source = self
+            .source(id)?
+            .ok_or_else(|| DbError::Logic(format!("источник id={id} не найден")))?;
+        if source.kind != "local_file" {
+            return Err(DbError::Logic(format!(
+                "индексация типа «{}» не поддерживается: только local_file",
+                source.kind
+            )));
+        }
+        let limit = max_bytes.clamp(1024, 8 * 1024 * 1024);
+        let path = std::path::Path::new(&source.uri);
+        let meta = std::fs::metadata(path)
+            .map_err(|error| DbError::Logic(format!("файл недоступен: {error}")))?;
+        if !meta.is_file() {
+            return Err(DbError::Logic("источник не является файлом".to_string()));
+        }
+        if meta.len() > limit as u64 {
+            return Err(DbError::Logic(format!("файл больше лимита {limit} байт")));
+        }
+        let bytes = std::fs::read(path)
+            .map_err(|error| DbError::Logic(format!("чтение файла не удалось: {error}")))?;
+        if bytes.contains(&0) {
+            return Err(DbError::Logic(
+                "двоичный файл: индексируются только тексты UTF-8".to_string(),
+            ));
+        }
+        let text = String::from_utf8(bytes)
+            .map_err(|error| DbError::Logic(format!("файл не UTF-8: {error}")))?;
+        let chunks = chunk_text(&text, 1200);
+        if chunks.is_empty() {
+            return Err(DbError::Logic("в файле нет текста для индекса".to_string()));
+        }
+        let checksum = checksum_hex(text.as_bytes());
+        let characters: usize = chunks.iter().map(|chunk| chunk.chars().count()).sum();
+
+        self.with_conn(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            tx.execute("DELETE FROM learning_chunks WHERE source_id = ?1", [id])?;
+            {
+                let mut stmt = tx.prepare(
+                    "INSERT INTO learning_chunks
+                       (source_id, ordinal, text, checksum, created_at_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                )?;
+                for (ordinal, chunk) in chunks.iter().enumerate() {
+                    stmt.execute(rusqlite::params![
+                        id,
+                        ordinal as i64,
+                        chunk,
+                        checksum_hex(chunk.as_bytes()),
+                        now_millis()
+                    ])?;
+                }
+            }
+            tx.execute(
+                "UPDATE learning_sources
+                    SET status = 'indexed', checksum = ?1, last_indexed_at_ms = ?2
+                  WHERE id = ?3",
+                rusqlite::params![checksum, now_millis(), id],
+            )?;
+            tx.commit()?;
+            Ok(())
+        })?;
+
+        let updated = self
+            .source(id)?
+            .ok_or_else(|| DbError::Logic(format!("источник id={id} исчез при индексации")))?;
+        Ok(SourceIndexReport {
+            source: updated,
+            chunks: chunks.len(),
+            characters,
+        })
+    }
+}
+
+/// Контрольная сумма FNV-1a 64-бит (hex). Не криптоподпись.
+fn checksum_hex(bytes: &[u8]) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+/// Разбить текст на фрагменты не длиннее `max_chars`, по строкам и абзацам.
+fn chunk_text(text: &str, max_chars: usize) -> Vec<String> {
+    let max_chars = max_chars.max(80);
+    let mut chunks = Vec::new();
+    let mut current = String::new();
+    for line in text.lines() {
+        let line = line.trim_end();
+        if line.trim().is_empty() {
+            if !current.trim().is_empty() {
+                chunks.push(current.trim().to_string());
+                current.clear();
+            }
+            continue;
+        }
+        if current.chars().count() + line.chars().count() + 1 > max_chars {
+            if !current.trim().is_empty() {
+                chunks.push(current.trim().to_string());
+                current.clear();
+            }
+            if line.chars().count() > max_chars {
+                let mut buffer = String::new();
+                for character in line.chars() {
+                    buffer.push(character);
+                    if buffer.chars().count() >= max_chars {
+                        chunks.push(buffer.trim().to_string());
+                        buffer.clear();
+                    }
+                }
+                current = buffer;
+                continue;
+            }
+        }
+        if !current.is_empty() {
+            current.push('\n');
+        }
+        current.push_str(line);
+    }
+    if !current.trim().is_empty() {
+        chunks.push(current.trim().to_string());
+    }
+    chunks.retain(|chunk| !chunk.is_empty());
+    chunks
 }
 
 /// Готовая строка датасета (только по явному действию пользователя).
@@ -980,6 +1211,7 @@ mod tests {
         assert_eq!(source.uri, "C:/docs/guide.md");
         assert_eq!(source.status, "registered");
         assert_eq!(source.trust, Trust::Fact);
+        assert_eq!(source.chunks, 0);
 
         // Дубликат URI отклоняется, как и пустой URI.
         assert!(db
@@ -989,15 +1221,75 @@ mod tests {
             .add_source("  ", "local_file", "", "", Trust::Fact)
             .is_err());
 
-        // Статус и индексация.
-        let updated = db.set_source_status(source.id, "indexed").unwrap().unwrap();
-        assert_eq!(updated.status, "indexed");
-        assert!(updated.last_indexed_at_ms.is_some());
+        // Статус «indexed» без фрагментов отклоняется: статус не врёт.
+        assert!(db.set_source_status(source.id, "indexed").is_err());
+        assert!(db.set_source_status(source.id, "unknown").is_err());
+        let errored = db.set_source_status(source.id, "error").unwrap().unwrap();
+        assert_eq!(errored.status, "error");
 
         // Удаление.
         assert_eq!(db.list_sources().unwrap().len(), 1);
         assert!(db.remove_source(source.id).unwrap());
         assert!(db.list_sources().unwrap().is_empty());
+    }
+
+    #[test]
+    fn local_file_is_indexed_and_reset_forgets_chunks() {
+        let db = MemoryDb::open_in_memory().unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "alice-source-{}-{}.md",
+            std::process::id(),
+            now_millis()
+        ));
+        std::fs::write(&path, "Первый абзац о памяти.\n\nВторой абзац о голосе.\n").unwrap();
+
+        let uri = path.to_string_lossy().to_string();
+        let source = db
+            .add_source(&uri, "local_file", "Заметки", "", Trust::Fact)
+            .unwrap();
+        let report = db.index_source(source.id, 64 * 1024).unwrap();
+        assert_eq!(report.source.status, "indexed");
+        assert!(report.source.last_indexed_at_ms.is_some());
+        assert_eq!(report.source.checksum.len(), 16);
+        assert_eq!(report.chunks, 2);
+        assert_eq!(report.source.chunks, 2);
+        assert!(report.characters > 0);
+
+        let chunks = db.source_chunks(source.id).unwrap();
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(chunks[0].ordinal, 0);
+        assert!(chunks[0].text.contains("памяти"));
+
+        // Повторная индексация заменяет фрагменты, а не дублирует их.
+        let again = db.index_source(source.id, 64 * 1024).unwrap();
+        assert_eq!(again.chunks, 2);
+        assert_eq!(db.source_chunks(source.id).unwrap().len(), 2);
+
+        // Сброс удаляет индекс и контрольную сумму.
+        let reset = db
+            .set_source_status(source.id, "registered")
+            .unwrap()
+            .unwrap();
+        assert_eq!(reset.status, "registered");
+        assert!(reset.checksum.is_empty());
+        assert_eq!(db.source_chunks(source.id).unwrap().len(), 0);
+
+        // Бинарный файл отклоняется, как и несуществующий путь.
+        std::fs::write(&path, [0u8, 159, 146, 150]).unwrap();
+        assert!(db.index_source(source.id, 64 * 1024).is_err());
+        std::fs::remove_file(&path).unwrap();
+        assert!(db.index_source(source.id, 64 * 1024).is_err());
+
+        assert!(db.remove_source(source.id).unwrap());
+    }
+
+    #[test]
+    fn chunk_text_splits_long_lines_without_breaking_utf8() {
+        let text = "а".repeat(250);
+        let chunks = chunk_text(&text, 100);
+        assert_eq!(chunks.len(), 3);
+        assert!(chunks.iter().all(|chunk| chunk.chars().count() <= 100));
+        assert_eq!(chunks.concat(), text);
     }
 
     #[test]

@@ -892,7 +892,7 @@ fn system_state(desktop: &Arc<Desktop>) -> SystemState {
         ],
         learning: LearningState {
             status: "unavailable",
-            note: "Реестр источников есть; индексация и обучение не реализованы (этап 19)"
+            note: "Реестр источников и ручная индексация есть; планировщик и обучение не реализованы (этап 19)"
                 .to_string(),
         },
         captured_at: now_ms(),
@@ -1472,6 +1472,7 @@ fn source_json(source: &alice_memory::LearningSource) -> serde_json::Value {
         "status": source.status,
         "addedAtMs": source.added_at_ms,
         "lastIndexedAtMs": source.last_indexed_at_ms,
+        "chunks": source.chunks,
     })
 }
 
@@ -1528,6 +1529,37 @@ fn learning_source_set_status(
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("Источник id={id} не найден"))?;
     Ok(source_json(&source))
+}
+
+/// Проиндексировать локальный текстовый источник (только по действию оператора).
+fn learning_index_source(
+    desktop: &Arc<Desktop>,
+    id: i64,
+    max_bytes: Option<usize>,
+) -> Result<serde_json::Value, String> {
+    let db = alice_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let report = match db.index_source(id, max_bytes.unwrap_or(2 * 1024 * 1024)) {
+        Ok(report) => report,
+        Err(error) => {
+            // Ошибка индексации фиксируется в статусе, а не скрывается.
+            let _ = db.set_source_status(id, "error");
+            return Err(error.to_string());
+        }
+    };
+    desktop.event(
+        "learning_source_indexed",
+        "learning",
+        format!(
+            "Источник проиндексирован: {} фрагментов, {} символов",
+            report.chunks, report.characters
+        ),
+        "info",
+    );
+    Ok(serde_json::json!({
+        "source": source_json(&report.source),
+        "chunks": report.chunks,
+        "characters": report.characters,
+    }))
 }
 
 /// Перевести навык: `test` → Tested, `approve` → Approved, `disable` → Disabled.

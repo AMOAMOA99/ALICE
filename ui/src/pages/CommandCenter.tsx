@@ -539,7 +539,6 @@ export function CommandCenter({
             </div>
           ) : (
             <div className="empty">
-              <Music size={22} />
               <strong>Ничего не играет</strong>
               <span>{nowPlaying.error ?? "Медиасеанс не обнаружен (честно)."}</span>
             </div>
@@ -558,7 +557,6 @@ export function CommandCenter({
             </div>
           ) : (
             <div className="empty">
-              <CloudSun size={22} />
               <strong>Погода не подключена</strong>
               <span>{weatherState.data?.note ?? weatherState.error ?? "Источник не настроен"}</span>
             </div>

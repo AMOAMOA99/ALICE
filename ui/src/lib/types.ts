@@ -156,6 +156,14 @@ export interface LearningSource {
   status: string;
   addedAtMs: number;
   lastIndexedAtMs: number | null;
+  chunks: number;
+}
+
+/** Результат ручной индексации источника. */
+export interface SourceIndexReport {
+  source: LearningSource;
+  chunks: number;
+  characters: number;
 }
 
 /** Событие из Sentinel-истории. */

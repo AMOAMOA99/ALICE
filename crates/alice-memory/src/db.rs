@@ -16,7 +16,7 @@ use std::time::Duration;
 use rusqlite::{Connection, OptionalExtension};
 
 /// Текущая версия схемы (последняя применённая миграция).
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 
 /// Сколько резервных копий хранится (старые вытесняются).
 pub const MAX_BACKUPS: usize = 5;
@@ -335,6 +335,25 @@ CREATE TABLE IF NOT EXISTS learning_sources (
     added_at_ms INTEGER NOT NULL,
     last_indexed_at_ms INTEGER
 );
+"#,
+        },
+        Migration {
+            version: 6,
+            sql: r#"
+-- Индекс источников (Этап 19): фрагменты текста с происхождением.
+-- Контент хранится локально и только после явной индексации оператором.
+CREATE TABLE IF NOT EXISTS learning_chunks (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_id     INTEGER NOT NULL,
+    ordinal       INTEGER NOT NULL,
+    text          TEXT NOT NULL,
+    checksum      TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    UNIQUE(source_id, ordinal)
+);
+
+CREATE INDEX IF NOT EXISTS learning_chunks_source
+    ON learning_chunks(source_id, ordinal);
 "#,
         },
     ]

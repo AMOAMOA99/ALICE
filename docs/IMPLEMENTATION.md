@@ -83,7 +83,7 @@ autonomy, memory, resources, tools, core}`; обратных зависимос�
 | Голос | `synthesize_speech`, `stop_speech`, `voice_settings`, `set_voice_setting` |
 | Память | `memory_entries`, `memory_similar`, `memory_remember`, `memory_forget`, `memory_set_entry_disabled`, `memory_set_domain`, `memory_import_json`, `memory_prune`, `memory_export_json` |
 | Sentinel | `sentinel_history`, `sentinel_integrity`, `sentinel_defender`, `sentinel_policy` |
-| Обучение | `learning_skills`, `learning_experiments`, `learning_candidates`, `learning_dataset`, `learning_skill_transition`, `learning_skill_rollback`, `learning_rules`, `learning_evaluate_rule`, `learning_record_experiment`, `learning_sources`, `learning_source_add`, `learning_source_remove`, `learning_source_set_status` |
+| Обучение | `learning_skills`, `learning_experiments`, `learning_candidates`, `learning_dataset`, `learning_skill_transition`, `learning_skill_rollback`, `learning_rules`, `learning_evaluate_rule`, `learning_record_experiment`, `learning_sources`, `learning_source_add`, `learning_source_remove`, `learning_source_set_status`, `learning_index_source` |
 | Метрики | `performance_metrics` |
 | Медиа/погода | `media_now_playing`, `weather` |
 
@@ -171,7 +171,7 @@ Rust внутри себя.
 | `events` — Журнал | `events` |
 | `memory` — Память | `memory_entries`, `memory_similar`, `memory_remember`, `memory_forget`, `memory_set_entry_disabled`, `memory_set_domain`, `memory_export_json`, `memory_import_json`, `memory_prune`, `memory_duplicates` |
 | `voice` — Голос | `voice_settings`, `set_voice_setting`, `synthesize_speech`, `stop_speech` |
-| `learning` — Обучение | `learning_skills`, `learning_experiments`, `learning_candidates`, `learning_rules`, `learning_dataset`, `learning_skill_transition`, `learning_skill_rollback`, `learning_evaluate_rule`, `learning_sources`, `learning_source_add`, `learning_source_remove`, `learning_source_set_status` |
+| `learning` — Обучение | `learning_skills`, `learning_experiments`, `learning_candidates`, `learning_rules`, `learning_dataset`, `learning_skill_transition`, `learning_skill_rollback`, `learning_evaluate_rule`, `learning_sources`, `learning_source_add`, `learning_source_remove`, `learning_source_set_status`, `learning_index_source` |
 | `vision` — Зрение | `system_state.vision` |
 | `models` — Модели | `system_state.ai` |
 | `integrations` — Интеграции | `system_state.integrations` |
@@ -435,14 +435,15 @@ OBSERVE → INTERPRET → PLAN → VALIDATE → EXECUTE → VERIFY → (RECOVER)
 ### 7.1. Хранилище
 
 - SQLite, `bundled`, WAL, `synchronous=NORMAL`, `busy_timeout` 5 с.
-- Миграции версионируются; текущая схема — v5.
+- Миграции версионируются; текущая схема — v6.
 - `PRAGMA integrity_check` при открытии.
 - Бэкапы `VACUUM INTO`, `MAX_BACKUPS=5`.
 
 Таблицы: `settings`, `memory_entries`, `memory_entry_history`, `notes`,
 `task_history`, `tool_results`, `statistics`, `corrections`, `adaptive_rules`,
 `rule_evaluations`, `disabled_domains`, `learning_skills`,
-`learning_experiments`, `learning_skill_history`, `learning_sources`, `memory_fts`.
+`learning_experiments`, `learning_skill_history`, `learning_sources`,
+`learning_chunks`, `memory_fts`.
 
 ### 7.2. Поиск
 
@@ -473,9 +474,14 @@ OBSERVE → INTERPRET → PLAN → VALIDATE → EXECUTE → VERIFY → (RECOVER)
   доверие, контрольная сумма, статус `registered`/`indexing`/`indexed`/`error`.
   Таблица `learning_sources` (схема v5, `uri` уникален); команды
   `learning_sources`, `learning_source_add`, `learning_source_remove`,
-  `learning_source_set_status`. Реестр хранит только происхождение: контент не
-  загружается, индексатор и планировщик простоя ещё не реализованы, поэтому
-  раздел остаётся честно «частично».
+  `learning_source_set_status`.
+- Ручная индексация (схема v6, `learning_chunks`): `index_source` читает
+  локальный UTF-8 файл (≤ 8 МиБ), режет на фрагменты ≤ 1200 символов по
+  строкам/абзацам и атомарно заменяет старый индекс; команда
+  `learning_index_source`. Бинарные, не-UTF-8, слишком большие файлы и
+  не-`local_file` типы отклоняются. `registered` очищает индекс, `indexed` без
+  фрагментов отклоняется. Сеть, планировщик простоя, датасеты и обучение ещё
+  не подключены — раздел остаётся «частично».
 
 ## 8. Sentinel
 

@@ -54,6 +54,7 @@ pub const COMMANDS: &[&str] = &[
     "learning_source_add",
     "learning_source_remove",
     "learning_source_set_status",
+    "learning_index_source",
     "media_now_playing",
     "weather",
 ];
@@ -198,6 +199,11 @@ pub async fn dispatch(desktop: &Arc<Desktop>, command: &str, args: Value) -> Res
             arg(&args, "id")?,
             arg(&args, "status")?,
         )?),
+        "learning_index_source" => to_json(learning_index_source(
+            desktop,
+            arg(&args, "id")?,
+            opt(&args, "maxBytes")?,
+        )?),
         "media_now_playing" => to_json(media_now_playing()),
         "weather" => to_json(weather()),
         other => Err(format!("Неизвестная команда ядра: {other}")),
@@ -212,7 +218,7 @@ mod tests {
     #[test]
     fn commands_match_the_interface_contract() {
         let unique: HashSet<&str> = COMMANDS.iter().copied().collect();
-        assert_eq!(COMMANDS.len(), 43, "контракт — 43 команды");
+        assert_eq!(COMMANDS.len(), 44, "контракт — 44 команды");
         assert_eq!(unique.len(), COMMANDS.len(), "имена не повторяются");
         for name in [
             "system_state",

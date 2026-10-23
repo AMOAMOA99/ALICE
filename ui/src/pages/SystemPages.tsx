@@ -2026,11 +2026,11 @@ export function LearningPage({ state }: { state: SystemState | null }) {
           </div>
           <div className="info">
             <span className="info__label">Чего нет</span>
-            <strong>Индексация, датасет, откат</strong>
+            <strong>Планировщик, датасет, откат</strong>
             <p>
-              Контент не собирается, планировщик простоя не запускается. Без
-              оценки и отката любой прогон был бы необратимым изменением
-              поведения без доказательства пользы.
+              Индексация ручная и только для локальных файлов; автономного сбора,
+              оценки и отката пока нет. Без них любой прогон был бы необратимым
+              изменением поведения без доказательства пользы.
             </p>
           </div>
           <div className="info">
@@ -2129,6 +2129,22 @@ function SourcesPanel({ onChanged }: { onChanged: () => void }) {
     }
   };
 
+  const indexSource = async (id: number) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await bridge.learningIndexSource(id);
+      await load();
+      onChanged();
+    } catch (cause) {
+      setError(messageOf(cause));
+      // Ошибка фиксируется в статусе источника — перечитываем его.
+      await load();
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <Panel
       title="Источники данных"
@@ -2211,9 +2227,10 @@ function SourcesPanel({ onChanged }: { onChanged: () => void }) {
       </form>
 
       <p className="note">
-        Реестр хранит только происхождение и статус обработки. Контент не
-        загружается; сбор и индексация выполняются планировщиком простоя.
-        Доверие «факт» — единственное, что допускается в обучающие примеры.
+        Реестр хранит происхождение и статус. Индексация запускается вручную,
+        читает только локальный UTF-8 файл и сохраняет фрагменты в памяти; сеть,
+        планировщик простоя и обучение не подключены. Доверие «факт» —
+        единственное, что допускается в обучающие примеры.
       </p>
 
       {sources === null ? (
@@ -2233,6 +2250,9 @@ function SourcesPanel({ onChanged }: { onChanged: () => void }) {
                 <th scope="col">Тип</th>
                 <th scope="col">Доверие</th>
                 <th scope="col">Статус</th>
+                <th scope="col" className="memory-table__num">
+                  Фрагменты
+                </th>
                 <th scope="col" />
               </tr>
             </thead>
@@ -2249,16 +2269,22 @@ function SourcesPanel({ onChanged }: { onChanged: () => void }) {
                   <td className="mono">{source.kind}</td>
                   <td>{TRUST_LABEL[source.trust] ?? source.trust}</td>
                   <td className="mono">{source.status}</td>
+                  <td className="memory-table__num mono">{source.chunks}</td>
                   <td>
                     <div className="row">
                       {source.status !== "indexed" ? (
                         <button
                           type="button"
                           className="button button--tiny"
-                          disabled={busy}
-                          onClick={() => void setStatus(source.id, "indexed")}
+                          disabled={busy || source.kind !== "local_file"}
+                          title={
+                            source.kind === "local_file"
+                              ? "Прочитать локальный файл и сохранить фрагменты"
+                              : "Пока индексируются только локальные файлы"
+                          }
+                          onClick={() => void indexSource(source.id)}
                         >
-                          индексирован
+                          Индексировать
                         </button>
                       ) : (
                         <button
@@ -2267,7 +2293,7 @@ function SourcesPanel({ onChanged }: { onChanged: () => void }) {
                           disabled={busy}
                           onClick={() => void setStatus(source.id, "registered")}
                         >
-                          сброс
+                          Сброс
                         </button>
                       )}
                       <button

@@ -130,10 +130,10 @@ fn array_len(value: &Value) -> usize {
 fn every_command_answers_over_json_rpc() {
     let mut daemon = Daemon::start();
 
-    // Служебный статус: ровно 43 команды.
+    // Служебный статус: ровно 44 команды.
     let status = daemon.ok("core_status", json!({}));
     assert_eq!(status["state"], "ready");
-    assert_eq!(array_len(&status["commands"]), 43);
+    assert_eq!(array_len(&status["commands"]), 44);
     assert_eq!(status["version"], env!("CARGO_PKG_VERSION"));
 
     // Снимки и журналы.
@@ -277,26 +277,54 @@ fn memory_commands_round_trip_on_isolated_storage() {
     let bad = daemon.err("guard_classify", json!({ "verdict": "maybe" }));
     assert!(bad.contains("Вердикт"), "ожидался отказ: {bad}");
 
-    // Реестр источников автономного обучения: добавление → статус → удаление.
+    // Реестр источников автономного обучения: добавление → индексация → сброс → удаление.
     let sources = daemon.ok("learning_sources", json!({}));
     assert!(sources.is_array());
+    let note_path = std::env::temp_dir().join(format!(
+        "alice-parity-source-{}-{}.md",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("время")
+            .as_millis()
+    ));
+    std::fs::write(&note_path, "Первый абзац.\n\nВторой абзац о памяти.\n").expect("запись файла");
+    let note_uri = note_path.to_string_lossy().to_string();
     let added = daemon.ok(
         "learning_source_add",
-        json!({ "uri": "D:/notes.md", "kind": "local_file", "title": "Заметки", "license": "", "trust": "fact" }),
+        json!({ "uri": note_uri, "kind": "local_file", "title": "Заметки", "license": "", "trust": "fact" }),
     );
-    assert_eq!(added["uri"], "D:/notes.md");
+    assert_eq!(added["uri"], note_uri);
     assert_eq!(added["status"], "registered");
+    assert_eq!(added["chunks"], 0);
     let source_id = added["id"].as_i64().expect("id источника");
-    let indexed = daemon.ok(
+    // Статус не может опережать реальную индексацию.
+    let premature = daemon.err(
         "learning_source_set_status",
         json!({ "id": source_id, "status": "indexed" }),
     );
-    assert_eq!(indexed["status"], "indexed");
+    assert!(
+        premature.contains("проиндексируйте"),
+        "ожидался отказ: {premature}"
+    );
+    let indexed = daemon.ok("learning_index_source", json!({ "id": source_id }));
+    assert_eq!(indexed["source"]["status"], "indexed");
+    assert_eq!(indexed["chunks"], 2);
+    assert!(indexed["source"]["checksum"]
+        .as_str()
+        .is_some_and(|value| value.len() == 16));
     assert_eq!(array_len(&daemon.ok("learning_sources", json!({}))), 1);
+    let reset = daemon.ok(
+        "learning_source_set_status",
+        json!({ "id": source_id, "status": "registered" }),
+    );
+    assert_eq!(reset["status"], "registered");
+    assert_eq!(reset["chunks"], 0);
     assert_eq!(
         daemon.ok("learning_source_remove", json!({ "id": source_id })),
         json!(true)
     );
+    let _ = std::fs::remove_file(&note_path);
     assert_eq!(array_len(&daemon.ok("learning_sources", json!({}))), 0);
 
     assert_eq!(daemon.ok("memory_forget", json!({ "id": id })), json!(true));
