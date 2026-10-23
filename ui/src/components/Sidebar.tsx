@@ -2,6 +2,7 @@ import { Layers } from "lucide-react";
 import { NAV_GROUPS, type SectionId } from "../navigation";
 import { statusTone } from "../lib/format";
 import type { Status } from "../lib/types";
+import brandIcon from "./brand.png";
 
 interface SidebarProps {
   current: SectionId;
@@ -20,7 +21,7 @@ export function Sidebar({ current, onNavigate, coreStatus, version }: SidebarPro
         title="Командный центр"
       >
         <span className="brand__mark" aria-hidden="true">
-          <span className="brand__eye" />
+          <img className="brand__icon" src={brandIcon} alt="" draggable={false} />
         </span>
         <span className="brand__text">
           <strong>A.L.I.C.E.</strong>

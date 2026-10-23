@@ -291,6 +291,9 @@ function createWindow(): BrowserWindow {
   window.once("ready-to-show", () => {
     if (!SMOKE) {
       window.show();
+      // Повторно применяем значок после показа: Windows кэширует иконку
+      // неактивной кнопки панели задач в момент создания окна.
+      window.setIcon(APP_ICON);
     }
   });
 
