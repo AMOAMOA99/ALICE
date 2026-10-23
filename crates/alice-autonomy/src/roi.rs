@@ -189,7 +189,7 @@ mod tests {
     #[test]
     fn changed_detects_real_change_in_region() {
         // 16×16 кадр: сетка 8×8 попадает в каждый пиксель.
-        let mut before = frame(16, 16);
+        let before = frame(16, 16);
         let mut after = before.clone();
         // Пиксель в центре региона меняется.
         let idx = (8 * 16 + 8) * 4;
