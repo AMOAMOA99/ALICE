@@ -39,6 +39,8 @@ const APP_URL = `${APP_SCHEME}://${APP_HOST}/`;
 const ROOT = path.resolve(__dirname, "../../..");
 const UI_DIST = path.join(ROOT, "ui", "dist");
 const PRELOAD = path.join(__dirname, "preload.js");
+/// Иконка окна/панели задач: тот же «глаз», что в трее и установщике.
+const APP_ICON = path.join(ROOT, "assets", "alice.ico");
 
 /// Dev-режим: `ALICE_DEV_URL=http://127.0.0.1:1420`.
 const DEV_URL = process.env.ALICE_DEV_URL ?? null;
@@ -243,7 +245,8 @@ function createWindow(): BrowserWindow {
     show: false,
     center: true,
     backgroundColor: "#07070C",
-    title: "A.L.I.C.E. — Command Center",
+    title: "A.L.I.C.E. - Command Center",
+    icon: APP_ICON,
     autoHideMenuBar: true,
     webPreferences: {
       preload: PRELOAD,

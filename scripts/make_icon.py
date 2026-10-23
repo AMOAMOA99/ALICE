@@ -1,8 +1,8 @@
-"""Иконка ALICE: гранёный кристалл «A» в наклонной орбите.
+"""Иконка ALICE: фирменный «глаз в контуре» (как в интерфейсе и на эмблеме).
 
-Рисуется с 4-кратным суперсэмплингом, чтобы мелкие размеры (16×16)
-оставались чистыми. Палитра совпадает с интерфейсом:
-фиолетовый градиент ядра, циановая орбита, белый блик.
+Тёмный скруглённый квадрат с фиолетовым свечением и сеткой, поверх — знак:
+внешний контур-«радар» с боковым выступом, внутреннее кольцо, стрелка сверху,
+две диагонали и глаз с бликом. Рисуется с 4-кратным суперсэмплингом.
 
 Запуск: python scripts/make_icon.py
 Результат: assets/alice.png (256), assets/alice.ico (16…256).
@@ -18,130 +18,193 @@ OUT_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 SIZE = 1024
 SS = 4  # суперсэмплинг
 
-VIOLET = (167, 139, 250)
-VIOLET_DARK = (72, 48, 140)
-CORE_DARK = (24, 16, 48)
-CYAN = (103, 232, 249)
-WHITE = (255, 255, 255)
+BG_TOP = (18, 13, 30)
+BG_BOTTOM = (11, 8, 20)
+BLOOM = (109, 70, 190)
+GRID = (167, 139, 250)
+LAVENDER = (186, 166, 240)
+DARK = (10, 7, 18)
+WHITE = (245, 243, 255)
 
 
-def lerp(a: tuple[int, int, int], b: tuple[int, int, int], t: float) -> tuple[int, int, int]:
+def lerp(
+    a: tuple[int, int, int], b: tuple[int, int, int], t: float
+) -> tuple[int, int, int]:
     t = max(0.0, min(1.0, t))
     return tuple(int(round(a[i] + (b[i] - a[i]) * t)) for i in range(3))
+
+
+def rounded_mask(work: int) -> Image.Image:
+    mask = Image.new("L", (work, work), 0)
+    ImageDraw.Draw(mask).rounded_rectangle(
+        [0, 0, work - 1, work - 1], radius=int(work * 0.22), fill=255
+    )
+    return mask
+
+
+def background(work: int, mask: Image.Image) -> Image.Image:
+    """Тёмный градиент, фиолетовое свечение и едва заметная сетка."""
+    small = 96
+    sample = Image.new("RGB", (small, small))
+    pixels = sample.load()
+    for y in range(small):
+        for x in range(small):
+            t = (x + y) / (2 * (small - 1))
+            base = lerp(BG_TOP, BG_BOTTOM, t)
+            # Свечение по центру, чуть выше середины.
+            d = math.hypot((x - small * 0.5) / small, (y - small * 0.46) / small)
+            bloom = max(0.0, 1.0 - d / 0.62)
+            pixels[x, y] = lerp(base, BLOOM, bloom * bloom * 0.55)
+    canvas = sample.resize((work, work), Image.BILINEAR).convert("RGBA")
+
+    grid = Image.new("RGBA", (work, work), (0, 0, 0, 0))
+    gd = ImageDraw.Draw(grid)
+    step = work / 13
+    for index in range(1, 13):
+        pos = index * step
+        gd.line([(pos, 0), (pos, work)], fill=(*GRID, 7), width=max(1, work // 1200))
+        gd.line([(0, pos), (work, pos)], fill=(*GRID, 7), width=max(1, work // 1200))
+    canvas.alpha_composite(grid)
+
+    result = Image.new("RGBA", (work, work), (0, 0, 0, 0))
+    result.paste(canvas, (0, 0), mask)
+    return result
+
+
+def lens_points(cx: float, cy: float, half_w: float, half_h: float, steps: int = 64):
+    """Замкнутый контур «глаза»: два симметричных свода."""
+    top = []
+    bottom = []
+    for index in range(steps + 1):
+        t = -1.0 + 2.0 * index / steps
+        y = half_h * (1.0 - abs(t) ** 1.7) ** 0.62
+        x = cx + t * half_w
+        top.append((x, cy - y))
+        bottom.append((x, cy + y))
+    return top + list(reversed(bottom))
+
+
+def emblem(work: int) -> Image.Image:
+    """Знак: контур-радар, кольцо, стрелка, диагонали и глаз."""
+    layer = Image.new("RGBA", (work, work), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(layer)
+    c = work / 2
+    stroke = work * 0.046
+    radius = work * 0.360
+
+    # 1. Внешний контур: кольцо с прямыми срезами и боковым выступом.
+    draw.ellipse(
+        [c - radius, c - radius, c + radius, c + radius],
+        outline=(*LAVENDER, 255),
+        width=int(stroke),
+    )
+    # Прямые срезы сверху-слева и снизу-слева: убираем дугу за хордой и
+    # соединяем концы прямой — контур остаётся замкнутым.
+    for angle in (math.radians(133), math.radians(227)):
+        spread = math.radians(21)
+        a1 = angle - spread
+        a2 = angle + spread
+        p1 = (c + math.cos(a1) * radius, c + math.sin(a1) * radius)
+        p2 = (c + math.cos(a2) * radius, c + math.sin(a2) * radius)
+        far1 = (c + math.cos(a1) * radius * 1.5, c + math.sin(a1) * radius * 1.5)
+        far2 = (c + math.cos(a2) * radius * 1.5, c + math.sin(a2) * radius * 1.5)
+        cut = Image.new("RGBA", (work, work), (0, 0, 0, 0))
+        ImageDraw.Draw(cut).polygon(
+            [p1, p2, far2, far1], fill=(0, 0, 0, 255)
+        )
+        layer = Image.composite(
+            Image.new("RGBA", (work, work), (0, 0, 0, 0)),
+            layer,
+            cut.getchannel("A"),
+        )
+        draw = ImageDraw.Draw(layer)
+        draw.line([p1, p2], fill=(*LAVENDER, 255), width=int(stroke))
+
+    # Боковой выступ справа.
+    tab_w = work * 0.085
+    tab_h = work * 0.150
+    draw.rounded_rectangle(
+        [c + radius - stroke * 0.5, c - tab_h / 2, c + radius + tab_w, c + tab_h / 2],
+        radius=work * 0.012,
+        fill=(*LAVENDER, 255),
+    )
+
+    # 2. Внутреннее кольцо.
+    inner = work * 0.205
+    draw.ellipse(
+        [c - inner, c - inner, c + inner, c + inner],
+        outline=(*LAVENDER, 255),
+        width=int(work * 0.026),
+    )
+
+    # 3. Стрелка сверху вниз: от верхней точки кольца к глазу.
+    stem_top = c - inner
+    stem_bottom = c - work * 0.075
+    draw.line(
+        [(c, stem_top), (c, stem_bottom)],
+        fill=(*LAVENDER, 255),
+        width=int(work * 0.042),
+    )
+    head = work * 0.078
+    draw.polygon(
+        [
+            (c, c - work * 0.005),
+            (c - head * 0.72, c - work * 0.088),
+            (c + head * 0.72, c - work * 0.088),
+        ],
+        fill=(*LAVENDER, 255),
+    )
+
+    # 4. Диагонали к нижней части контура.
+    for angle in (math.radians(142), math.radians(38)):
+        start = (c + math.cos(angle) * work * 0.040, c + math.sin(angle) * work * 0.030)
+        end = (c + math.cos(angle) * radius * 0.94, c + math.sin(angle) * radius * 0.94)
+        draw.line([start, end], fill=(*LAVENDER, 255), width=int(work * 0.040))
+
+    # 5. Глаз: тёмная склера, светлый контур, зрачок и блик.
+    half_w = work * 0.098
+    half_h = work * 0.046
+    draw.polygon(lens_points(c, c, half_w, half_h), fill=(*DARK, 255))
+    draw.line(
+        lens_points(c, c, half_w, half_h) + [lens_points(c, c, half_w, half_h)[0]],
+        fill=(*LAVENDER, 255),
+        width=int(work * 0.011),
+        joint="curve",
+    )
+    pupil = work * 0.030
+    draw.ellipse([c - pupil, c - pupil, c + pupil, c + pupil], fill=(0, 0, 0, 255))
+    glint = work * 0.009
+    gx = c + work * 0.011
+    gy = c - work * 0.012
+    draw.ellipse([gx - glint, gy - glint, gx + glint, gy + glint], fill=(*WHITE, 245))
+
+    return layer
 
 
 def draw_icon(size: int) -> Image.Image:
     """Нарисовать иконку заданного размера с прозрачным фоном."""
     work = size * SS
-    img = Image.new("RGBA", (work, work), (0, 0, 0, 0))
-    c = work / 2.0
-    radius = work * 0.385
+    mask = rounded_mask(work)
+    canvas = background(work, mask)
 
-    # 1. Короткое свечение у ободка (широкая аура делала значок бледным).
-    aura = Image.new("RGBA", (work, work), (0, 0, 0, 0))
-    ad = ImageDraw.Draw(aura)
-    for step in range(10, 0, -1):
-        r = radius * (1.0 + step * 0.010)
-        alpha = int(4 + 20 * (1.0 - step / 10.0))
-        ad.ellipse([c - r, c - r, c + r, c + r], fill=(*VIOLET, alpha))
-    aura = aura.filter(ImageFilter.GaussianBlur(work * 0.008))
-    img.alpha_composite(aura)
+    sign = emblem(work)
+    glow = sign.filter(ImageFilter.GaussianBlur(work * 0.018))
+    glow_alpha = glow.getchannel("A").point(lambda value: int(value * 0.75))
+    glow.putalpha(glow_alpha)
+    canvas.alpha_composite(glow)
+    canvas.alpha_composite(sign)
 
-    # 2. Ядро: от почти чёрного центра к насыщенному фиолетовому краю.
-    draw = ImageDraw.Draw(img)
-    steps = 110
-    for step in range(steps, 0, -1):
-        t = step / steps
-        r = radius * t
-        if t < 0.60:
-            color = lerp((10, 7, 20), (46, 28, 96), t / 0.60)
-        elif t < 0.88:
-            color = lerp((46, 28, 96), (96, 66, 190), (t - 0.60) / 0.28)
-        else:
-            color = lerp((96, 66, 190), (150, 116, 240), (t - 0.88) / 0.12)
-        dx = -radius * 0.16 * (1.0 - t)
-        dy = -radius * 0.18 * (1.0 - t)
-        draw.ellipse(
-            [c - r + dx, c - r + dy, c + r + dx, c + r + dy],
-            fill=(*color, 255),
-        )
-
-    # 3. Ободок: циан сверху, фиолетовый снизу. Тонкий и яркий.
-    ring = Image.new("RGBA", (work, work), (0, 0, 0, 0))
-    rd = ImageDraw.Draw(ring)
-    count = 900
-    for step in range(count):
-        angle = step / count * math.tau
-        x = c + math.cos(angle) * radius * 0.99
-        y = c + math.sin(angle) * radius * 0.99
-        color = lerp(CYAN, VIOLET, (math.sin(angle - math.pi / 2) + 1) / 2)
-        rr = work * 0.011
-        rd.ellipse([x - rr, y - rr, x + rr, y + rr], fill=(*color, 235))
-    ring = ring.filter(ImageFilter.GaussianBlur(work * 0.0018))
-    img.alpha_composite(ring)
-
-    # 4. Наклонная орбита с разрывом (как у ядра в интерфейсе).
-    orbit = Image.new("RGBA", (work, work), (0, 0, 0, 0))
-    od = ImageDraw.Draw(orbit)
-    tilt = 0.34
-    orbit_r = radius * 1.14
-    width = max(1.5, work * 0.0085)
-    segments = 900
-    for step in range(segments):
-        t = step / segments
-        if 0.02 < t < 0.09:
-            continue
-        angle = t * math.tau
-        x = c + math.cos(angle) * orbit_r
-        y = c + math.sin(angle) * orbit_r * tilt
-        alpha = int(150 + 90 * (0.5 + 0.5 * math.sin(angle)))
-        od.ellipse([x - width, y - width, x + width, y + width], fill=(*CYAN, alpha))
-    img.alpha_composite(orbit)
-
-    # 5. Спутник на орбите — маленькая яркая точка.
-    sat_angle = -0.62
-    sx = c + math.cos(sat_angle) * orbit_r
-    sy = c + math.sin(sat_angle) * orbit_r * tilt
-    draw = ImageDraw.Draw(img)
-    for k in range(4):
-        rr = work * (0.026 - k * 0.0055)
-        alpha = 110 + k * 45
-        draw.ellipse([sx - rr, sy - rr, sx + rr, sy + rr], fill=(*CYAN, min(255, alpha)))
-
-    # 6. Кристалл «A»: белые стойки, циановая перекладина, фиолетовое свечение.
-    h = radius * 0.60
-    w = radius * 0.38
-    top = (c, c - h)
-    left = (c - w, c + h * 0.80)
-    right = (c + w, c + h * 0.80)
-    thickness = work * 0.082
-
-    glow = Image.new("RGBA", (work, work), (0, 0, 0, 0))
-    gd = ImageDraw.Draw(glow)
-    gd.line([top, left], fill=(*VIOLET, 255), width=int(thickness * 2.2))
-    gd.line([top, right], fill=(*VIOLET, 255), width=int(thickness * 2.2))
-    glow = glow.filter(ImageFilter.GaussianBlur(work * 0.020))
-    img.alpha_composite(glow)
-
-    draw = ImageDraw.Draw(img)
-    draw.line([top, left], fill=(*WHITE, 255), width=int(thickness))
-    draw.line([top, right], fill=(*WHITE, 255), width=int(thickness))
-    bar_y = c + h * 0.12
-    draw.line(
-        [(c - w * 0.44, bar_y), (c + w * 0.44, bar_y)],
-        fill=(*CYAN, 255),
-        width=int(thickness * 0.80),
+    # Тонкая рамка по краю скруглённого квадрата.
+    border = Image.new("RGBA", (work, work), (0, 0, 0, 0))
+    ImageDraw.Draw(border).rounded_rectangle(
+        [0, 0, work - 1, work - 1],
+        radius=int(work * 0.22),
+        outline=(*GRID, 60),
+        width=max(2, int(work * 0.008)),
     )
+    canvas.alpha_composite(border)
 
-    # 7. Блик на вершине.
-    for k in range(3):
-        rr = work * (0.019 - k * 0.0055)
-        draw.ellipse(
-            [top[0] - rr, top[1] - rr, top[0] + rr, top[1] + rr],
-            fill=(*WHITE, 235 - k * 55),
-        )
-
-    return img.resize((size, size), Image.LANCZOS)
+    return canvas.resize((size, size), Image.LANCZOS)
 
 
 def main() -> int:

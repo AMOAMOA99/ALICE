@@ -270,11 +270,13 @@ export function CommandCenter({
           icon={<Activity size={16} />}
           className="span-2"
           aside={
-            <StatusPill
-              status={chat.busy ? "initializing" : runningTask ? "ready" : coreStatus}
-              label={chat.busy ? "выполняется" : runningTask ? "задача" : "ожидание"}
-              compact
-            />
+            chat.busy || runningTask || coreStatus !== "ready" ? (
+              <StatusPill
+                status={chat.busy ? "initializing" : runningTask ? "ready" : coreStatus}
+                label={chat.busy ? "выполняется" : runningTask ? "задача" : undefined}
+                compact
+              />
+            ) : undefined
           }
           onOpen={() => onNavigate(runningTask ? "tasks" : "chat")}
         >
@@ -368,7 +370,11 @@ export function CommandCenter({
         <Panel
           title="Память A.L.I.C.E."
           icon={<Brain size={16} />}
-          aside={<StatusPill status={state?.memory.status ?? "initializing"} compact />}
+          aside={
+            state?.memory.status === "ready" ? undefined : (
+              <StatusPill status={state?.memory.status ?? "initializing"} compact />
+            )
+          }
           onOpen={() => onNavigate("memory")}
         >
           <div className="metrics-pair">
@@ -459,7 +465,11 @@ export function CommandCenter({
         <Panel
           title="Зрение и управление"
           icon={<Eye size={16} />}
-          aside={<StatusPill status={state?.vision.status ?? "initializing"} compact />}
+          aside={
+            state?.vision.status === "ready" ? undefined : (
+              <StatusPill status={state?.vision.status ?? "initializing"} compact />
+            )
+          }
           onOpen={() => onNavigate("vision")}
         >
           <ul className="facts">
