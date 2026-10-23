@@ -108,11 +108,36 @@ fn main() {
             let start = Instant::now();
             let result = locate(&platform, &query);
             timings.push(start.elapsed().as_secs_f64() * 1000.0);
-            if let Ok(target) = result {
-                if target.is_reliable() && target.strategy != Strategy::Coordinates {
-                    reliable_target = true;
+            match &result {
+                Ok(target) => {
+                    if !json_output {
+                        println!(
+                            "  ~ {:?} reliable={} candidates={} desc={}",
+                            target.strategy,
+                            target.is_reliable(),
+                            target.candidates,
+                            target.description
+                        );
+                    }
+                    if target.is_reliable() && target.strategy != Strategy::Coordinates {
+                        reliable_target = true;
+                    }
+                }
+                Err(e) => {
+                    if !json_output {
+                        println!("  ~ ERR {e}");
+                    }
                 }
             }
+        }
+        let verdict = match (reliable_target, case.expected_present) {
+            (true, true) => "TP",
+            (false, true) => "FN",
+            (true, false) => "FP",
+            (false, false) => "TN",
+        };
+        if !json_output {
+            println!("  [{verdict}] {}", case.text);
         }
         match (reliable_target, case.expected_present) {
             (true, true) => true_positive += 1,
