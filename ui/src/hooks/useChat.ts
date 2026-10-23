@@ -53,7 +53,7 @@ export function useChat(onAnswer?: (text: string) => void): ChatState {
       if (!hasCore()) {
         push({
           role: "system",
-          text: "Ядро недоступно: интерфейс открыт вне оболочки Tauri/Electron.",
+          text: "Ядро недоступно: интерфейс открыт вне оболочки Electron.",
           actions: [],
           error: true,
           at: Date.now(),

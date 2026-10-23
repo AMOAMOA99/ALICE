@@ -23,7 +23,7 @@
   и Qwen2.5 0.5B/1.5B/3B/7B; модель выбирается под доступную память.
   Qwen3.5-9B в поставку не входит: проверенная модель — 4B; переход и
   бенчмарк — ADR-0020 (гейт D2).
-- **Command Center**: Tauri 2 + React 19 + TypeScript. Страницы «Командный
+- **Command Center**: Electron + React 19 + TypeScript. Страницы «Командный
   центр», «Диалог», «Память», «Обучение», «Голос», «Настройки»; данные из
   реальных API, недоступное помечено честно.
 - **Голос**: распознавание Vosk (16 кГц, VAD, активация по имени) и синтез
@@ -38,10 +38,9 @@
 - **Ресурсы**: профили Eco / Balanced / Performance / Adaptive, бюджеты VRAM,
   admission control для LLM и TTS, журнал метрик.
 
-Легаси-окно на egui (`crates/alice-ui`) остаётся рабочим до паритета, но не
-развивается. Продуктовый интерфейс — Tauri + React. После Electron и успешной
-финальной приёмки оба старых интерфейса и их код удаляются полностью
-(ADR-0021/0022), без сохранения как резерва.
+Легаси-интерфейсы (Tauri-оболочка `apps/desktop` и egui-окно `crates/alice-ui`)
+удалены после завершения миграции на Electron (ADR-0021/0022). Продуктовый
+интерфейс — Electron + React.
 
 Linux не заявлен: проект Windows-first, реального прогона на Linux нет.
 
@@ -51,9 +50,8 @@ Linux не заявлен: проект Windows-first, реального про
 
 В [Releases](https://github.com/fapinoalbert-pixel/ALICE/releases) лежат
 `ALICE-Setup-*.exe`. Важно: текущий установщик собирает **легаси egui-версию**
-(`alice-ui.exe`, версия в `scripts/alice.iss` — 0.7.0). Tauri-версия пока
-запускается из исходников; переключение установщика — после подтверждённого
-паритета.
+(`alice-ui.exe`, версия в `scripts/alice.iss` — 0.7.0). Упаковка Electron +
+daemon в установщик — этап 14; до этого приложение запускается из исходников.
 
 При установке можно отметить «Скачать компоненты ИИ»: модель и движки кладутся
 в `%LOCALAPPDATA%\ALICE\runtime`. Программа ставится в
@@ -67,16 +65,13 @@ Linux не заявлен: проект Windows-first, реального про
 
 ```powershell
 cargo build --workspace
-cargo build --release -p alice-desktop
 npm --prefix ui run build
 
-cargo run -p alice-ui                 # легаси-окно egui
 cargo run -p alice-cli -- --self-check --config config/alice.toml
 cargo run -p alice-cli -- ask "который час?"   # ответ без окна
 ```
 
-Electron-оболочка (этап 13, миграция идёт; ядро ещё не подключено, поэтому
-панели честно показывают «нет связи»):
+Electron-оболочка (этап 13; ядро — отдельный процесс `alice-core-daemon`):
 
 ```powershell
 npm --prefix apps/electron install
@@ -91,12 +86,11 @@ npm --prefix apps/electron run smoke   # дымовой прогон без по
 
 `npm --prefix apps/electron run smoke` не только проверяет мост, но и обходит
 все разделы интерфейса; пустая страница или `.notice--error` считаются
-провалом. Полные инструкции запуска, сборки и восстановления (включая откат на
-Tauri через тег `pre-electron-0.12.0`) — `docs/IMPLEMENTATION.md` §4.2.
+провалом. Полные инструкции запуска, сборки и восстановления — `docs/IMPLEMENTATION.md` §4.2.
 
 Полный набор тестов — `cargo test --workspace --locked`; фактический прогон:
 **863 passed, 0 failed, 5 ignored**, `EXIT=0` (см. `docs/STATUS.md`).
-Паритет команд Electron/Tauri — `cargo test -p alice-core-daemon --test parity`
+Паритет команд — `cargo test -p alice-core-daemon --test parity`
 (поднимает настоящий daemon с изолированным `LOCALAPPDATA`).
 Точечные прогоны:
 
@@ -146,7 +140,7 @@ powershell -ExecutionPolicy Bypass -File scripts\verify_install.ps1
 
 | Что | Объём |
 |---|---|
-| Приложение (Tauri/egui) | ~10–20 МБ |
+| Приложение (Electron) | ~10–20 МБ |
 | Модель Qwen3-4B Q4_K_M | 2,4 ГБ |
 | Vosk + русская модель | 210 МБ |
 | llama.cpp (CPU + Vulkan) | 135 МБ |
@@ -164,21 +158,20 @@ VRAM при бюджете 8 ГБ.
 ## Структура
 
 ```
-crates/            21 крейт: ядро, ИИ, голос, зрение, память, ресурсы
-apps/desktop/      Tauri 2: команды и мост к ядру (после Electron удаляется)
+crates/            20 крейтов: ядро, ИИ, голос, зрение, память, ресурсы
 apps/core-daemon/  Процесс ядра: JSON-RPC по stdio (общий dispatch)
-apps/electron/     Electron: окно Command Center (этап 13)
-ui/                React + TypeScript Command Center (после Electron — его renderer)
+apps/electron/     Electron: окно Command Center
+ui/                React + TypeScript Command Center (renderer Electron)
 services/          Python-воркеры: Vosk, Qwen3-TTS, UIA, браузер
 scripts/           сборка, версия, загрузка runtime, установщик
-docs/              PROJECT, PLAN, IMPLEMENTATION, STATUS, DECISIONS
+docs/              MASTER_PLAN, PROJECT, IMPLEMENTATION, STATUS, DECISIONS
 ```
 
 Ключевые крейты: `alice-core`, `alice-runtime`, `alice-ai`, `alice-voice`,
 `alice-platform`, `alice-autonomy`, `alice-memory`, `alice-security`,
 `alice-resources`, `alice-events`, `alice-tasks`, `alice-tools`, `alice-fault`,
 `alice-intent`, `alice-plugins`, `alice-modules`, `alice-services`,
-`alice-telemetry`, `alice-cli`, `alice-ui`, `alice-desktop-core`.
+`alice-telemetry`, `alice-cli`, `alice-desktop-core`.
 
 ## Ограничения
 

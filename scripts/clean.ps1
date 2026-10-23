@@ -26,8 +26,8 @@ if (Test-Path "dist") { Remove-Item "dist" -Recurse -Force }
 Write-Host "Проверка обязательных файлов"
 $required = @(
     "Cargo.toml",
-    "crates/alice-ui/src/main.rs",
     "crates/alice-platform/src/lib.rs",
+    "crates/alice-desktop-core/src/lib.rs",
     "config/alice.toml",
     "docs/STATUS.md"
 )

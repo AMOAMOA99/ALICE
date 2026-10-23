@@ -16,7 +16,7 @@ export interface AliceElectronBridge {
 
 declare global {
   interface Window {
-    /// Есть только в Electron-оболочке; в Tauri и браузере — undefined.
+    /// Есть только в Electron-оболочке; в другом окружении — undefined.
     alice?: AliceElectronBridge;
   }
 }

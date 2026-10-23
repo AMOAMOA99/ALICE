@@ -37,7 +37,7 @@ function renderCenter(onNavigate: (section: SectionId) => void = () => {}) {
   render(
     <CommandCenter
       state={null}
-      stateError="Оболочка Tauri не запущена: ядро ALICE недоступно"
+      stateError="Оболочка Electron не запущена: ядро ALICE недоступно"
       telemetry={null}
       telemetryError="нет снимка"
       events={[]}
@@ -57,7 +57,7 @@ describe("CommandCenter", () => {
       renderCenter();
       const alert = screen.getByRole("alert");
       expect(alert.textContent).toContain("Нет связи с ядром");
-      expect(alert.textContent).toContain("Tauri");
+      expect(alert.textContent).toContain("Electron");
     },
     TEST_TIMEOUT,
   );

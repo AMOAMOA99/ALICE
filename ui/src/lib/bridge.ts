@@ -1,4 +1,3 @@
-import { invoke } from "@tauri-apps/api/core";
 import type {
   AppEvent,
   CommandResult,
@@ -31,18 +30,15 @@ import type {
   WeatherState,
 } from "./types";
 
-// Две оболочки на время миграции (ADR-0023): Tauri внедряет
-// __TAURI_INTERNALS__, Electron — window.alice из preload. В обычном браузере
-// (vite dev) нет ни того, ни другого: интерфейс должен честно показать, что
-// ядро недоступно, а не подставлять демонстрационные данные.
-export const isTauri = (): boolean =>
-  typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-
+// Одна оболочка после гейта X (ADR-0023/0021): Electron — window.alice из
+// preload. В обычном браузере (vite dev) window.alice нет: интерфейс должен
+// честно показать, что ядро недоступно, а не подставлять демонстрационные
+// данные.
 export const isElectron = (): boolean =>
   typeof window !== "undefined" && window.alice?.shell === "electron";
 
-// «Ядро доступно» для страниц: не важно, какая оболочка запущена.
-export const hasCore = (): boolean => isElectron() || isTauri();
+// «Ядро доступно» для страниц.
+export const hasCore = (): boolean => isElectron();
 
 export class BridgeError extends Error {
   constructor(message: string) {
@@ -60,20 +56,13 @@ function reason(error: unknown): string {
 }
 
 async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
-  if (isElectron()) {
-    try {
-      return await window.alice!.invoke<T>(command, args);
-    } catch (error) {
-      throw new BridgeError(reason(error));
-    }
-  }
-  if (!isTauri()) {
+  if (!isElectron()) {
     throw new BridgeError(
-      "Оболочка Tauri/Electron не запущена: ядро ALICE недоступно",
+      "Оболочка Electron не запущена: ядро ALICE недоступно",
     );
   }
   try {
-    return await invoke<T>(command, args);
+    return await window.alice!.invoke<T>(command, args);
   } catch (error) {
     throw new BridgeError(reason(error));
   }

@@ -22,20 +22,19 @@ cargo clippy -p alice-memory -p alice-events -p alice-resources -- -D warnings
 cargo run --release -p alice-memory --example memory_bench -- 10000
 ```
 
-- Продуктовое окно — Tauri 2; frontend собирается в `ui/dist`, `beforeBuildCommand`
-  вызывает `npm --prefix ../../ui run build`.
+- Продуктовое окно — Electron; frontend собирается в `ui/dist` и раздаётся по
+  схеме `alice://app/`.
 - CSP: `default-src 'self'`; `media-src`/`img-src` разрешают `blob:`/`data:` для
   озвучки и иконок; `connect-src` — только IPC.
 - Установщик `scripts/alice.iss` пока собирает **легаси `alice-ui.exe`**
-  (версия в нём 0.7.0). Переключение на Tauri — после паритета и отдельного
-  шага; Tauri-конфигурация не удаляется до финальной приёмки Electron, затем
-  удаляется полностью (ADR-0021/0022).
+  (версия в нём 0.7.0). Переключение установщика на Electron + daemon — этап 14
+  (ADR-0021/0022). Tauri/egui-код удалён из репозитория; установщик остаётся
+  старым до этапа 14.
 - Модели, Vosk, Tesseract, Qwen3-TTS и `llama-server` в репозиторий не входят.
 
 ## 2. Крейты
 
-Workspace: 21 крейт + `apps/desktop` (Tauri-оболочка) + `apps/core-daemon`
-(воспроизводимое ядро для оболочек).
+Workspace: 20 крейтов + `apps/core-daemon` (воспроизводимое ядро для оболочек).
 
 | Крейт | Ответственность |
 |---|---|
@@ -56,36 +55,37 @@ Workspace: 21 крейт + `apps/desktop` (Tauri-оболочка) + `apps/core-
 | `alice-autonomy` | OPAV, `snapshot`, `target` (grounding), `verify`, `experience`, `recovery`, web |
 | `alice-security` | `PermissionEngine`: матрица «действие × разрешение × риск» |
 | `alice-runtime` | Composition root: сборка Runtime, `ask`, `ask_with`, shutdown |
-| `alice-ui` | Легаси-окно eframe/egui (HUD, чат, зрение, настройки) |
 | `alice-cli` | CLI: `--self-check`, `ask`, `--config`, `--profile`, `--help`; подкоманд `status`/`tasks`/`tools`/`memory`/`events` в 0.12.0 нет |
 | `alice-services` | DI-контейнер служб |
-| `apps/desktop` | Tauri-команды, мост к runtime и подсистемам, владение процессами |
-| `apps/electron` | Electron-оболочка (этап 13): main, sandbox-preload, IPC-контракт; ядро отдельным процессом |
-| `apps/core-daemon` | Процесс ядра (этап 13): JSON-RPC 2.0 по stdio, общий `dispatch` |
-| `alice-desktop-core` | Состояние оболочки и 35 команд без Tauri/Electron (этап 13 + 18) |
+| `apps/electron` | Electron-оболочка: main, sandbox-preload, IPC-контракт; ядро отдельным процессом |
+| `apps/core-daemon` | Процесс ядра: JSON-RPC 2.0 по stdio, общий `dispatch` |
+| `alice-desktop-core` | Состояние оболочки и 44 команды без Electron (этап 13 + 18) |
 
 Правило зависимостей: только вниз по слоям, без циклов. `ui → runtime → {ai,
 autonomy, memory, resources, tools, core}`; обратных зависимостей нет.
 
-## 3. Tauri-команды
+## 3. Команды (общий dispatch)
 
 Все имена — в `camelCase` для JSON; Rust-структуры помечены
 `serde(rename_all = "camelCase")`. Время — Unix-миллисекунды; отсутствие данных —
 `null`; ошибка — `{ "ok": false, "error": "..." }`.
 
-На время миграции этот же набор (35 команд) — белый список IPC в
-`apps/electron/src/core.ts`; renderer не может вызвать ничего вне его.
+Единый `dispatch` из `alice-desktop-core` используется обоими процессами:
+`apps/core-daemon` (JSON-RPC по stdio) и Electron IPC. Набор (44 команды) —
+белый список IPC в `apps/electron/src/core-contract.ts`; renderer не может вызвать
+ничего вне его.
 
 | Группа | Команды |
 |---|---|
 | Состояние | `system_state`, `telemetry`, `events`, `tasks` |
 | Диалог | `send_command` |
 | Голос | `synthesize_speech`, `stop_speech`, `voice_settings`, `set_voice_setting` |
-| Память | `memory_entries`, `memory_similar`, `memory_remember`, `memory_forget`, `memory_set_entry_disabled`, `memory_set_domain`, `memory_import_json`, `memory_prune`, `memory_export_json` |
+| Память | `memory_entries`, `memory_similar`, `memory_remember`, `memory_forget`, `memory_set_entry_disabled`, `memory_set_domain`, `memory_import_json`, `memory_prune`, `memory_export_json`, `memory_duplicates` |
 | Sentinel | `sentinel_history`, `sentinel_integrity`, `sentinel_defender`, `sentinel_policy` |
 | Обучение | `learning_skills`, `learning_experiments`, `learning_candidates`, `learning_dataset`, `learning_skill_transition`, `learning_skill_rollback`, `learning_rules`, `learning_evaluate_rule`, `learning_record_experiment`, `learning_sources`, `learning_source_add`, `learning_source_remove`, `learning_source_set_status`, `learning_index_source` |
 | Метрики | `performance_metrics` |
 | Медиа/погода | `media_now_playing`, `weather` |
+| Безопасность | `permission_history`, `permission_clear`, `guard_metrics`, `guard_classify` |
 
 `stop_speech` реально останавливает синтез: убивает CUDA-воркер Qwen; следующий
 синтез лениво загружает модель заново. UI вызывает `bridge.stopSpeech()` и
@@ -103,33 +103,30 @@ autonomy, memory, resources, tools, core}`; обратных зависимос�
   push-канала нет.
 - Недоступное показывается через `UnavailableCard`, без выдуманных значений.
 - Статусы: `ready`, `degraded`, `initializing`, `paused`, `unavailable`, `failed`.
-- После успешной финальной приёмки Electron Tauri-оболочка, её команды и
-  конфиги, а также egui-окно удаляются полностью (ADR-0021/0022). React-страницы
-  могут быть перенесены в Electron renderer, но без Tauri-моста.
+- После успешной финальной приёмки Electron: Tauri-оболочка и egui-окно удалены
+  из репозитория (ADR-0021/0022); React-страницы живут в Electron renderer.
+  Остаётся только установщик (этап 14).
 
-### 4.1. Electron-оболочка (этап 13, подэтапы 1–6)
+### 4.1. Electron-оболочка
 
-Ядро вынесено из Tauri в независимый крейт `alice-desktop-core` и отдельный
-процесс `alice-core-daemon`. Tauri и Electron вызывают один и тот же
-`dispatch`, поэтому поведение совпадает по построению; Electron не запускает
-Rust внутри себя.
+Ядро вынесено в независимый крейт `alice-desktop-core` и отдельный процесс
+`alice-core-daemon`; Electron не запускает Rust внутри себя.
 
 - `crates/alice-desktop-core` — состояние `Desktop`, снимки, голос, память,
-  Sentinel, обучение, медиа и погода; 35 команд, аргументы `camelCase`.
+  Sentinel, обучение, медиа и погода; 44 команды, аргументы `camelCase`.
 - `apps/core-daemon` — JSON-RPC 2.0 поверх stdio: одна строка — запрос, одна
   строка — ответ; в stdout только протокол, диагностика в stderr. Запросы
   выполняются параллельно; при закрытии stdin ядро дожидается ответов и
   выходит. Методы `core_status` и `core_shutdown` — служебные. Журнал ядра
   направляется в stderr явно (`alice_core::logging::set_console(Console::Stderr)`):
   иначе консольный слой tracing писал в stdout и его строки попадали в протокол.
-- `apps/electron` — main + sandbox-preload; React-рендерер общий с Tauri.
-  `main.ts` держит процесс ядра, `preload` отдаёт только `window.alice`
-  (`invoke`, `coreStatus`, `version`).
+- `apps/electron` — main + sandbox-preload; `main.ts` держит процесс ядра,
+  `preload` отдаёт только `window.alice` (`invoke`, `coreStatus`, `version`).
 - окно 1600×1000 (мин. 1100×700), тёмный фон, `contextIsolation`, `sandbox`,
   `nodeIntegration=false`, `webviewTag=false`, меню убрано;
 - `ui/dist` раздаётся по схеме `alice://app/`; CSP ставится заголовком на каждый
   ответ, `file://` не используется;
-- IPC: `alice:invoke` проверяет имя команды по белому списку (34) и отклоняет
+- IPC: `alice:invoke` проверяет имя команды по белому списку (44) и отклоняет
   неизвестную; ответ — `{ok:true,value}` / `{ok:false,error}`, поэтому renderer
   получает чистый текст ошибки;
 - навигация и новые окна запрещены, браузерные разрешения (микрофон, камера,
@@ -155,13 +152,12 @@ Rust внутри себя.
   падает, если страница пуста или показала `.notice--error`. В отчёт входит
   `shell: {tray, shortcut, notifications}` и `walk: {pages, failures}`.
 - `apps/core-daemon/tests/parity.rs` — паритет команд: поднимает настоящий
-  daemon с изолированным `LOCALAPPDATA`, проверяет все 35 команд по JSON-RPC
+  daemon с изолированным `LOCALAPPDATA`, проверяет все 44 команды по JSON-RPC
   (формы ответов, память round-trip, импорт с подтверждением, обучение, голос,
   отказ неизвестной команде и неверным аргументам). Живые `send_command` и
   `synthesize_speech` в тесте не вызываются: им нужны модель и Qwen-TTS.
 
-**Таблица паритета (этап 13, подэтап 6).** Tauri и Electron вызывают один
-`dispatch`; ниже — что именно запрашивает каждая страница.
+**Таблица запросов страниц.** Ниже — что именно запрашивает каждая страница.
 
 | Раздел (`SectionId`) | Команды и данные |
 |---|---|
@@ -182,7 +178,7 @@ Rust внутри себя.
 Всего 15 разделов; smoke открывает 20 экранов (6 пунктов навигации, 4 плитки,
 4 карточки, 6 панелей). Не вызывается ни одной страницей только
 `learning_record_experiment` — команда есть в контракте и parity-тесте, но
-кнопки в UI нет (общий пробел Tauri/Electron, закрывается этапом 18).
+кнопки в UI нет (закрывается этапом 18).
 ```powershell
 npm --prefix ui run build
 npm --prefix apps/electron install
@@ -234,7 +230,7 @@ npm --prefix apps/electron run smoke       # проверка без показ�
 `ALICE_DEV_URL=http://127.0.0.1:1420` при запущенном `npm --prefix ui run dev`;
 CSP dev-режима разрешает только локальный HMR.
 
-**Откат на Tauri (пока не завершена финальная приёмка).** Откат — через тег, а
+**Откат на pre-Electron-версию (до финальной приёмки).** Откат — через тег, а
 не через сохранение старого UI в рабочем дереве:
 
 ```powershell
@@ -245,10 +241,9 @@ cargo run -p alice-desktop
 git switch main                            # вернуться после проверки
 ```
 
-Tauri-сборка и Electron используют один `ui/dist`; файл настроек
-`%LOCALAPPDATA%\ALICE\config\alice.toml` и память общие, поэтому данные не
-теряются. Проверено: `target\debug\alice-desktop.exe` открывает окно
-«A.L.I.C.E. - Command Center» и закрывается без остатка процессов.
+Тег `pre-electron-0.12.0` хранит полную Tauri-сборку (до удаления легаси-UI);
+Electron использует тот же `ui/dist` и те же данные
+(`%LOCALAPPDATA%\ALICE\config\alice.toml` и память), поэтому данные не теряются.
 
 **Переменные окружения.**
 
@@ -346,8 +341,8 @@ npm --prefix apps/electron run smoke
 ### 5.2. Синтез Qwen3-TTS Base
 
 ```
-React «Голос» → Tauri synthesize_speech
-  → apps/desktop::qwen_engine()
+React «Голос» → Electron IPC (synthesize_speech)
+  → alice-desktop-core
   → alice_platform QwenSpeechService
   → services/voice/qwen_worker.py (venv qwen3tts, CUDA)
   → WAV (base64 / файл) → воспроизведение
@@ -582,7 +577,6 @@ npm --prefix ui run test
 - Exact-frame кэш OCR не даёт выигрыша на анимированном рабочем столе.
 - Нейроэмбеддинги не подключены; синонимы hashing-поиском не понимаются.
 - Sentinel не читает журнал Windows/ETW; Defender только отображается.
-- `main.rs` desktop остаётся крупным монолитом (агент и зрение вынесены).
-- Установщик собирает egui-версию; Tauri ещё не включён в поставку.
-- Два интерфейса (egui и React) существуют одновременно до паритета.
+- `alice-desktop-core/src/lib.rs` остаётся крупным модулем (состояние + команды).
+- Установщик собирает легаси egui-версию; упаковка Electron+daemon — этап 14.
 - Linux-адаптеры компилируются, но живого прогона нет.

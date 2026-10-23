@@ -144,7 +144,7 @@ export function App() {
         {!hasCore() ? (
           <div className="notice notice--warn" role="status">
             <strong>Предпросмотр интерфейса.</strong> Окно открыто в браузере, а не в
-            оболочке (Tauri или Electron): живые данные ядра недоступны, панели
+            оболочке (Electron): живые данные ядра недоступны, панели
             показывают состояние «нет связи».
           </div>
         ) : null}

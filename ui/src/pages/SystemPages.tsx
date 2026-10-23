@@ -143,7 +143,7 @@ export function VoicePage({ state }: { state: SystemState | null }) {
 
   const load = useCallback(async () => {
     if (!hasCore()) {
-      setError("Оболочка Tauri/Electron не запущена: настройки голоса недоступны.");
+      setError("Оболочка Electron не запущена: настройки голоса недоступны.");
       return;
     }
     try {
@@ -494,7 +494,7 @@ export function VoicePage({ state }: { state: SystemState | null }) {
         ) : (
           <p className="note">
             Настройки голоса не загружены. Проверьте, что Command Center запущен
-            внутри оболочки Tauri или Electron.
+            внутри оболочки Electron.
           </p>
         )}
       </Panel>
@@ -920,7 +920,7 @@ function PermissionLogPanel() {
 
   const load = useCallback(() => {
     if (!hasCore()) {
-      setError("Оболочка Tauri/Electron не запущена: журнал разрешений недоступен.");
+      setError("Оболочка Electron не запущена: журнал разрешений недоступен.");
       return;
     }
     setBusy(true);
@@ -1051,7 +1051,7 @@ function GuardMetricsPanel() {
 
   const load = useCallback(() => {
     if (!hasCore()) {
-      setError("Оболочка Tauri/Electron не запущена: метрика Guard недоступна.");
+      setError("Оболочка Electron не запущена: метрика Guard недоступна.");
       return;
     }
     setBusy(true);
@@ -1166,7 +1166,7 @@ function DefenderPanel() {
 
   const load = useCallback(() => {
     if (!hasCore()) {
-      setError("Оболочка Tauri/Electron не запущена: статус Defender недоступен.");
+      setError("Оболочка Electron не запущена: статус Defender недоступен.");
       return;
     }
     setStatus(null);
@@ -1249,7 +1249,7 @@ function PerformancePanel() {
 
   const load = useCallback(() => {
     if (!hasCore()) {
-      setError("Оболочка Tauri/Electron не запущена: измерения недоступны.");
+      setError("Оболочка Electron не запущена: измерения недоступны.");
       return;
     }
     bridge
@@ -1355,7 +1355,7 @@ function SentinelEventsPanel() {
 
   const load = useCallback(() => {
     if (!hasCore()) {
-      setError("Оболочка Tauri/Electron не запущена: история Sentinel недоступна.");
+      setError("Оболочка Electron не запущена: история Sentinel недоступна.");
       return;
     }
     bridge
@@ -1482,7 +1482,7 @@ export function LearningPage({ state }: { state: SystemState | null }) {
   const [learningError, setLearningError] = useState<string | null>(null);
   const loadLearning = useCallback(() => {
     if (!hasCore()) {
-      setLearningError("Оболочка Tauri/Electron не запущена: данные обучения недоступны.");
+      setLearningError("Оболочка Electron не запущена: данные обучения недоступны.");
       return;
     }
     Promise.all([
@@ -2062,7 +2062,7 @@ function SourcesPanel({ onChanged }: { onChanged: () => void }) {
 
   const load = useCallback(() => {
     if (!hasCore()) {
-      setError("Оболочка Tauri/Electron не запущена: реестр источников недоступен.");
+      setError("Оболочка Electron не запущена: реестр источников недоступен.");
       return;
     }
     setBusy(true);
@@ -2373,7 +2373,7 @@ function SentinelIntegrityPanel() {
 
   const load = useCallback(() => {
     if (!hasCore()) {
-      setError("Оболочка Tauri/Electron не запущена: целостность недоступна.");
+      setError("Оболочка Electron не запущена: целостность недоступна.");
       return;
     }
     bridge
@@ -2447,7 +2447,7 @@ function SentinelPolicyPanel() {
 
   const load = useCallback(() => {
     if (!hasCore()) {
-      setError("Оболочка Tauri/Electron не запущена: политика Sentinel недоступна.");
+      setError("Оболочка Electron не запущена: политика Sentinel недоступна.");
       return;
     }
     bridge

@@ -22,7 +22,7 @@ cargo test --workspace -- --test-threads=1
 if ($LASTEXITCODE -ne 0) { throw "tests" }
 
 Write-Host "4/5 release"
-cargo build --release -p alice-ui -p alice-cli
+cargo build --release -p alice-cli
 if ($LASTEXITCODE -ne 0) { throw "release" }
 
 Write-Host "5/5 установщик"

@@ -37,9 +37,9 @@ ALICE — локальная персональная ИИ-система: яз�
 
 | Слой | Технология |
 |---|---|
-| Ядро | Rust 2021, 21 крейт, Tokio, `rusqlite` (bundled SQLite) |
-| Интерфейс | Сейчас Tauri 2 + React 19 + TypeScript strict + Vite 7; после гейта X — Electron |
-| Легаси-интерфейс | `alice-ui` на eframe/egui 0.37 — до паритета, не развивается; после Electron удаляется |
+| Ядро | Rust 2021, 20 крейтов, Tokio, `rusqlite` (bundled SQLite) |
+| Интерфейс | Electron + React 19 + TypeScript strict + Vite 7 (Tauri/egui удалены после миграции, ADR-0021/0022) |
+| Легаси-интерфейс | удалён (был `alice-ui` на eframe/egui 0.37, сохранён только в теге `pre-electron-0.12.0`) |
 | LLM | `llama-server` + GGUF, OpenAI-совместимый HTTP/SSE |
 | STT | Vosk в Python-воркере, 16 кГц/моно/16 бит |
 | TTS | Qwen3-TTS-12Hz-1.7B-Base, zero-shot клон, Python + CUDA |
@@ -53,8 +53,8 @@ ALICE — локальная персональная ИИ-система: яз�
 ## 3. Архитектура
 
 ```
-Интерфейс: React (ui/) → Tauri-команды (apps/desktop)
-           CLI (alice-cli) · легаси egui (alice-ui)
+Интерфейс: React (ui/) → Electron IPC (apps/electron → alice-core-daemon)
+           CLI (alice-cli)
                          │
                          ▼
 Composition root: alice-runtime
@@ -198,17 +198,16 @@ VAD (минимум речи 200 мс, тишина 400 мс, предыстор
 
 ### 4.8. Интерфейс
 
-- Продуктовый UI — Command Center на React в Tauri 2: страницы «Командный
+- Продуктовый UI — Command Center на React в Electron: страницы «Командный
   центр», «Диалог», «Память», «Обучение», «Голос», «Настройки».
-- Мост — типизированные Tauri-команды из allowlist; React не выполняет
-  системные операции напрямую и не получает секретов.
+- Мост — Electron IPC с белым списком команд (`apps/electron/src/core-contract.ts`)
+  и preload `window.alice`; React не выполняет системные операции напрямую и не
+  получает секретов.
 - Недоступные интеграции (почта, календарь, заметки, реестр интеграций)
   показываются как «Не подключено».
-- Легаси egui-окно остаётся рабочим до паритета; установщик пока собирает его.
-- После успешной финальной приёмки Electron Tauri- и egui-интерфейсы, их код,
-  конфиги и ассеты удаляются полностью; резервом они не сохраняются
-  (ADR-0021/0022). React-компоненты, перенесённые в Electron, остаются только в
-  Electron-дереве, без Tauri-обвязки.
+- Установщик пока собирает легаси egui-версию (этап 14); Tauri/egui-код удалён
+  из репозитория (ADR-0021/0022) и сохранён только в теге `pre-electron-0.12.0`.
+
 
 ## 5. Потоки данных
 
@@ -243,7 +242,7 @@ waveIn → VAD/буфер → asr_worker (Vosk) → активация по им
 | Vosk | модель 46 МБ, libvosk ≈ 90 МБ | внешние |
 | Tesseract | `rus+eng`, отдельный процесс | внешние |
 | Ядро в покое | ≤ 150 МБ RAM, ≤ 2 % CPU (цель) | цель |
-| Tauri-оболочка | ≈ 52 МБ RAM при простое | измерено |
+| Electron-оболочка | ≈ 52 МБ RAM при простое | измерено |
 
 Профили:
 
@@ -256,16 +255,15 @@ waveIn → VAD/буфер → asr_worker (Vosk) → активация по им
 ## 7. Структура репозитория
 
 ```
-crates/            21 крейт ядра и интерфейсов (включая alice-desktop-core)
-apps/desktop/      Tauri-оболочка (Rust); после Electron удаляется
+crates/            20 крейтов ядра и интерфейсов (включая alice-desktop-core)
 apps/core-daemon/  Процесс ядра: JSON-RPC 2.0 по stdio; общий dispatch
-apps/electron/     Electron-оболочка (этап 13): main, preload, IPC-контракт; ядро — отдельным процессом
-ui/                React + TypeScript Command Center; после Electron — только его renderer
+apps/electron/     Electron-оболочка: main, preload, IPC-контракт; ядро — отдельным процессом
+ui/                React + TypeScript Command Center; renderer Electron
 services/          Python-воркеры: voice, desktop, browser
 config/            alice.example.toml
 scripts/           сборка, версия, загрузка runtime, установщик
 tests/fixtures/    фикстуры
-docs/              PROJECT, PLAN, IMPLEMENTATION, STATUS, DECISIONS
+docs/              MASTER_PLAN, PROJECT, IMPLEMENTATION, STATUS, DECISIONS
 ```
 
 Пользовательские файлы в корне (`Promt.txt`, `new_ins.txt`, `new_ui.txt`,

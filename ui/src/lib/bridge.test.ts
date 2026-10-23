@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BridgeError, bridge, hasCore, isElectron, isTauri } from "./bridge";
+import { BridgeError, bridge, hasCore, isElectron } from "./bridge";
 import type { AliceElectronBridge } from "./electron";
 
 const TEST_TIMEOUT = 2000;
@@ -21,13 +21,12 @@ function electronBridge(
 
 describe("bridge", () => {
   it(
-    "does not pretend to have a core outside the Tauri shell",
+    "does not pretend to have a core outside the Electron shell",
     async () => {
-      expect(isTauri()).toBe(false);
       expect(isElectron()).toBe(false);
       expect(hasCore()).toBe(false);
       await expect(bridge.systemState()).rejects.toThrow(
-        /Оболочка Tauri\/Electron не запущена/,
+        /Оболочка Electron не запущена/,
       );
     },
     TEST_TIMEOUT,
@@ -36,11 +35,11 @@ describe("bridge", () => {
   it(
     "rejects telemetry, events and commands with the same honest error",
     async () => {
-      await expect(bridge.telemetry()).rejects.toThrow(/Tauri/);
-      await expect(bridge.events()).rejects.toThrow(/Tauri/);
-      await expect(bridge.tasks()).rejects.toThrow(/Tauri/);
-      await expect(bridge.sendCommand("статус")).rejects.toThrow(/Tauri/);
-      await expect(bridge.synthesizeSpeech("статус")).rejects.toThrow(/Tauri/);
+      await expect(bridge.telemetry()).rejects.toThrow(/Electron/);
+      await expect(bridge.events()).rejects.toThrow(/Electron/);
+      await expect(bridge.tasks()).rejects.toThrow(/Electron/);
+      await expect(bridge.sendCommand("статус")).rejects.toThrow(/Electron/);
+      await expect(bridge.synthesizeSpeech("статус")).rejects.toThrow(/Electron/);
     },
     TEST_TIMEOUT,
   );
