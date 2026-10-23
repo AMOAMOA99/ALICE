@@ -198,14 +198,12 @@ def background(work: int, mask: Image.Image) -> Image.Image:
     return result
 
 
-def emblem(work: int, pixel_size: int) -> Image.Image:
+def emblem(work: int) -> Image.Image:
     """Эмблема: контур, кольцо, три стрелки, глаз."""
     layer = Image.new("RGBA", (work, work), (0, 0, 0, 0))
     draw = ImageDraw.Draw(layer)
     center = work / 2.0
     scale = work / VIEW
-    # На малых размерах радужка увеличивается: иначе глаз превращается в точку.
-    iris_boost = 1.0 if pixel_size >= 64 else 1.0 + (64 - pixel_size) / 64.0
 
     # 1. Внешний контур.
     outer = to_pixels(flatten_path(OUTER), scale, work)
@@ -241,18 +239,18 @@ def emblem(work: int, pixel_size: int) -> Image.Image:
         (6.0, (176, 148, 250)),
         (3.4, (220, 208, 255)),
     ):
-        r = radius * scale * iris_boost
+        r = radius * scale
         iris_draw.ellipse(
             [center - r, center - r, center + r, center + r], fill=(*color, 255)
         )
-    pupil = 4.0 * scale * iris_boost
+    pupil = 4.0 * scale
     iris_draw.ellipse(
         [center - pupil, center - pupil, center + pupil, center + pupil],
         fill=(5, 5, 10, 255),
     )
-    glint = 2.0 * scale * iris_boost
-    gx = center + 2.9 * scale * iris_boost
-    gy = center - 3.2 * scale * iris_boost
+    glint = 2.0 * scale
+    gx = center + 2.9 * scale
+    gy = center - 3.2 * scale
     iris_draw.ellipse(
         [gx - glint, gy - glint, gx + glint, gy + glint], fill=(*WHITE, 250)
     )
@@ -275,82 +273,13 @@ def emblem(work: int, pixel_size: int) -> Image.Image:
     return layer
 
 
-def scale_points(
-    points: list[tuple[float, float]], factor: float
-) -> list[tuple[float, float]]:
-    return [
-        (CENTER[0] + (x - CENTER[0]) * factor, CENTER[1] + (y - CENTER[1]) * factor)
-        for x, y in points
-    ]
-
-
-def small_emblem(work: int) -> Image.Image:
-    """Упрощённый знак для 16–32 px: контур, кольцо и крупный глаз."""
-    layer = Image.new("RGBA", (work, work), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(layer)
-    center = work / 2.0
-    scale = work / VIEW
-
-    outer = to_pixels(scale_points(flatten_path(OUTER), 1.02), scale, work)
-    draw.line(
-        outer + [outer[0]],
-        fill=(*LAVENDER, 255),
-        width=max(2, round(5.6 * scale)),
-        joint="curve",
-    )
-
-    # На малых размерах внутреннее кольцо убрано: оно сливается с контуром глаза.
-
-    # Глаз заметно крупнее: на 24 px он должен читаться как глаз, а не как точка.
-    eye = to_pixels(scale_points(flatten_path(EYE), 1.5), scale, work)
-    draw.polygon(eye, fill=(32, 20, 54, 250))
-
-    iris = Image.new("RGBA", (work, work), (0, 0, 0, 0))
-    iris_draw = ImageDraw.Draw(iris)
-    for radius, color in (
-        (10.5, (121, 82, 205)),
-        (8.8, (150, 110, 235)),
-        (6.2, (176, 148, 250)),
-        (3.5, (224, 214, 255)),
-    ):
-        r = radius * scale
-        iris_draw.ellipse(
-            [center - r, center - r, center + r, center + r], fill=(*color, 255)
-        )
-    pupil = 4.4 * scale
-    iris_draw.ellipse(
-        [center - pupil, center - pupil, center + pupil, center + pupil],
-        fill=(5, 5, 10, 255),
-    )
-    glint = 2.4 * scale
-    gx = center + 3.0 * scale
-    gy = center - 3.4 * scale
-    iris_draw.ellipse(
-        [gx - glint, gy - glint, gx + glint, gy + glint], fill=(*WHITE, 250)
-    )
-
-    eye_mask = Image.new("L", (work, work), 0)
-    ImageDraw.Draw(eye_mask).polygon(eye, fill=255)
-    iris.putalpha(ImageChops.multiply(iris.getchannel("A"), eye_mask))
-    layer.alpha_composite(iris)
-
-    draw.line(
-        eye + [eye[0]],
-        fill=(*LAVENDER, 255),
-        width=max(2, round(3.4 * scale)),
-        joint="curve",
-    )
-
-    return layer
-
-
 def draw_icon(size: int) -> Image.Image:
     """Нарисовать иконку заданного размера с прозрачным фоном."""
     work = size * SS
     mask = rounded_mask(work)
     canvas = background(work, mask)
 
-    sign = small_emblem(work) if size <= 32 else emblem(work, size)
+    sign = emblem(work)
     glow = sign.filter(ImageFilter.GaussianBlur(work * 0.016))
     glow_alpha = glow.getchannel("A").point(lambda value: int(value * 0.7))
     glow.putalpha(glow_alpha)
