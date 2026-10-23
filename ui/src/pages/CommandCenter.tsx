@@ -512,11 +512,11 @@ export function CommandCenter({
           icon={<Music size={16} />}
           aside={
             nowPlaying.data ? (
-              <StatusPill
-                status={nowPlaying.data.playing ? "ready" : "initializing"}
-                label={nowPlaying.data.playing ? "воспроизведение" : "пауза"}
-                compact
-              />
+              nowPlaying.data.playing ? (
+                <StatusPill status="ready" label="воспроизведение" compact />
+              ) : (
+                <span className="tag muted">пауза</span>
+              )
             ) : (
               <span className="tag muted">нет сеанса</span>
             )
@@ -524,13 +524,6 @@ export function CommandCenter({
         >
           {nowPlaying.data ? (
             <div className="now-playing">
-              <div className="now-playing__icon">
-                {nowPlaying.data.playing ? (
-                  <Volume2 size={22} />
-                ) : (
-                  <VolumeX size={22} />
-                )}
-              </div>
               <div className="now-playing__text">
                 <strong className="clamp-1">{nowPlaying.data.title || "Без названия"}</strong>
                 <span className="clamp-1">{nowPlaying.data.artist || "Неизвестный исполнитель"}</span>
