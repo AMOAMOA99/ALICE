@@ -65,12 +65,12 @@
 Сделано: `SystemSnapshot`, профили, `ResourceManager`, `PressureController`,
 admission control для LLM и TTS, `MetricsLedger`.
 
-### 4. Computer Vision — 50 % / 35 %
+### 4. Computer Vision — 70 % / 50 %
 
 | Подэтап | Готовность | Осталось |
 |---|---:|---|
-| 4.1 Change detection / ROI | 50 % | ROI-OCR добавлен (`Roi` crop + `Roi::ocr`); остаётся живой замер выигрыша и ROI change detection в живом сценарии |
-| 4.2 Grounding и бенчмарк | 35 % | Набор ground-truth (RU/EN), accuracy/WER, p50/p95, доля ошибочных действий |
+| 4.1 Change detection / ROI | 70 % | ROI-OCR и ROI change detection (`Roi::changed`) добавлены; остаётся живой замер выигрыша на анимированном столе |
+| 4.2 Grounding и бенчмарк | 50 % | Детерминированный grounding-бенчмарк (`bench.rs`: точность, доля ошибочных действий, p50/p95); остаётся ground-truth-набор с живого экрана (RU/EN) и accuracy/WER |
 | 4.3 Проверка DPI/мультимонитора | 60 % | Живой прогон при масштабе ≠ 100 % и клик по OCR-координатам |
 | 4.4 Повторы и альтернативный маршрут в OPAV | 50 % | Добавлены ограниченные повторы с альтернативным восприятием (`verify_with_retry`); остаётся живой прогон |
 

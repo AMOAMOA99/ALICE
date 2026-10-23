@@ -34,7 +34,7 @@
 | Интерфейс | React+TS Command Center (Electron; Tauri/egui удалены, сохранены в теге `pre-electron-0.12.0`) | Один UI + упаковка установщика |
 | LLM | Qwen3-4B Q4_K_M (TTFT p50 74,8 мс), llama-server, AiRouter | Qwen3.5-9B (гейт D2/ADR-0020) |
 | Голос | Vosk STT, Qwen3-TTS Base zero-shot клон, VAD, barge-in, устр. вывода | Streaming TTS, выбор устр. вывода, живое прослушивание |
-| Зрение | GDI/PrintWindow, UIA, Tesseract OCR, grounding, verify «до/после», ROI-OCR | Ground-truth-набор, DPI ≠100% живой |
+| Зрение | GDI/PrintWindow, UIA, Tesseract OCR, grounding, verify «до/после», ROI-OCR, ROI change detection, grounding-бенчмарк | Ground-truth живого экрана (RU/EN), DPI ≠100% живой |
 | Автономия | OPAV-цикл, ActionStep, предусловия, повторы `verify_with_retry`, подтверждения | Реальный E2E |
 | Память | SQLite v6, FTS5, hashing-поиск, домены, экспорт/импорт, дубликаты | Нейроэмбеддинги (решение по измерению) |
 | Learning Core | Доверие `Trust`, `QualityRecord`, навыки с версиями/откатом, эксперименты `Experiment`, оценка правил, реестр источников `learning_sources`, `index_source` с фрагментами `learning_chunks` | **Планировщик простоя, датасеты, полный цикл экспериментов, RPG-прогресс** |
@@ -62,8 +62,10 @@
 - ResourceManager, PressureController, admission control, MetricsLedger.
 
 ### Этап 4–8. Зрение, цикл выполнения, голос, Sentinel — ✅/частично
-- **4.1/4.2** (50%/35%): ROI-OCR есть; ground-truth, accuracy/WER, DPI≠100%
-  живой — остаётся.
+- **4.1/4.2** (70%/50%): ROI-OCR + ROI change detection (`Roi::changed`) и
+  детерминированный grounding-бенчмарк (`bench.rs`: точность, доля ошибочных
+  действий, p50/p95); остаётся ground-truth-набор с живого экрана (RU/EN),
+  accuracy/WER и DPI≠100%.
 - **5** Цикл выполнения: OPAV, ActionsStep, провловия, повторы, подтверждения,
   CLI-конфирмер — реализован; «нажатие ≠ выполнение» — живой сценарий.
 - **6** STT/диалог: STT Router (все → Vosk), состояния диалога, SelfListenGuard,

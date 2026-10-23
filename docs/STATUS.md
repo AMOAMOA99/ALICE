@@ -190,8 +190,8 @@ integration- и doc-тесты всех членов workspace. Ignored — ру
 | 1. Аудит | 100 % |
 | 2. Критические исправления | 100 % |
 | 3. ResourceManager | 100 % |
-| 4.1. Change detection / ROI | 50 % |
-| 4.2. Grounding | 35 % |
+| 4.1. Change detection / ROI | 70 % |
+| 4.2. Grounding | 50 % |
 | 5. Цикл выполнения | Реализован (skip, метрика, предусловия, сеанс, CLI, pipeline) |
 | 6. STT и диалог | Частично (роутер + состояния) |
 | 7. Sentinel | 100 % |
