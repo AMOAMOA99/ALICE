@@ -139,7 +139,6 @@ export function App() {
         <TopBar
           title={SECTION_TITLES[section]}
           subtitle={SECTION_SUBTITLES[section]}
-          state={state}
           now={now}
         />
         {!hasCore() ? (

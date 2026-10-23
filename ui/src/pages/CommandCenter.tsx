@@ -8,7 +8,6 @@ import {
   ListTodo,
   Mail,
   Mic,
-  Music,
   NotebookPen,
   ScrollText,
   Sparkles,
@@ -205,12 +204,7 @@ export function CommandCenter({
           </div>
 
           <div className="hero__live">
-            <button
-              type="button"
-              className="livecard"
-              onClick={() => scrollToPanel("panel-media")}
-              title="Подробнее: сейчас играет"
-            >
+            <div className="livecard">
               <span className="livecard__icon" aria-hidden="true">
                 {nowPlaying.data?.playing ? (
                   <Volume2 size={15} />
@@ -233,14 +227,9 @@ export function CommandCenter({
                     (nowPlaying.data.playing ? "играет" : "пауза")
                   : "SMTC"}
               </span>
-            </button>
+            </div>
 
-            <button
-              type="button"
-              className="livecard"
-              onClick={() => scrollToPanel("panel-weather")}
-              title="Подробнее: погода"
-            >
+            <div className="livecard">
               <span className="livecard__icon" aria-hidden="true">
                 <CloudSun size={15} />
               </span>
@@ -265,7 +254,7 @@ export function CommandCenter({
                   ? weatherState.data.city ?? "источник"
                   : "нет источника"}
               </span>
-            </button>
+            </div>
           </div>
 
           <div className="hero__foot">
@@ -506,56 +495,6 @@ export function CommandCenter({
           <EventFeed events={events} limit={6} />
         </Panel>
 
-        <Panel
-          title="Сейчас играет"
-          id="panel-media"
-          icon={<Music size={16} />}
-          aside={
-            nowPlaying.data ? (
-              nowPlaying.data.playing ? (
-                <StatusPill status="ready" label="воспроизведение" compact />
-              ) : (
-                <span className="tag muted">пауза</span>
-              )
-            ) : (
-              <span className="tag muted">нет сеанса</span>
-            )
-          }
-        >
-          {nowPlaying.data ? (
-            <div className="now-playing">
-              <div className="now-playing__text">
-                <strong className="clamp-1">{nowPlaying.data.title || "Без названия"}</strong>
-                <span className="clamp-1">{nowPlaying.data.artist || "Неизвестный исполнитель"}</span>
-                <small className="muted">{nowPlaying.data.app || "приложение"}</small>
-              </div>
-            </div>
-          ) : (
-            <div className="empty">
-              <strong>Ничего не играет</strong>
-              <span>{nowPlaying.error ?? "Медиасеанс не обнаружен (честно)."}</span>
-            </div>
-          )}
-        </Panel>
-
-        <Panel title="Погода" id="panel-weather" icon={<CloudSun size={16} />}>
-          {weatherState.data?.status === "ready" ? (
-            <div className="weather">
-              <div className="weather__temp">
-                <CloudSun size={28} />
-                <strong>{weatherState.data.temperatureC != null ? `${weatherState.data.temperatureC} °C` : "—"}</strong>
-              </div>
-              <span>{weatherState.data.condition ?? "Условие неизвестно"}</span>
-              {weatherState.data.city ? <small className="muted">{weatherState.data.city}</small> : null}
-            </div>
-          ) : (
-            <div className="empty">
-              <strong>Погода не подключена</strong>
-              <span>{weatherState.data?.note ?? weatherState.error ?? "Источник не настроен"}</span>
-            </div>
-          )}
-        </Panel>
-
         <Panel title="Быстрые команды" icon={<Sparkles size={16} />} className="span-3">
           <div className="quick">
             <button
@@ -748,12 +687,6 @@ function coreDetail(input: {
     case "boot":
       return "Инициализация ядра";
   }
-}
-
-function scrollToPanel(id: string): void {
-  document
-    .getElementById(id)
-    ?.scrollIntoView({ behavior: "smooth", block: "center" });
 }
 
 function truncate(text: string, max: number): string {  if (text.length <= max) {
