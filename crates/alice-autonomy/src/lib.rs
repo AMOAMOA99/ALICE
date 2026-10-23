@@ -8,6 +8,7 @@
 //! Состояние: 12.6.1.1–12.6.1.12, этапы 13–14 реализованы; UI — этап 15.
 
 pub mod admin;
+pub mod bench;
 pub mod dev;
 pub mod development;
 pub mod experience;
@@ -21,6 +22,7 @@ pub mod verify;
 pub mod web;
 
 pub use admin::{Admin, Installer, Package, ServiceState};
+pub use bench::{run_uia_benchmark, verdict_uia, GroundTruthUia, GroundingReport, Verdict};
 pub use dev::{DevAgent, DevCommand, DevOutcome};
 pub use development::{DevelopmentManager, PreparedChange, Proposal, Signal};
 pub use experience::{recall, remember, Experience, EXPERIENCE_SCHEMA};

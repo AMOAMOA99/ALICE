@@ -82,6 +82,43 @@ impl Roi {
                 })?;
         ocr.recognize(&region, width, height, language)
     }
+
+    /// Сравнить содержимое региона между двумя кадрами (ROI change detection).
+    ///
+    /// Возвращает `true`, если регион изменился. Изменение считается по
+    /// подвыборке: сравнивается не каждый пиксель, а сетка яркости небольшого
+    /// фиксированного размера внутри области — это устойчиво к курсору и
+    /// анимации, но ловит реальное изменение интерфейса в выбранной области.
+    ///
+    /// Возвращает `None`, если любой из кадров нельзя вырезать в этом регионе
+    /// (выход за пределы или пустая область).
+    pub fn changed(
+        self,
+        before_pixels: &[u8],
+        after_pixels: &[u8],
+        frame_width: u32,
+        frame_height: u32,
+    ) -> Option<bool> {
+        const CELLS: usize = 8;
+        let (before, w, h) = self.crop(before_pixels, frame_width, frame_height)?;
+        let (after, _, _) = self.crop(after_pixels, frame_width, frame_height)?;
+        if before.len() != after.len() {
+            return Some(true);
+        }
+        let cell_w = (w as usize / CELLS).max(1);
+        let cell_h = (h as usize / CELLS).max(1);
+        for cell_y in 0..CELLS {
+            for cell_x in 0..CELLS {
+                let x = (cell_x * cell_w).min(w as usize - 1);
+                let y = (cell_y * cell_h).min(h as usize - 1);
+                let offset = (y * w as usize + x) * 4;
+                if before[offset..offset + 4] != after[offset..offset + 4] {
+                    return Some(true);
+                }
+            }
+        }
+        Some(false)
+    }
 }
 
 #[cfg(test)]
@@ -147,5 +184,37 @@ mod tests {
         .crop(&pixels, 4, 4)
         .unwrap();
         assert_eq!((w, h), (1, 1));
+    }
+
+    #[test]
+    fn changed_detects_real_change_in_region() {
+        // 16×16 кадр: сетка 8×8 попадает в каждый пиксель.
+        let mut before = frame(16, 16);
+        let mut after = before.clone();
+        // Пиксель в центре региона меняется.
+        let idx = (8 * 16 + 8) * 4;
+        after[idx] = 255;
+        after[idx + 1] = 255;
+        after[idx + 2] = 255;
+        let roi = Roi {
+            x: 4,
+            y: 4,
+            width: 8,
+            height: 8,
+        };
+        assert_eq!(roi.changed(&before, &after, 16, 16), Some(true));
+        assert_eq!(roi.changed(&before, &before, 16, 16), Some(false));
+    }
+
+    #[test]
+    fn changed_returns_none_outside_frame() {
+        let pixels = frame(16, 16);
+        let roi = Roi {
+            x: 20,
+            y: 0,
+            width: 4,
+            height: 4,
+        };
+        assert_eq!(roi.changed(&pixels, &pixels, 16, 16), None);
     }
 }
