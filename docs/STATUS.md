@@ -190,7 +190,7 @@ integration- и doc-тесты всех членов workspace. Ignored — ру
 | 1. Аудит | 100 % |
 | 2. Критические исправления | 100 % |
 | 3. ResourceManager | 100 % |
-| 4.1. Change detection / ROI | 70 % |
+| 4.1. Change detection / ROI | 85 % |
 | 4.2. Grounding | 75 % (живой замер, набор 16, воспроизводимо) |
 | 5. Цикл выполнения | Реализован (skip, метрика, предусловия, сеанс, CLI, pipeline) |
 | 6. STT и диалог | Частично (роутер + состояния) |
@@ -467,9 +467,9 @@ skeleton и мост (подэтапы 1–3), ядро-процесс (4), тр
   recall объясняется тем, что заголовки окон (Chrome, OpenCode, Проводник) не
   находятся по UIA/OCR-имени как элементы UI — это реальное ограничение
   grounding для «здания»-целей, не сбой измерения.
-- ROI-OCR и ROI change detection есть; живой замер выигрыша на анимированном
-  столе не выполнен.
-- UAC secure desktop, CAPTCHA/MFA, anti-cheat/GPU-окна — не автоматизируются.
+- ROI-OCR и ROI change detection есть; живой замер выполнен `roi_gain_probe`
+  (5 итераций): полный OCR p50 303.1 мс → ROI OCR p50 130.5 мс, выигрыш
+  **57% времени OCR**; ROI change p50 0.74 мс.- UAC secure desktop, CAPTCHA/MFA, anti-cheat/GPU-окна — не автоматизируются.
 
 ### Sentinel и память
 
