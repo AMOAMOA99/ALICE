@@ -380,7 +380,14 @@ def main() -> int:
     sizes = [16, 24, 32, 48, 64, 128, 256]
     frames = [draw_icon(s) for s in sizes]
     ico_path = os.path.join(OUT_DIR, "alice.ico")
-    frames[-1].save(ico_path, format="ICO", sizes=[(s, s) for s in sizes])
+    # append_images обязателен: иначе Pillow масштабирует один кадр 256
+    # и теряет отдельные упрощённые рисунки для 16–32 px.
+    frames[-1].save(
+        ico_path,
+        format="ICO",
+        sizes=[(s, s) for s in sizes],
+        append_images=frames[:-1],
+    )
     sizes_text = ", ".join(f"{s}x{s}" for s in sizes)
     print(f"сохранено: {ico_path} ({sizes_text})")
     return 0
