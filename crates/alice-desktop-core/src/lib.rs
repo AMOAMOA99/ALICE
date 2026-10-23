@@ -628,6 +628,19 @@ impl Desktop {
         // Другого голосового движка нет: резервный Silero не подставляется.
         #[cfg(windows)]
         let qwen = qwen_tts::available().then(|| Arc::new(QwenSpeechService::new()));
+        // Предзагрузка модели Qwen3-TTS в фоне (этап 6): убирает ~28 с
+        // холодной загрузки с критического пути первого синтеза. Включается
+        // переменной ALICE_QWEN3_PRELOAD=1; по умолчанию выключена, чтобы не
+        // увеличивать время запуска всей системы.
+        #[cfg(windows)]
+        if let Some(qwen) = &qwen {
+            if std::env::var("ALICE_QWEN3_PRELOAD")
+                .map(|v| v == "1")
+                .unwrap_or(false)
+            {
+                qwen.warm_in_background();
+            }
+        }
         // Базовый контракт платформы (Silero → WinRT/SAPI) остаётся для
         // остановки и истории, но в синтезе голоса не используется.
         let speech = platform.as_ref().map(|platform| {

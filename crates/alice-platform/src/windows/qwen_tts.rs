@@ -24,7 +24,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -189,6 +189,72 @@ impl QwenSpeechService {
             pid: AtomicU32::new(0),
             stop_playback: AtomicBool::new(false),
             metrics: Mutex::new(Metrics::default()),
+        }
+    }
+
+    /// Предзагрузить модель в фоне (этап 6, оптимизация задержки).
+    ///
+    /// Запускает воркер и отправляет команду `load`, не блокируя вызывающий
+    /// поток. Холодная загрузка (~28 с) уходит с критического пути первого
+    /// синтеза. Идемпотентно: если воркер уже запущен, ничего не делает.
+    pub fn warm_in_background(self: &Arc<Self>) {
+        let service = Arc::clone(self);
+        std::thread::spawn(move || {
+            let _ = service.warm();
+        });
+    }
+
+    fn warm(&self) -> Result<()> {
+        let mut guard = self
+            .worker
+            .lock()
+            .map_err(|_| PlatformError::failed("состояние Qwen3-TTS повреждено"))?;
+        if guard.is_none() {
+            *guard = Some(self.start()?);
+        }
+        let worker = guard
+            .as_mut()
+            .ok_or_else(|| PlatformError::failed("Qwen3-TTS не запущен"))?;
+        let line = "{\"cmd\":\"load\"}\n";
+        worker
+            .stdin
+            .write_all(line.as_bytes())
+            .and_then(|()| worker.stdin.flush())
+            .map_err(|error| PlatformError::failed(format!("предзагрузка Qwen3-TTS: {error}")))?;
+        let deadline = Instant::now() + START_TIMEOUT;
+        loop {
+            if Instant::now() >= deadline {
+                return Err(PlatformError::timeout("предзагрузка Qwen3-TTS"));
+            }
+            let mut response = String::new();
+            let read = worker
+                .stdout
+                .read_line(&mut response)
+                .map_err(|error| PlatformError::failed(format!("чтение Qwen3-TTS: {error}")))?;
+            if read == 0 {
+                return Err(PlatformError::failed(
+                    "Qwen3-TTS закрыл поток при предзагрузке",
+                ));
+            }
+            let trimmed = response.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
+                continue;
+            };
+            match value.get("type").and_then(Value::as_str) {
+                Some("loaded") => return Ok(()),
+                Some("error") => {
+                    return Err(PlatformError::failed(
+                        value
+                            .get("message")
+                            .and_then(Value::as_str)
+                            .unwrap_or("ошибка предзагрузки Qwen3-TTS"),
+                    ));
+                }
+                _ => continue,
+            }
         }
     }
 

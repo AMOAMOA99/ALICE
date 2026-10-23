@@ -11,9 +11,10 @@ Commands
 --------
 {"cmd": "status"}
 {"cmd": "load"}
-{"cmd": "say", "text": "...", "language": "Russian|English|Auto",
- "ref_audio": "...", "ref_text": "...", "x_vector_only": false,
- "temperature": 0.7, "max_new_tokens": 2048}
+#### "cmd": "say", "text": "...", "language": "Russian|English|Auto",
+//  "ref_audio": "...", "ref_text": "...", "x_vector_only": false,
+//  "temperature": 0.7, "max_new_tokens": 2048,
+//  "stream_chunks": false}
 {"cmd": "cancel"}
 {"cmd": "shutdown"}
 
@@ -378,6 +379,53 @@ class Engine:
             self.clone_prompt_key = key
         return self.clone_prompt
 
+    def _emit_fragment(
+        self,
+        chunk_wav: np.ndarray,
+        sr: int,
+        index: int,
+        total: int,
+        volume: float,
+    ) -> None:
+        """Отправить один готовый фрагмент аудио отдельным событием.
+
+        Фрагмент нормализуется так же, как в не-потоковом режиме (DC, пик,
+        громкость), а затем пишется во временный WAV и отдаётся base64. Для
+        стыковки фрагментов между ними вставляется короткая пауза.
+        """
+        wav = chunk_wav
+        import numpy as np  # noqa: PLC0415
+
+        if wav.size:
+            wav = wav - float(wav.mean())
+            peak = float(np.max(np.abs(wav)))
+            if peak > 0.99:
+                wav = wav * (0.99 / peak)
+            wav = wav * max(0.0, min(1.0, volume))
+            if index + 1 < total:
+                pause = np.zeros(max(1, int(sr * 0.10)), dtype=np.float32)
+                wav = np.concatenate([wav, pause])
+        CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
+            tmp_path = Path(tmp.name)
+        import soundfile as sf  # noqa: PLC0415
+
+        sf.write(str(tmp_path), wav, sr, subtype="PCM_16")
+        data = tmp_path.read_bytes()
+        tmp_path.unlink(missing_ok=True)
+        _json_line(
+            {
+                "type": "audio",
+                "fragment": index,
+                "fragments": total,
+                "last": index + 1 >= total,
+                "wav": base64.b64encode(data).decode("ascii"),
+                "sample_rate": sr,
+                "engine": "qwen3-tts",
+                "model": _model_name(),
+            }
+        )
+
     def synthesize(
         self,
         text: str,
@@ -388,6 +436,7 @@ class Engine:
         volume: float,
         ref_text: str | None = None,
         x_vector_only: bool = False,
+        stream_chunks: bool = False,
     ) -> dict[str, Any]:
         # Голос только один — клонированный. Без референса синтез не
         # подменяется другим движком, а возвращает ошибку. Проверка стоит до
@@ -474,11 +523,28 @@ class Engine:
                 chunk_ms.append(round((time.perf_counter() - chunk_started) * 1000.0, 1))
                 if self.cancelled:
                     return {"type": "cancelled"}
-                pieces.append(np.asarray(wavs[0], dtype=np.float32).reshape(-1))
-                if index + 1 < len(chunks):
-                    # A short inter-sentence pause; the model already returns
-                    # its own leading/trailing silence, so 100 ms is enough.
-                    pieces.append(np.zeros(max(1, int(sr * 0.10)), dtype=np.float32))
+                chunk_wav = np.asarray(wavs[0], dtype=np.float32).reshape(-1)
+                if stream_chunks:
+                    # Инкрементальная выдача: каждый готовый фрагмент — отдельное
+                    # событие `audio`. Это не имитация (разрезание готового WAV),
+                    # а реальная передача отдельно сгенерированных фрагментов.
+                    self._emit_fragment(chunk_wav, sr, index, len(chunks), volume)
+                else:
+                    pieces.append(chunk_wav)
+                    if index + 1 < len(chunks):
+                        pieces.append(
+                            np.zeros(max(1, int(sr * 0.10)), dtype=np.float32)
+                        )
+
+        if stream_chunks:
+            self.last_metrics = {
+                "synth_ms": round((time.perf_counter() - started) * 1000.0, 1),
+                "chunk_ms": chunk_ms,
+                "vram_peak_mb": round(
+                    torch.cuda.max_memory_allocated() / (1024**2), 1
+                ),
+            }
+            return {"type": "stream_done", "chunks": len(chunks), "chunk_ms": chunk_ms}
 
         wav = np.concatenate(pieces) if pieces else np.zeros(0, dtype=np.float32)
         # Remove DC and normalise peaks conservatively; no artificial effects.
@@ -618,6 +684,7 @@ def main() -> int:
                     volume=float(request.get("volume", 1.0)),
                     ref_text=None if ref_text is None else str(ref_text),
                     x_vector_only=bool(request.get("x_vector_only", False)),
+                    stream_chunks=bool(request.get("stream_chunks", False)),
                 )
                 _json_line(result)
             elif cmd == "selftest":
