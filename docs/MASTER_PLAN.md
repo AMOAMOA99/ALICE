@@ -30,8 +30,8 @@
 
 | Область | Что есть | Чего нет |
 |---|---|---|
-| Ядро | Rust, 21 крейт, Tokio, `alice-runtime` (composition root), единый `dispatch` | — |
-| Интерфейс | React+TS Command Center (Tauri сейчас, Electron в работе, egui легаси) | Один UI после приёмки Electron |
+| Ядро | Rust, 20 крейтов, Tokio, `alice-runtime` (composition root), единый `dispatch` | — |
+| Интерфейс | React+TS Command Center (Electron; Tauri/egui удалены, сохранены в теге `pre-electron-0.12.0`) | Один UI + упаковка установщика |
 | LLM | Qwen3-4B Q4_K_M (TTFT p50 74,8 мс), llama-server, AiRouter | Qwen3.5-9B (гейт D2/ADR-0020) |
 | Голос | Vosk STT, Qwen3-TTS Base zero-shot клон, VAD, barge-in, устр. вывода | Streaming TTS, выбор устр. вывода, живое прослушивание |
 | Зрение | GDI/PrintWindow, UIA, Tesseract OCR, grounding, verify «до/после», ROI-OCR | Ground-truth-набор, DPI ≠100% живой |
@@ -43,7 +43,7 @@
 | Безопасность | PermissionEngine, зоны доверия Z0–Z4, PermissionLedger, подтверждения опасных действий | Живой Defender-UI |
 | Установка | Легаси-установщик Inno (egui 0.7.0), `verify_install` | **Упаковка daemon+Electron, подпись, автообновление, откат** |
 | Производительность | FTS5 vs LIKE ≈9x, hashing −31% p50, EventStore 20k за 985 мс, соак 5 мин | Полный baseline/after, многочасовой соак |
-| Тесты | 863 passed / 0 failed / 5 ignored (workspace, промежуточный), Vitest 31/31 | Финальный прогон после заморозки |
+| Тесты | 831 passed / 0 failed / 4 ignored (workspace, после удаления Tauri/egui), Vitest 31/31 | Финальный прогон после заморозки |
 
 ---
 
@@ -259,8 +259,9 @@
 1. **Функционально завершить этапы 4.1/4.2, 5, 6, 8–12** (11–12 в первую
    очередь). Точечные тесты после каждого изменения; полный прогон — после
    заморозки.
-2. **Этап 13 (Electron)**: подэтапы 1–7 сделаны; далее — визуальный паритет,
-   DPI, затем (после приёмки) подэтап 8 — удаление Tauri/egui.
+2. **Этап 13 (Electron)**: подэтапы 1–7 сделаны; Tauri/egui удалены из
+   репозитория (ADR-0021/0022), сохранены в теге `pre-electron-0.12.0`.
+   Остаётся визуальный паритет, DPI и упаковка установщика (этап 14).
 3. **Новая модель**: Qwen3.5-9B по ADR-0020 или явно оставить 4B.
 4. **Этап 14 (установка/обновления)** по разделу 4.2; **этап 19 (обучение+RPG)**
    по разделу 4.1; **этап 18 (UI по референсу)**: сравнение с эталонным
@@ -300,8 +301,11 @@
 
 ## 9. Что проверено к этому срезу (кратко)
 
-- `cargo test --workspace --offline`: 863 passed / 0 failed / 5 ignored.
+- `cargo test --workspace --offline`: 831 passed / 0 failed / 4 ignored
+  (после удаления Tauri/egui).
 - Vitest 31/31, ESLint чисто, UI build зелёный.
-- Electron smoke: `"smoke":"ok"`, `commands: 44`, `walk.failures: []`.На- Parity daemon: 4/4 (44 команды, индексация round-trip).
+- Electron smoke: `"smoke":"ok"`, `commands: 44`, `walk.failures: []`. На- Parity daemon: 4/4 (44 команды, индексация round-trip).
 - Иконка A.L.I.C.E. подтверждена у окна, трея, панели задач, бренда (коммиты
   `92484e8`–`f5335e1`).
+- Tauri/egui удалены из репозитория (ADR-0021/0022); легаси сохранено в теге
+  `pre-electron-0.12.0`, установщик остаётся легаси до этапа 14.
