@@ -331,7 +331,12 @@ integration- и doc-тесты всех членов workspace. Ignored — ру
     `.notice--error`; отчёт `walk` входит в вывод. UI-аудит: удалён недостижимый
     раздел `control` (пустая страница), «Интеграции» добавлены в навигацию.
     Визуальное сравнение с Tauri-сборкой скриншотами не снималось — финальная
-    приёмка.
+    приёмка. Дополнительно проверено (2026-10-23): Electron `--smoke` —
+    `"smoke":"ok"`, `commands: 44`, `walk.failures: []` (20 страниц ≈ 589 узлов
+    в Командном центре); parity `cargo test -p alice-core-daemon --test parity` —
+    4/4; значки A.L.I.C.E. подтверждены у окна (titlebar), панели задач
+    (`local.alice.command-center`), трея и бренда сайдбара (коммиты `d625c27`,
+    `f5335e1`).
 30. **Инструкции запуска, сборки и восстановления (этап 13, подэтап 7):**
     `docs/IMPLEMENTATION.md` §4.2 — зависимости, сборка UI/Electron/daemon,
     dev-режим, откат на тег `pre-electron-0.12.0` (`git switch --detach` +
