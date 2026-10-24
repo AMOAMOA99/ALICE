@@ -67,3 +67,6 @@ node_modules/
 # Python (воркеры голоса)
 __pycache__/
 *.py[cod]
+
+# Артефакты сравнения голоса (library.wav / fast.wav)
+/voice_compare/

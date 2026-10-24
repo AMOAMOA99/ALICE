@@ -26,7 +26,10 @@ pub use silero::SileroSpeechService;
 pub use speech::{PiperSpeechService, SapiSpeechService, WinRtSpeechService};
 pub use tesseract::TesseractOcrService;
 pub use uia::PythonUiAutomation;
-pub use win32::{dpi_awareness, ensure_dpi_awareness, virtual_screen, DpiAwareness, RawWindow};
+pub use win32::{
+    dpi_awareness, ensure_dpi_awareness, local_date_label, local_time_label, virtual_screen,
+    DpiAwareness, RawWindow,
+};
 
 use std::path::Path;
 

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { bridge, hasCore } from "./lib/bridge";
 import { usePolled, useNow } from "./hooks/usePolled";
 import { useChat } from "./hooks/useChat";
@@ -46,6 +46,17 @@ export function App() {
   const state = system.data;
   const voice = useVoice(state?.voice.autoSpeak ?? null);
   const chat = useChat(voice.speak);
+
+  // Речь пользователя из микрофона входит в тот же диалог, что и текст:
+  // распознанная реплика уходит в `chat.send` в голосовом режиме (короткий
+  // ответ и реальные часы), ответ озвучивается как обычно.
+  const setUtteranceHandler = voice.setUtteranceHandler;
+  const sendChat = chat.send;
+  useEffect(() => {
+    setUtteranceHandler((text) => sendChat(text, true));
+    return () => setUtteranceHandler(null);
+  }, [setUtteranceHandler, sendChat]);
+
   const onNavigate = useCallback((next: SectionId) => setSection(next), []);
 
   const page = useMemo(() => {

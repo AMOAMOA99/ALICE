@@ -86,7 +86,7 @@
 
 ### Этап 13. Electron — ✅ функционально закрыт (Tauri/egui удалены)
 - Сделано: skeleton+мост, ядро-процесс `alice-core-daemon` (JSON-RPC/stdio),
-  трей/клавиша, parity 44 команд, паритет страниц, инструкции запуска.
+  трей/клавиша, parity 46 команд, паритет страниц, инструкции запуска.
 - Tauri/egui-код удалён из репозитория (ADR-0021/0022) и сохранён в теге
   `pre-electron-0.12.0`; установщик остаётся легаси до этапа 14.
 - Осталось: упаковка daemon+Electron в установщик (этап 14); визуальный
@@ -214,7 +214,8 @@
 - LLM: TTFT p50 74,8 мс; полный ответ 963,7 мс; `prepare` 2976 мс.
 - Зрение: снимок без UIA 731 мс, с UIA 981 мс; узкое место — OCR (Tesseract).
 - Память: FTS5 0,124 мс vs LIKE 1,118 мс; hashing 10k −31,3%, 50k −31,0%.
-- EventStore: 20k вставок за 985 мс. TTS: RTF 3,1–3,4; VRAM пик 4,76 ГБ.
+- EventStore: 20k вставок за 985 мс. TTS: RTF 3,1–3,4 (библиотечный путь);
+  с быстрым циклом StaticCache + CUDA Graphs — **0,90–0,93**, VRAM пик 4,76 ГБ.
 - Ядро в покое: цель ≤150 МБ RAM, ≤2% CPU. Tauri-оболочка ≈52 МБ.
 
 **План (этапы, по узким местам):**
@@ -306,7 +307,7 @@
 - `cargo test --workspace --offline`: 831 passed / 0 failed / 4 ignored
   (после удаления Tauri/egui).
 - Vitest 31/31, ESLint чисто, UI build зелёный.
-- Electron smoke: `"smoke":"ok"`, `commands: 44`, `walk.failures: []`. На- Parity daemon: 4/4 (44 команды, индексация round-trip).
+- Electron smoke: `"smoke":"ok"`, `commands: 46`, `walk.failures: []`. На- Parity daemon: 4/4 (46 команд, индексация round-trip).
 - Иконка A.L.I.C.E. подтверждена у окна, трея, панели задач, бренда (коммиты
   `92484e8`–`f5335e1`).
 - Tauri/egui удалены из репозитория (ADR-0021/0022); легаси сохранено в теге

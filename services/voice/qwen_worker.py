@@ -94,6 +94,17 @@ CACHE_DIR = Path(
 # share the same RTX 3060; 8 GiB is a configurable default, not a hard promise.
 VRAM_BUDGET_GB = float(os.environ.get("ALICE_QWEN3_VRAM_GB", "8.0"))
 
+# Быстрый цикл генерации (StaticCache + CUDA Graphs, `qwen3tts_fast.py`).
+# По умолчанию включён: живой замер воркера дал RTF 0,96 против 3,30 на
+# библиотечном пути. `ALICE_QWEN3_FAST=0` возвращает эталонный путь (он же
+# используется для сравнительных замеров).
+FAST_PATH = os.environ.get("ALICE_QWEN3_FAST", "1").strip().lower() not in {
+    "0",
+    "false",
+    "no",
+    "off",
+}
+
 _CYRILLIC = re.compile(r"[А-Яа-яЁё]")
 _LATIN = re.compile(r"[A-Za-z]")
 _TAG = re.compile(r"<[^>]*>")
@@ -247,6 +258,9 @@ class Engine:
         self.model_fingerprint = ""
         self.cancelled = False
         self.last_metrics: dict[str, Any] = {}
+        # Быстрый цикл (StaticCache + CUDA Graphs) — только по флагу, чтобы
+        # библиотечный путь оставался эталоном для сравнения.
+        self.fast_path = False
 
     # -- model -------------------------------------------------------------
     def _check_files(self) -> None:
@@ -301,6 +315,8 @@ class Engine:
         self.model_fingerprint = hashlib.sha256(
             _model_fingerprint(MODEL_DIR / "model.safetensors").encode("ascii")
         ).hexdigest()[:16]
+        if FAST_PATH:
+            self._enable_fast_path()
         allocated = torch.cuda.memory_allocated() / (1024**2)
         reserved = torch.cuda.memory_reserved() / (1024**2)
         _json_line(
@@ -313,8 +329,42 @@ class Engine:
                 "vram_reserved_mb": round(reserved, 1),
                 "vram_budget_gb": VRAM_BUDGET_GB,
                 "device": torch.cuda.get_device_name(0),
+                "fast_path": self.fast_path,
             }
         )
+
+    def _enable_fast_path(self) -> None:
+        """Включить быстрый цикл (StaticCache + CUDA Graphs).
+
+        Захват графов — разовая работа, поэтому он делается здесь, вместе с
+        загрузкой модели. Любая ошибка не должна ломать синтез: воркер
+        откатывается на библиотечный путь и сообщает об этом событием, чтобы
+        деградация была видна, а не молчаливой.
+        """
+        try:
+            import qwen3tts_fast  # noqa: PLC0415
+
+            started = time.perf_counter()
+            talker = self.model.model.talker
+            qwen3tts_fast.warmup(talker)
+            qwen3tts_fast.install(talker)
+            self.fast_path = True
+            _json_line(
+                {
+                    "type": "fast_path",
+                    "enabled": True,
+                    "capture_ms": round((time.perf_counter() - started) * 1000.0, 1),
+                }
+            )
+        except Exception as error:  # noqa: BLE001
+            self.fast_path = False
+            _json_line(
+                {
+                    "type": "fast_path",
+                    "enabled": False,
+                    "message": f"{type(error).__name__}: {error}"[:400],
+                }
+            )
 
     def unload(self) -> None:
         self.model = None
@@ -346,6 +396,7 @@ class Engine:
         payload = "|".join(
             [
                 self.model_fingerprint or "unloaded",
+                "fast" if self.fast_path else "lib",
                 reference,
                 "xvector" if x_vector_only else "icl",
                 language,

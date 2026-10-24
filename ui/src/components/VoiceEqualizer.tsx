@@ -1,4 +1,11 @@
-import { Mic, MicOff, Square, Volume2, VolumeX } from "lucide-react";
+import {
+  MessagesSquare,
+  Mic,
+  MicOff,
+  Square,
+  Volume2,
+  VolumeX,
+} from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { VoiceController } from "../hooks/useVoice";
 
@@ -164,6 +171,25 @@ export function VoiceEqualizer({ voice, compact = false }: VoiceEqualizerProps) 
       <div className="voicebar__actions">
         <button
           type="button"
+          className={`voicebar__btn${voice.conversation ? " voicebar__btn--on" : ""}`}
+          aria-pressed={voice.conversation}
+          aria-label={
+            voice.conversation
+              ? "Выключить голосовой диалог"
+              : "Включить голосовой диалог"
+          }
+          title={
+            voice.conversation
+              ? "Голосовой диалог: слушаю вас, ответы озвучиваются"
+              : "Голосовой диалог: речь → распознавание → ответ → озвучка"
+          }
+          onClick={voice.toggleConversation}
+        >
+          <MessagesSquare size={14} />
+        </button>
+
+        <button
+          type="button"
           className={`voicebar__btn${micOn ? " voicebar__btn--on" : ""}`}
           aria-pressed={micOn}
           aria-label={micOn ? "Выключить микрофон" : "Включить микрофон"}
@@ -233,6 +259,20 @@ function resolveTone(voice: VoiceController, source: Source): Tone {
 }
 
 function resolveLabel(voice: VoiceController, source: Source): string {
+  if (voice.conversation) {
+    if (voice.turn === "transcribing") {
+      return "Распознавание";
+    }
+    if (voice.turn === "thinking") {
+      return "A.L.I.C.E.";
+    }
+    if (voice.turn === "speaking") {
+      return "A.L.I.C.E.";
+    }
+    if (voice.turn === "listening") {
+      return voice.heard ? "Вы" : "Диалог";
+    }
+  }
   if (voice.aliceState === "synthesizing") {
     return "A.L.I.C.E.";
   }
@@ -252,6 +292,22 @@ function resolveLabel(voice: VoiceController, source: Source): string {
 }
 
 function resolveDetail(voice: VoiceController, source: Source): string {
+  if (voice.conversation) {
+    switch (voice.turn) {
+      case "transcribing":
+        return "распознаю речь…";
+      case "thinking":
+        return voice.aliceState === "synthesizing"
+          ? "готовит голос…"
+          : "формирую ответ…";
+      case "speaking":
+        return "говорит — можно перебить";
+      case "listening":
+        return voice.asrError ?? "слушаю вас";
+      default:
+        break;
+    }
+  }
   if (voice.aliceState === "synthesizing") {
     return "готовит голос…";
   }

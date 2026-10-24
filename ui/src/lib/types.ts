@@ -422,3 +422,13 @@ export interface SpeechAudio {
   truncated: boolean;
   durationMs: number | null;
 }
+
+/** Результат распознавания реплики пользователя (вход голосового диалога). */
+export interface Transcription {
+  /** Распознанный текст; пустая строка — речи не было. */
+  text: string;
+  /** Движок и модель, которые реально распознали. */
+  engine: string;
+  durationMs: number;
+  audioMs: number;
+}

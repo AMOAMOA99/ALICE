@@ -36,6 +36,9 @@ use super::win32;
 
 /// Встроенный воркер: не зависит от того, где лежит репозиторий.
 const WORKER_SCRIPT: &str = include_str!("../../../../services/voice/qwen_worker.py");
+// Быстрый цикл генерации (StaticCache + CUDA Graphs). Воркер импортирует его,
+// только если включён `ALICE_QWEN3_FAST`; без флага путь не используется.
+const FAST_SCRIPT: &str = include_str!("../../../../services/voice/qwen3tts_fast.py");
 
 /// Идентификатор голоса в контракте.
 pub const VOICE_ID: &str = "qwen3:alice";
@@ -170,6 +173,10 @@ pub struct QwenSpeechService {
     worker: Mutex<Option<Worker>>,
     pid: AtomicU32,
     stop_playback: AtomicBool,
+    /// Модель уже загружена в VRAM текущим воркером.
+    loaded: AtomicBool,
+    /// Предзагрузка модели ещё выполняется.
+    warming: AtomicBool,
     metrics: Mutex<Metrics>,
 }
 
@@ -188,6 +195,8 @@ impl QwenSpeechService {
             worker: Mutex::new(None),
             pid: AtomicU32::new(0),
             stop_playback: AtomicBool::new(false),
+            loaded: AtomicBool::new(false),
+            warming: AtomicBool::new(false),
             metrics: Mutex::new(Metrics::default()),
         }
     }
@@ -205,6 +214,13 @@ impl QwenSpeechService {
     }
 
     fn warm(&self) -> Result<()> {
+        self.warming.store(true, Ordering::SeqCst);
+        let outcome = self.warm_inner();
+        self.warming.store(false, Ordering::SeqCst);
+        outcome
+    }
+
+    fn warm_inner(&self) -> Result<()> {
         let mut guard = self
             .worker
             .lock()
@@ -244,7 +260,10 @@ impl QwenSpeechService {
                 continue;
             };
             match value.get("type").and_then(Value::as_str) {
-                Some("loaded") => return Ok(()),
+                Some("loaded") => {
+                    self.loaded.store(true, Ordering::SeqCst);
+                    return Ok(());
+                }
                 Some("error") => {
                     return Err(PlatformError::failed(
                         value
@@ -264,6 +283,105 @@ impl QwenSpeechService {
             .lock()
             .map(|metrics| metrics.clone())
             .unwrap_or_default()
+    }
+
+    /// Модель реально загружена в VRAM текущим воркером.
+    ///
+    /// Гейт ресурсов опирается на это: место нужно только под загрузку, а не
+    /// под уже загруженную модель.
+    pub fn is_loaded(&self) -> bool {
+        self.loaded.load(Ordering::SeqCst)
+    }
+
+    /// Идёт предзагрузка модели (место под неё уже занято или занимается).
+    pub fn is_warming(&self) -> bool {
+        self.warming.load(Ordering::SeqCst)
+    }
+
+    /// Отправить запрос и читать поток фрагментов `audio` до `stream_done`.
+    fn call_streaming(&self, request: &Value, on_fragment: &mut dyn FnMut(&[u8])) -> Result<()> {
+        let mut guard = self
+            .worker
+            .lock()
+            .map_err(|_| PlatformError::failed("состояние Qwen3-TTS повреждено"))?;
+        if guard.is_none() {
+            *guard = Some(self.start()?);
+        }
+        let worker = guard
+            .as_mut()
+            .ok_or_else(|| PlatformError::failed("Qwen3-TTS не запущен"))?;
+        let line = serde_json::to_string(request)
+            .map_err(|error| PlatformError::failed(format!("запрос Qwen3-TTS: {error}")))?;
+        if let Err(error) = worker
+            .stdin
+            .write_all(line.as_bytes())
+            .and_then(|()| worker.stdin.write_all(b"\n"))
+            .and_then(|()| worker.stdin.flush())
+        {
+            self.reset(&mut guard);
+            return Err(PlatformError::failed(format!(
+                "передача Qwen3-TTS: {error}"
+            )));
+        }
+
+        let deadline = Instant::now() + SYNTH_TIMEOUT;
+        let mut response = String::new();
+        loop {
+            if Instant::now() >= deadline {
+                self.kill_pid();
+                self.reset(&mut guard);
+                return Err(PlatformError::timeout("поток Qwen3-TTS"));
+            }
+            response.clear();
+            let read = worker
+                .stdout
+                .read_line(&mut response)
+                .map_err(|error| PlatformError::failed(format!("чтение Qwen3-TTS: {error}")))?;
+            if read == 0 {
+                self.reset(&mut guard);
+                return Err(PlatformError::failed("Qwen3-TTS закрыл поток"));
+            }
+            let trimmed = response.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let value: Value = match serde_json::from_str(trimmed) {
+                Ok(value) => value,
+                Err(_) => continue,
+            };
+            match value.get("type").and_then(Value::as_str) {
+                Some("audio") => {
+                    let encoded = value
+                        .get("wav")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| PlatformError::failed("Qwen3-TTS фрагмент без WAV"))?;
+                    let wav = base64_decode(encoded)
+                        .ok_or_else(|| PlatformError::failed("Qwen3-TTS некорректный base64"))?;
+                    if wav.len() >= 44 && &wav[0..4] == b"RIFF" && &wav[8..12] == b"WAVE" {
+                        on_fragment(&wav);
+                    }
+                }
+                Some("stream_done") => {
+                    self.loaded.store(true, Ordering::SeqCst);
+                    return Ok(());
+                }
+                Some("error") => {
+                    let message = value
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("ошибка Qwen3-TTS")
+                        .to_string();
+                    self.reset(&mut guard);
+                    return Err(PlatformError::failed(message));
+                }
+                Some("cancelled") => {
+                    self.reset(&mut guard);
+                    return Err(PlatformError::failed("синтез Qwen3-TTS отменён"));
+                }
+                Some("ready") | Some("loaded") | Some("unloaded") => continue,
+                _ => continue,
+            }
+        }
     }
 
     fn call(&self, request: &Value) -> Result<Value> {
@@ -454,6 +572,7 @@ impl QwenSpeechService {
     }
 
     fn reset(&self, guard: &mut Option<Worker>) {
+        self.loaded.store(false, Ordering::SeqCst);
         if let Some(mut worker) = guard.take() {
             let _ = worker.stdin.write_all(b"{\"cmd\":\"shutdown\"}\n");
             let _ = worker.stdin.flush();
@@ -597,12 +716,67 @@ impl SpeechService for QwenSpeechService {
                 last_error: None,
             };
         }
+        // Успешный синтез означает, что модель уже в VRAM: повторный гейт
+        // не должен требовать свободное место под повторную загрузку.
+        self.loaded.store(true, Ordering::SeqCst);
         Ok(wav)
     }
 
     fn play(&self, wav: &[u8]) -> Result<()> {
         self.stop_playback.store(false, Ordering::SeqCst);
         win32::play_wav(wav, &self.stop_playback)
+    }
+
+    fn synthesize_streaming(
+        &self,
+        request: &SpeechRequest,
+        on_fragment: &mut dyn FnMut(&[u8]),
+    ) -> Result<()> {
+        request.validate()?;
+        if !available() {
+            return Err(PlatformError::unavailable(
+                "Qwen3-TTS",
+                format!(
+                    "движок недоступен: модель={}, python={}",
+                    model_dir().display(),
+                    python_path().display()
+                ),
+            ));
+        }
+        let text = if request.ssml {
+            plain_from_ssml(&request.text)
+        } else {
+            request.text.clone()
+        };
+        let language = request
+            .language
+            .clone()
+            .unwrap_or_else(|| "Auto".to_string());
+        let Some(reference) = &request.clone else {
+            return Err(PlatformError::invalid(
+                "озвучка доступна только клонированным голосом: референс не задан",
+            ));
+        };
+        let mut payload = serde_json::json!({
+            "cmd": "say",
+            "text": text,
+            "language": language,
+            "temperature": 0.7,
+            "max_new_tokens": if request.text.chars().count() > 260 { 4096 } else { 2048 },
+            "volume": request.volume,
+            "ref_audio": reference.audio,
+            "x_vector_only": reference.x_vector_only,
+            "stream_chunks": true,
+        });
+        if let Some(reference_text) = reference
+            .text
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        {
+            payload["ref_text"] = serde_json::json!(reference_text);
+        }
+        self.call_streaming(&payload, on_fragment)
     }
 
     fn stop(&self) -> Result<()> {
@@ -628,6 +802,14 @@ fn runtime_root() -> PathBuf {
 fn worker_path() -> PathBuf {
     let directory = std::env::temp_dir().join("alice-voice");
     if std::fs::create_dir_all(&directory).is_err() {
+        return PathBuf::from("");
+    }
+    // Быстрый цикл лежит рядом с воркером: `import qwen3tts_fast` ищет модуль
+    // в каталоге скрипта. Файл пишется так же, как воркер, — по содержимому,
+    // чтобы обновление исходника подхватывалось без чисток temp.
+    let fast_path = directory.join("qwen3tts_fast.py");
+    let fast_current = std::fs::read_to_string(&fast_path).ok();
+    if fast_current.as_deref() != Some(FAST_SCRIPT) && std::fs::write(&fast_path, FAST_SCRIPT).is_err() {
         return PathBuf::from("");
     }
     let path = directory.join("qwen_worker.py");

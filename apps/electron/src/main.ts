@@ -222,12 +222,36 @@ function registerIpc(): void {
 }
 
 function hardenSession(): void {
-  // Браузерные разрешения (микрофон, камера, уведомления) не нужны: голос и
-  // захват экрана живут в Rust. Всё, что просит renderer, отклоняется.
+  // Голосовой диалог захватывает микрофон в renderer (Web Audio), поэтому
+  // `media` разрешается — но только звук и только нашему окну. Камера,
+  // уведомления, геолокация и прочее по-прежнему отклоняются: захват экрана и
+  // системный голос живут в Rust и браузерных разрешений не требуют.
+  const isOurWindow = (contents: Electron.WebContents | null): boolean => {
+    if (!contents) {
+      return false;
+    }
+    const url = contents.getURL();
+    return DEV_URL ? url.startsWith(DEV_URL) : url.startsWith(APP_URL);
+  };
   session.defaultSession.setPermissionRequestHandler(
-    (_contents, _permission, callback) => callback(false),
+    (contents, permission, callback, details) => {
+      if (permission !== "media") {
+        callback(false);
+        return;
+      }
+      const types = "mediaTypes" in details ? (details.mediaTypes ?? []) : [];
+      const audioOnly = types.every((type) => type === "audio");
+      callback(audioOnly && isOurWindow(contents));
+    },
   );
-  session.defaultSession.setPermissionCheckHandler(() => false);
+  session.defaultSession.setPermissionCheckHandler(
+    (contents, permission, _origin, details) => {
+      if (permission !== "media" || !isOurWindow(contents)) {
+        return false;
+      }
+      return details.mediaType === undefined || details.mediaType === "audio";
+    },
+  );
 
   if (DEV_URL) {
     session.defaultSession.webRequest.onHeadersReceived((details, callback) => {

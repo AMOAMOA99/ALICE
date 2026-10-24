@@ -778,6 +778,25 @@ pub trait SpeechService: Send + Sync {
     /// Синтезировать текст в WAV (PCM). Ошибка — не пустой звук.
     fn synthesize(&self, request: &SpeechRequest) -> Result<Vec<u8>>;
 
+    /// Синтезировать текст с инкрементальной выдачей готовых фрагментов.
+    ///
+    /// Вызывает `on_fragment` для каждого готового фрагмента по мере синтеза,
+    /// что позволяет начать воспроизведение первого звука раньше, не дожидаясь
+    /// всего ответа. Порядок фрагментов сохраняется.
+    ///
+    /// Базовая реализация: синтезирует полный WAV и вызывает `on_fragment`
+    /// один раз. Движок, поддерживающий настоящий потоковый синтез (например,
+    /// Qwen3-TTS с `stream_chunks`), переопределяет этот метод.
+    fn synthesize_streaming(
+        &self,
+        request: &SpeechRequest,
+        on_fragment: &mut dyn FnMut(&[u8]),
+    ) -> Result<()> {
+        let wav = self.synthesize(request)?;
+        on_fragment(&wav);
+        Ok(())
+    }
+
     /// Воспроизвести WAV; блокирует до окончания или остановки.
     fn play(&self, wav: &[u8]) -> Result<()>;
 

@@ -6,7 +6,8 @@
 //! решается, какая локальная модель поднимается под профиль.
 //!
 //! Runtime ничего не знает про egui: его можно вызвать из CLI, из теста и из
-//! окна. Модель поднимается по требованию и гасится вместе с `PreparedAi`.
+//! окна. Модель поднимается по требованию и остаётся резидентной до
+//! завершения runtime: диалог не должен платить загрузкой модели на каждом ходу.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -44,6 +45,10 @@ pub struct Runtime {
     memory: alice_memory::MemoryDb,
     profile: String,
     memory_path: PathBuf,
+    /// Резидентная модель: поднимается при первом запросе и переиспользуется
+    /// следующими. Раньше сервер жил только на время одного `ask`, поэтому
+    /// каждый ход диалога заново загружал модель с диска.
+    model: std::sync::Mutex<Option<alice_ai::PreparedAi>>,
 }
 
 impl Runtime {
@@ -73,6 +78,7 @@ impl Runtime {
             memory,
             profile: profile.to_string(),
             memory_path,
+            model: std::sync::Mutex::new(None),
         })
     }
 
@@ -108,10 +114,14 @@ impl Runtime {
 
     /// Ответить на просьбу, подняв локальную модель под профиль.
     ///
-    /// Модель живёт только на время вызова: для CLI этого достаточно, окно
-    /// держит свой прогретый сервер.
+    /// Модель резидентна: первый ход поднимает сервер, следующие переиспользуют
+    /// его. Это критично для диалога — иначе каждый ответ ждал бы загрузку
+    /// модели заново.
     pub fn ask(&self, text: &str) -> Result<Answer, String> {
-        let prepared = prepare_model(&self.profile)?;
+        let model = self.resident_model()?;
+        let prepared = model
+            .as_ref()
+            .ok_or_else(|| "модель не подготовлена".to_string())?;
         self.ask_with(prepared.server.provider(), text)
     }
 
@@ -119,13 +129,47 @@ impl Runtime {
     /// автоматически подтверждены (`auto_confirm = true`). Без подтверждения
     /// рискованный инструмент вернёт `ConfirmRequired` и не выполнится.
     pub fn ask_confirmed(&self, text: &str, auto_confirm: bool) -> Result<Answer, String> {
-        let prepared = prepare_model(&self.profile)?;
+        let model = self.resident_model()?;
+        let prepared = model
+            .as_ref()
+            .ok_or_else(|| "модель не подготовлена".to_string())?;
         let confirmer: Option<Arc<dyn Confirmer>> = if auto_confirm {
             Some(Arc::new(AutoConfirm))
         } else {
             None
         };
         self.ask_with_confirmer(prepared.server.provider(), text, confirmer)
+    }
+
+    /// Вернуть живую модель, подняв её при первом обращении.
+    fn resident_model(
+        &self,
+    ) -> Result<std::sync::MutexGuard<'_, Option<alice_ai::PreparedAi>>, String> {
+        let mut slot = self
+            .model
+            .lock()
+            .map_err(|_| "состояние модели заблокировано".to_string())?;
+        let alive = slot
+            .as_mut()
+            .map(|prepared| prepared.server.is_alive())
+            .unwrap_or(false);
+        if !alive {
+            *slot = Some(prepare_model(&self.profile)?);
+        }
+        Ok(slot)
+    }
+
+    /// Ответить на просьбу в голосовом режиме: короткая фраза и реальные часы.
+    ///
+    /// Отдельный вход, потому что требования к ответу другие: он звучит вслух,
+    /// и каждая лишняя фраза — это секунды синтеза.
+    pub fn ask_voice(&self, text: &str) -> Result<Answer, String> {
+        let model = self.resident_model()?;
+        let prepared = model
+            .as_ref()
+            .ok_or_else(|| "модель не подготовлена".to_string())?;
+        let (text, actions) = agent::run_agent_voice(prepared.server.provider(), text, None)?;
+        Ok(Answer { text, actions })
     }
 
     /// Ответить на просьбу на готовом провайдере.

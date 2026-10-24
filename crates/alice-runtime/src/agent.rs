@@ -150,6 +150,46 @@ pub fn agent_request(text: &str) -> ChatRequest {
     .with_max_tokens(400)
 }
 
+/// Правила голосового ответа: он звучит вслух, а не читается.
+///
+/// Длина ответа здесь — не стилистика, а задержка: синтез идёт примерно втрое
+/// медленнее реального времени, поэтому лишняя фраза стоит секунд ожидания.
+/// Время подставляется в инструкцию из системных часов: модель не должна
+/// выдумывать часы, а инструмент `time.get` — лишний круг задержки.
+pub const VOICE_RULES: &str = "Сейчас идёт голосовой диалог: ответ прозвучит вслух. \
+Ответь одной короткой фразой, максимум двумя, до 12 слов. \
+Без списков, без markdown, без эмодзи, без ссылок, без представления себя. \
+Время и дату бери из строк ниже, не придумывай. \
+Дату и день недели произноси только если спросили именно их. \
+Если нужно действие — выполни его инструментом и одной фразой скажи, что сделано.";
+
+/// Запрос к модели в голосовом режиме.
+///
+/// `time`/`date` — реальные локальные часы и дата машины (`None`, если
+/// платформа их не отдаёт). При `None` инструкция прямо запрещает называть
+/// время: честное «не знаю» лучше выдуманных часов.
+///
+/// Время и дата стоят отдельными строками намеренно: модель повторяет то, что
+/// видит рядом с часами, а каждая лишняя произнесённая дата — это ~4 с звука и
+/// ~12 с синтеза.
+pub fn voice_request(text: &str, time: Option<&str>, date: Option<&str>) -> ChatRequest {
+    let clock = match (time, date) {
+        (Some(time), Some(date)) => format!("Локальное время машины: {time}.\nСегодня: {date}."),
+        (Some(time), None) => format!("Локальное время машины: {time}."),
+        _ => {
+            "Локальное время машины недоступно: не называй время, скажи, что не знаешь.".to_string()
+        }
+    };
+    ChatRequest::new(
+        "local",
+        vec![
+            Message::system(format!("{SYSTEM_PROMPT}\n{VOICE_RULES}\n{clock}")),
+            Message::user(text),
+        ],
+    )
+    .with_max_tokens(160)
+}
+
 /// Выполнить просьбу на подготовленной модели: инструменты вызываются до
 /// ответа, поэтому ALICE действительно делает, а не говорит «не могу».
 ///
@@ -169,6 +209,42 @@ pub fn run_agent_with(
     text: &str,
     confirmer: Option<Arc<dyn alice_ai::tools::Confirmer>>,
 ) -> Result<(String, Vec<String>), String> {
+    run_request(provider, agent_request(text), confirmer)
+}
+
+/// Выполнить просьбу в голосовом режиме: короткий ответ и реальные часы.
+pub fn run_agent_voice(
+    provider: &dyn alice_ai::AiProvider,
+    text: &str,
+    confirmer: Option<Arc<dyn alice_ai::tools::Confirmer>>,
+) -> Result<(String, Vec<String>), String> {
+    let time = alice_platform::local_time_label();
+    // Дату подставляем только на вопрос о ней: иначе модель читает её вслух
+    // вместе со временем, и ответ становится длиннее на ~4 с звука.
+    let date = asks_for_date(text)
+        .then(alice_platform::local_date_label)
+        .flatten();
+    run_request(
+        provider,
+        voice_request(text, time.as_deref(), date.as_deref()),
+        confirmer,
+    )
+}
+
+/// Спросили ли про календарную дату (а не про время суток).
+fn asks_for_date(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    ["дат", "числ", "недел", "месяц", "год", "какой сегодня день"]
+        .iter()
+        .any(|needle| lower.contains(needle))
+}
+
+/// Общий агентский цикл для готового запроса.
+fn run_request(
+    provider: &dyn alice_ai::AiProvider,
+    request: ChatRequest,
+    confirmer: Option<Arc<dyn alice_ai::tools::Confirmer>>,
+) -> Result<(String, Vec<String>), String> {
     let cancel = alice_core::cancel::CancelScope::new();
     let bridge = build_tool_bridge_with(confirmer)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -178,11 +254,7 @@ pub fn run_agent_with(
         .map_err(|error| format!("runtime: {error}"))?;
     let outcome = runtime
         .block_on(alice_ai::tools::run_tool_loop(
-            provider,
-            &bridge,
-            agent_request(text),
-            &cancel,
-            MAX_ROUNDS,
+            provider, &bridge, request, &cancel, MAX_ROUNDS,
         ))
         .map_err(|error| format!("модель: {error}"))?;
 
@@ -322,5 +394,38 @@ mod tests {
         );
         assert_eq!(MAX_ROUNDS, 8);
         assert!(started.elapsed() < LIMIT);
+    }
+
+    #[test]
+    fn voice_request_is_short_and_carries_the_real_clock() {
+        let request = voice_request(
+            "сколько сейчас времени",
+            Some("01:07"),
+            Some("суббота, 24 октября 2026"),
+        );
+        let system = &request.messages[0].content;
+        assert!(system.contains(VOICE_RULES));
+        assert!(system.contains("Локальное время машины: 01:07."));
+        assert!(system.contains("Сегодня: суббота, 24 октября 2026."));
+        // Голосовой ответ должен быть заметно короче текстового: длина ответа
+        // прямо превращается в секунды синтеза.
+        assert!(request.max_tokens.unwrap_or(u32::MAX) <= 160);
+    }
+
+    #[test]
+    fn voice_request_without_clock_forbids_inventing_time() {
+        let request = voice_request("сколько сейчас времени", None, None);
+        let system = &request.messages[0].content;
+        assert!(system.contains("не называй время"));
+        assert!(!system.contains("Локальное время машины:"));
+    }
+
+    #[test]
+    fn date_is_only_injected_when_asked() {
+        assert!(!asks_for_date("сколько сейчас времени"));
+        assert!(!asks_for_date("привет алиса"));
+        assert!(asks_for_date("какое сегодня число"));
+        assert!(asks_for_date("какой сегодня день"));
+        assert!(asks_for_date("какой месяц"));
     }
 }

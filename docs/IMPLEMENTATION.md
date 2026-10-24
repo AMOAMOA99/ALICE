@@ -59,7 +59,7 @@ Workspace: 20 крейтов + `apps/core-daemon` (воспроизводимо�
 | `alice-services` | DI-контейнер служб |
 | `apps/electron` | Electron-оболочка: main, sandbox-preload, IPC-контракт; ядро отдельным процессом |
 | `apps/core-daemon` | Процесс ядра: JSON-RPC 2.0 по stdio, общий `dispatch` |
-| `alice-desktop-core` | Состояние оболочки и 44 команды без Electron (этап 13 + 18) |
+| `alice-desktop-core` | Состояние оболочки и 46 команд без Electron (этап 13 + 18) |
 
 Правило зависимостей: только вниз по слоям, без циклов. `ui → runtime → {ai,
 autonomy, memory, resources, tools, core}`; обратных зависимостей нет.
@@ -71,7 +71,7 @@ autonomy, memory, resources, tools, core}`; обратных зависимос�
 `null`; ошибка — `{ "ok": false, "error": "..." }`.
 
 Единый `dispatch` из `alice-desktop-core` используется обоими процессами:
-`apps/core-daemon` (JSON-RPC по stdio) и Electron IPC. Набор (44 команды) —
+`apps/core-daemon` (JSON-RPC по stdio) и Electron IPC. Набор (46 команд) —
 белый список IPC в `apps/electron/src/core-contract.ts`; renderer не может вызвать
 ничего вне его.
 
@@ -79,7 +79,7 @@ autonomy, memory, resources, tools, core}`; обратных зависимос�
 |---|---|
 | Состояние | `system_state`, `telemetry`, `events`, `tasks` |
 | Диалог | `send_command` |
-| Голос | `synthesize_speech`, `stop_speech`, `voice_settings`, `set_voice_setting` |
+| Голос | `synthesize_speech`, `transcribe_audio`, `stop_speech`, `warm_voice`, `voice_settings`, `set_voice_setting` |
 | Память | `memory_entries`, `memory_similar`, `memory_remember`, `memory_forget`, `memory_set_entry_disabled`, `memory_set_domain`, `memory_import_json`, `memory_prune`, `memory_export_json`, `memory_duplicates` |
 | Sentinel | `sentinel_history`, `sentinel_integrity`, `sentinel_defender`, `sentinel_policy` |
 | Обучение | `learning_skills`, `learning_experiments`, `learning_candidates`, `learning_dataset`, `learning_skill_transition`, `learning_skill_rollback`, `learning_rules`, `learning_evaluate_rule`, `learning_record_experiment`, `learning_sources`, `learning_source_add`, `learning_source_remove`, `learning_source_set_status`, `learning_index_source` |
@@ -113,7 +113,7 @@ autonomy, memory, resources, tools, core}`; обратных зависимос�
 `alice-core-daemon`; Electron не запускает Rust внутри себя.
 
 - `crates/alice-desktop-core` — состояние `Desktop`, снимки, голос, память,
-  Sentinel, обучение, медиа и погода; 44 команды, аргументы `camelCase`.
+  Sentinel, обучение, медиа и погода; 46 команд, аргументы `camelCase`.
 - `apps/core-daemon` — JSON-RPC 2.0 поверх stdio: одна строка — запрос, одна
   строка — ответ; в stdout только протокол, диагностика в stderr. Запросы
   выполняются параллельно; при закрытии stdin ядро дожидается ответов и
@@ -152,7 +152,7 @@ autonomy, memory, resources, tools, core}`; обратных зависимос�
   падает, если страница пуста или показала `.notice--error`. В отчёт входит
   `shell: {tray, shortcut, notifications}` и `walk: {pages, failures}`.
 - `apps/core-daemon/tests/parity.rs` — паритет команд: поднимает настоящий
-  daemon с изолированным `LOCALAPPDATA`, проверяет все 44 команды по JSON-RPC
+  daemon с изолированным `LOCALAPPDATA`, проверяет все 46 команд по JSON-RPC
   (формы ответов, память round-trip, импорт с подтверждением, обучение, голос,
   отказ неизвестной команде и неверным аргументам). Живые `send_command` и
   `synthesize_speech` в тесте не вызываются: им нужны модель и Qwen-TTS.
@@ -355,8 +355,13 @@ React «Голос» → Electron IPC (synthesize_speech)
   эмбеддинг говорящего.
 - Кэш промпта говорящего — в воркере; кэш WAV — по отпечатку модели, референса
   (путь + размер + mtime), x-vector, языку, temperature, лимиту токенов,
-  громкости, `ALICE_QWEN3_MAX_CHARS` и тексту.
+  громкости, `ALICE_QWEN3_MAX_CHARS`, метке пути (`fast`/`lib`) и тексту.
 - Чанкинг — только для текста длиннее 240 символов.
+- Быстрый цикл `services/voice/qwen3tts_fast.py` (по умолчанию включён,
+  `ALICE_QWEN3_FAST=0` — библиотечный путь): статический KV-кэш + CUDA Graphs
+  на шаге talker и предсказателя кодеков. Голос не меняется — только способ
+  исполнения. Графы снимаются при загрузке модели; при ошибке захвата воркер
+  откатывается на библиотечный путь и сообщает событием `fast_path`.
 - VRAM-бюджет: `ALICE_QWEN3_VRAM_GB=8.0`; фактический пик 4,66–4,76 ГБ.
 - Отмена: `taskkill /PID … /T /F`; CUDA-инференс иначе не прервать.
 - Нет Base-модели/референса — явная ошибка; резервного голоса нет (D6).

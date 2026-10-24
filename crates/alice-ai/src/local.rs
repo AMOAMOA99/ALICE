@@ -266,6 +266,7 @@ impl LlamaServer {
 
         let port = free_port()?;
         let use_gpu = fits_vram(spec, snapshot);
+        let context = context_limit(spec);
 
         let mut command = Command::new(runtime.server());
         hide_console(&mut command);
@@ -277,7 +278,7 @@ impl LlamaServer {
             .arg("--port")
             .arg(port.to_string())
             .arg("-c")
-            .arg(spec.context.to_string())
+            .arg(context.to_string())
             .arg("-ngl")
             .arg(if use_gpu { "99" } else { "0" })
             .arg("-np")
@@ -299,7 +300,7 @@ impl LlamaServer {
             spec.id,
             None,
             Duration::from_secs(120),
-            spec.context,
+            context,
         ) {
             Ok(provider) => provider.with_id(format!("local:{}", spec.id)),
             Err(error) => {
@@ -369,12 +370,44 @@ impl LlamaServer {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+
+    /// Сервер жив: процесс не завершился и HTTP-порт отвечает.
+    ///
+    /// Нужен резидентному режиму: повторный запрос не должен поднимать модель
+    /// заново, но и обращаться к умершему процессу нельзя.
+    pub fn is_alive(&mut self) -> bool {
+        if let Ok(Some(_)) = self.child.try_wait() {
+            return false;
+        }
+        self.provider
+            .probe()
+            .map(|availability| availability.is_ready())
+            .unwrap_or(false)
+    }
 }
 
 impl Drop for LlamaServer {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+/// Потолок контекста по умолчанию: 8192 токена.
+///
+/// Агентский запрос — это системная инструкция, реплика пользователя и ответы
+/// инструментов; 32k контекста не нужны, а KV-кэш такого размера занимает
+/// несколько гигабайт VRAM. Без этого потолка резидентная LLM не оставляет
+/// места локальному TTS, и голосовой диалог физически невозможен на 12 ГБ.
+const DEFAULT_CONTEXT_CAP: usize = 8192;
+
+/// Контекст модели с учётом потолка (`ALICE_LLM_CONTEXT` переопределяет).
+fn context_limit(spec: &ModelSpec) -> usize {
+    let cap = std::env::var("ALICE_LLM_CONTEXT")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|value| *value >= 2048)
+        .unwrap_or(DEFAULT_CONTEXT_CAP);
+    spec.context.min(cap)
 }
 
 fn free_port() -> Result<u16> {

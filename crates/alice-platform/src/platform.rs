@@ -100,6 +100,35 @@ type WindowControlAdapter = crate::input::UnavailableWindowControl;
 /// Верхний предел чтения файла по умолчанию — 1 МиБ.
 pub const DEFAULT_MAX_READ: u64 = 1024 * 1024;
 
+/// Локальные дата и время этой машины.
+///
+/// Нужно голосовому режиму: ответ о времени должен опираться на реальные часы,
+/// а не на догадку модели. На Linux локальное время без часового пояса не
+/// читается, поэтому там возвращается `None` — вызывающий код честно скажет,
+/// что точное время неизвестно, вместо подстановки UTC под видом локального.
+#[cfg(windows)]
+pub fn local_time_label() -> Option<String> {
+    Some(crate::windows::local_time_label())
+}
+
+/// Локальная дата этой машины: «суббота, 24 октября 2026».
+#[cfg(windows)]
+pub fn local_date_label() -> Option<String> {
+    Some(crate::windows::local_date_label())
+}
+
+/// Локальные дата и время этой машины.
+#[cfg(not(windows))]
+pub fn local_time_label() -> Option<String> {
+    None
+}
+
+/// Локальная дата этой машины.
+#[cfg(not(windows))]
+pub fn local_date_label() -> Option<String> {
+    None
+}
+
 /// Состояние одного контракта на текущей платформе.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ContractStatus {

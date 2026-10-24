@@ -1,4 +1,4 @@
-//! Паритет команд: каждая из 34 команд доступна через процесс ядра.
+//! Паритет команд: каждая из 46 команд доступна через процесс ядра.
 //!
 //! Тест поднимает настоящий `alice-core-daemon` с изолированным `LOCALAPPDATA`
 //! и проверяет JSON-контракт: те же имена, те же аргументы `camelCase`, те же
@@ -130,10 +130,10 @@ fn array_len(value: &Value) -> usize {
 fn every_command_answers_over_json_rpc() {
     let mut daemon = Daemon::start();
 
-    // Служебный статус: ровно 44 команды.
+    // Служебный статус: ровно 46 команд.
     let status = daemon.ok("core_status", json!({}));
     assert_eq!(status["state"], "ready");
-    assert_eq!(array_len(&status["commands"]), 44);
+    assert_eq!(array_len(&status["commands"]), 46);
     assert_eq!(status["version"], env!("CARGO_PKG_VERSION"));
 
     // Снимки и журналы.
@@ -178,6 +178,13 @@ fn every_command_answers_over_json_rpc() {
 
     // Безопасная команда без моделей.
     assert!(daemon.ok("stop_speech", json!({})).is_null());
+
+    // Подогрев голоса: либо запущенная загрузка (`true`/`false`), либо
+    // честный отказ, если Qwen3-TTS в изолированном профиле не установлен.
+    match daemon.call("warm_voice", json!({})) {
+        Ok(value) => assert!(value.is_boolean(), "warm_voice вернул {value}"),
+        Err(error) => assert!(error.contains("недоступен"), "ошибка: {error}"),
+    }
 }
 
 #[test]
@@ -396,6 +403,12 @@ fn protocol_rejects_unknown_commands_and_bad_arguments() {
     // send_command без текста обязан отказать до вызова модели.
     let missing = daemon.err("send_command", json!({}));
     assert!(missing.contains("text"), "{missing}");
+
+    // Вход голосового диалога: без Vosk/модели — честная ошибка, не пустой текст.
+    let asr = daemon.err("transcribe_audio", json!({ "pcm": "AAAA" }));
+    assert!(asr.contains("Распознавание"), "{asr}");
+    let no_pcm = daemon.err("transcribe_audio", json!({}));
+    assert!(no_pcm.contains("pcm"), "{no_pcm}");
 
     // Неизвестное имя метода не должно выглядеть успехом.
     let bad_method = daemon.err("weather_now", json!({}));

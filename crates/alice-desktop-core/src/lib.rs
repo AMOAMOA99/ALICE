@@ -398,6 +398,111 @@ fn stop_speech(desktop: &Arc<Desktop>) -> Result<(), String> {
     Ok(())
 }
 
+/// Подогреть нейроголос в фоне: модель займёт VRAM, но первый ответ
+/// перестанет ждать холодную загрузку (8–28 с).
+///
+/// Возвращает `true`, если загрузка действительно запущена. Если движок
+/// недоступен, это честный отказ, а не «прогрето» на пустом месте.
+fn warm_voice(desktop: &Arc<Desktop>) -> Result<bool, String> {
+    #[cfg(windows)]
+    if let Some(qwen) = &desktop.qwen {
+        if qwen.is_loaded() {
+            return Ok(false);
+        }
+        qwen.warm_in_background();
+        return Ok(true);
+    }
+    let _ = desktop;
+    Err("Нейроголос недоступен: Qwen3-TTS не установлен".to_string())
+}
+
+/// Результат распознавания реплики пользователя (вход голосового диалога).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Transcription {
+    /// Распознанный текст. Пустая строка — речи не было, а не «тишина вместо ответа».
+    text: String,
+    /// Движок и модель, которые реально распознали.
+    engine: String,
+    /// Сколько длился разбор, мс.
+    duration_ms: u64,
+    /// Длительность присланного звука, мс.
+    audio_ms: u64,
+}
+
+/// Распознать PCM16 моно 16 кГц (вход голосового диалога).
+///
+/// Vosk-воркер живёт один разговор: `finish` закрывает stdin, поэтому на
+/// каждую реплику поднимается новый процесс. Модель при этом остаётся в кэше
+/// ОС, поэтому повторные запуски заметно быстрее первого.
+fn transcribe_audio(desktop: &Arc<Desktop>, pcm_base64: String) -> Result<Transcription, String> {
+    if !desktop.asr_available {
+        return Err(
+            "Распознавание речи недоступно: Vosk или модель не найдены. \
+             Голосовой диалог без входной стороны невозможен."
+                .to_string(),
+        );
+    }
+    let pcm = BASE64
+        .decode(pcm_base64.as_bytes())
+        .map_err(|error| format!("Звук не декодирован из base64: {error}"))?;
+    if pcm.is_empty() {
+        return Err("Пустой звук: нечего распознавать".to_string());
+    }
+    if pcm.len() % 2 != 0 {
+        return Err("Ожидался PCM16: нечётное число байт".to_string());
+    }
+    let samples: Vec<i16> = pcm
+        .chunks_exact(2)
+        .map(|pair| i16::from_le_bytes([pair[0], pair[1]]))
+        .collect();
+    let audio_ms = (samples.len() as u64) * 1000 / 16_000;
+
+    let config = alice_voice::VoskConfig::discover()
+        .map_err(|error| format!("Распознавание речи недоступно: {error}"))?;
+    let engine_name = format!("vosk:{}", config.model_name());
+
+    let started = Instant::now();
+    let mut engine = alice_voice::VoskEngine::start(&config)
+        .map_err(|error| format!("Vosk не запустился: {error}"))?;
+    use alice_voice::SpeechEngine as _;
+
+    let mut parts: Vec<String> = Vec::new();
+    // Кормим кадрами по 100 мс: так воркер отдаёт частичные результаты и
+    // успевает разгрузить stdout, пока мы пишем следующий кадр.
+    for frame in samples.chunks(1_600) {
+        let events = engine
+            .feed(frame)
+            .map_err(|error| format!("Ошибка распознавания: {error}"))?;
+        for event in events {
+            if let alice_voice::AsrEvent::Final(text) = event {
+                let text = text.trim();
+                if !text.is_empty() {
+                    parts.push(text.to_string());
+                }
+            }
+        }
+    }
+    let events = engine
+        .finish()
+        .map_err(|error| format!("Ошибка завершения распознавания: {error}"))?;
+    for event in events {
+        if let alice_voice::AsrEvent::Final(text) = event {
+            let text = text.trim();
+            if !text.is_empty() {
+                parts.push(text.to_string());
+            }
+        }
+    }
+
+    Ok(Transcription {
+        text: parts.join(" ").trim().to_string(),
+        engine: engine_name,
+        duration_ms: started.elapsed().as_millis() as u64,
+        audio_ms,
+    })
+}
+
 fn set_voice_setting(
     desktop: &Arc<Desktop>,
     key: String,
@@ -948,7 +1053,11 @@ async fn tasks(desktop: &Arc<Desktop>) -> Result<TasksSnapshot, String> {
     Ok(TasksSnapshot { items, note })
 }
 
-async fn send_command(desktop: &Arc<Desktop>, text: String) -> Result<CommandResult, String> {
+async fn send_command(
+    desktop: &Arc<Desktop>,
+    text: String,
+    voice: bool,
+) -> Result<CommandResult, String> {
     let clean = text.trim().to_string();
     if clean.is_empty() {
         return Err("Пустая команда".to_string());
@@ -974,7 +1083,12 @@ async fn send_command(desktop: &Arc<Desktop>, text: String) -> Result<CommandRes
                 "Ядро ещё не готово: дождитесь состояния READY или проверьте журнал".to_string(),
             );
         };
-        runtime.ask(&clean).map_err(|error| error.to_string())
+        let answer = if voice {
+            runtime.ask_voice(&clean)
+        } else {
+            runtime.ask(&clean)
+        };
+        answer.map_err(|error| error.to_string())
     })
     .await
     .map_err(|error| format!("Запрос прерван: {error}"))?;
@@ -1045,12 +1159,19 @@ async fn synthesize_speech(
             "Нейроголос недоступен: Qwen3-TTS Base не установлен. Другого голоса нет.".to_string(),
         );
     };
-    // Единое управление ресурсами: перед запуском TTS проверяем, что модель
+    // Единое управление ресурсами: перед загрузкой TTS проверяем, что модель
     // умещается в свободную VRAM/RAM (общая минус уже занятая — например,
-    // резидентная LLM). Отказ — явная ошибка, а не падение при загрузке.
-    // При одобрении регистрируем тяжёлую задачу (mark_running) и освобождаем
-    // слот после синтеза.
-    {
+    // резидентная LLM). Если модель уже загружена (предзагрузка или прошлый
+    // синтез), место под неё уже занято — повторно требовать его нельзя.
+    #[cfg(windows)]
+    let tts_loaded = desktop
+        .qwen
+        .as_ref()
+        .map(|engine| engine.is_loaded() || engine.is_warming())
+        .unwrap_or(false);
+    #[cfg(not(windows))]
+    let tts_loaded = false;
+    if !tts_loaded {
         let mut manager = desktop
             .resources
             .lock()
@@ -1077,6 +1198,12 @@ async fn synthesize_speech(
                 ));
             }
         }
+    } else {
+        *desktop
+            .last_resource_gate
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+            Some("модель уже загружена или загружается: гейт загрузки не требуется".to_string());
     }
     // Точка «голосовой ввод»: гейт пройден, синтез будет запущен. Пишем
     // фактическую RAM процесса и системы — не оценку.

@@ -73,7 +73,9 @@ pub use error::{PlatformError, Result};
 pub use files::SandboxFileService;
 pub use input::{UnavailableClipboardService, UnavailableInputService};
 pub use network::TcpNetworkService;
-pub use platform::{ContractStatus, Platform, DEFAULT_MAX_READ};
+pub use platform::{
+    local_date_label, local_time_label, ContractStatus, Platform, DEFAULT_MAX_READ,
+};
 pub use remote::{
     ConnectionMethod, ConnectionState, HostRecord, RemoteHostRegistry, RemoteHostService,
     RemoteOperation, RemoteOperationKind, RemoteOutput, SecretRef, ServiceName, Transport,

@@ -11,6 +11,7 @@ import type {
   LearningSource,
   SourceIndexReport,
   SpeechAudio,
+  Transcription,
   SystemState,
   TasksSnapshot,
   Telemetry,
@@ -73,11 +74,15 @@ export const bridge = {
   telemetry: (): Promise<Telemetry | null> => call<Telemetry | null>("telemetry"),
   events: (limit = 80): Promise<AppEvent[]> => call<AppEvent[]>("events", { limit }),
   tasks: (): Promise<TasksSnapshot> => call<TasksSnapshot>("tasks"),
-  sendCommand: (text: string): Promise<CommandResult> =>
-    call<CommandResult>("send_command", { text }),
+  sendCommand: (text: string, voice = false): Promise<CommandResult> =>
+    call<CommandResult>("send_command", { text, voice }),
   synthesizeSpeech: (text: string, voice?: string): Promise<SpeechAudio> =>
     call<SpeechAudio>("synthesize_speech", voice ? { text, voice } : { text }),
+  transcribeAudio: (pcm: string): Promise<Transcription> =>
+    call<Transcription>("transcribe_audio", { pcm }),
   stopSpeech: (): Promise<void> => call<void>("stop_speech"),
+  /** Подогреть нейроголос в фоне перед первым ответом (true — загрузка запущена). */
+  warmVoice: (): Promise<boolean> => call<boolean>("warm_voice"),
   voiceSettings: (): Promise<VoiceSettings> =>
     call<VoiceSettings>("voice_settings"),
   setVoiceSetting: (key: string, value: string): Promise<VoiceSettings> =>

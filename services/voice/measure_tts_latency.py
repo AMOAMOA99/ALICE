@@ -57,6 +57,10 @@ def read_event(p: subprocess.Popen, timeout: float = 300.0) -> tuple[dict, float
 
 
 def main() -> int:
+    # Текст можно задать аргументом, чтобы мерить именно короткие ответы
+    # голосового режима, а не только базовую фразу из отчёта.
+    text = sys.argv[1] if len(sys.argv) > 1 else TEXT
+    print(f"text: {text!r}")
     if not PY.is_file():
         print("venv python not found:", PY)
         return 2
@@ -79,16 +83,24 @@ def main() -> int:
     print(f"spawn→ready: {t_ready - t0:.1f} ms  ({ev.get('type')})")
 
     send(p, {"cmd": "load"})
-    ev, t_loaded = read_event(p, 300.0)
+    t_loaded = now_ms()
+    while True:
+        ev, t_loaded = read_event(p, 300.0)
+        if ev.get("type") == "fast_path":
+            # Событие быстрого пути приходит при загрузке модели; печатаем его
+            # отдельно, чтобы было видно, какой путь реально включился.
+            print(f"fast_path: {ev}")
+            continue
+        break
     if ev.get("type") != "loaded":
         print("load failed:", ev)
         return 1
-    print(f"load: {t_loaded - t_ready:.1f} ms  (vram_allocated_mb={ev.get('vram_allocated_mb')})")
+    print(f"load: {t_loaded - t_ready:.1f} ms  (vram_allocated_mb={ev.get('vram_allocated_mb')}, fast_path={ev.get('fast_path')})")
 
     ref_text = REF_TEXT.read_text(encoding="utf-8") if REF_TEXT.is_file() else None
     send(p, {
         "cmd": "say",
-        "text": TEXT,
+        "text": text,
         "language": "Auto",
         "ref_audio": str(REF_AUDIO),
         "ref_text": ref_text,
@@ -106,6 +118,30 @@ def main() -> int:
     rtf = ev.get("rtf")
     print(f"say→audio: {t_audio - t_loaded:.1f} ms  (synth_ms={synth_ms}, duration_ms={duration_ms}, rtf={rtf})")
     print(f"payload: base64 {len(wav_b64)} chars ≈ {len(wav_b64) * 3 // 4} bytes; chunks={ev.get('chunks')} chunk_ms={ev.get('chunk_ms')}")
+
+    # Второй вопрос нужен, чтобы отделить разовую сборку промпта референса от
+    # стоимости самой генерации: промпт кэшируется после первой фразы.
+    if len(sys.argv) > 2:
+        t_before = now_ms()
+        send(p, {
+            "cmd": "say",
+            "text": sys.argv[2],
+            "language": "Auto",
+            "ref_audio": str(REF_AUDIO),
+            "ref_text": ref_text,
+            "temperature": 0.7,
+            "max_new_tokens": 2048,
+            "x_vector_only": False,
+        })
+        ev2, t_audio2 = read_event(p, 300.0)
+        if ev2.get("type") == "audio":
+            print(
+                f"second say→audio: {t_audio2 - t_before:.1f} ms  "
+                f"(synth_ms={ev2.get('synth_ms')}, duration_ms={ev2.get('duration_ms')}, "
+                f"rtf={ev2.get('rtf')}, cached={ev2.get('cached')})"
+            )
+        else:
+            print("second say failed:", ev2)
 
     send(p, {"cmd": "shutdown"})
     try:

@@ -34,6 +34,7 @@ use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
 };
+use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Threading::{CreateEventW, GetCurrentThreadId, WaitForSingleObject};
 use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
 use windows::Win32::UI::HiDpi::{
@@ -1441,6 +1442,57 @@ pub fn stop_playback() -> Result<()> {
         let _ = PlaySoundW(PCWSTR::null(), None, SND_PURGE);
     }
     Ok(())
+}
+
+/// Локальные часы и календарная дата этой машины.
+///
+/// Две отдельные строки, потому что модель-малыш повторяет подсказку: если
+/// время и дата стоят рядом, она читает вслух и то, и другое, а каждая
+/// произнесённая дата — это ~4 с звука и ~12 с синтеза.
+pub fn local_labels() -> (String, String) {
+    // SAFETY: вызов без аргументов возвращает локальное время процесса.
+    let time = unsafe { GetLocalTime() };
+    let weekday = match time.wDayOfWeek {
+        0 => "воскресенье",
+        1 => "понедельник",
+        2 => "вторник",
+        3 => "среда",
+        4 => "четверг",
+        5 => "пятница",
+        _ => "суббота",
+    };
+    let months = [
+        "января",
+        "февраля",
+        "марта",
+        "апреля",
+        "мая",
+        "июня",
+        "июля",
+        "августа",
+        "сентября",
+        "октября",
+        "ноября",
+        "декабря",
+    ];
+    let month = months
+        .get(time.wMonth.saturating_sub(1) as usize)
+        .copied()
+        .unwrap_or("");
+    (
+        format!("{:02}:{:02}", time.wHour, time.wMinute),
+        format!("{weekday}, {} {month} {}", time.wDay, time.wYear),
+    )
+}
+
+/// Локальное время: «01:07».
+pub fn local_time_label() -> String {
+    local_labels().0
+}
+
+/// Локальная дата: «суббота, 24 октября 2026».
+pub fn local_date_label() -> String {
+    local_labels().1
 }
 #[cfg(test)]
 mod winrt_tests {

@@ -3,6 +3,14 @@ import { bridge } from "../lib/bridge";
 
 export type MicState = "off" | "connecting" | "on" | "error";
 export type AliceState = "idle" | "synthesizing" | "speaking" | "error";
+/** Фаза голосового диалога (вход → распознавание → ответ → озвучка). */
+export type TurnState =
+  | "idle"
+  | "listening"
+  | "transcribing"
+  | "thinking"
+  | "speaking"
+  | "error";
 
 export interface VoiceController {
   micState: MicState;
@@ -12,20 +20,60 @@ export interface VoiceController {
   speakEnabled: boolean;
   micAnalyser: AnalyserNode | null;
   aliceAnalyser: AnalyserNode | null;
+  /** Идёт ли непрерывный голосовой диалог. */
+  conversation: boolean;
+  /** Текущая фаза диалога. */
+  turn: TurnState;
+  /** Последняя распознанная реплика пользователя. */
+  heard: string | null;
+  /** Последняя ошибка распознавания (не путать с ошибкой TTS). */
+  asrError: string | null;
   enableMic: () => Promise<void>;
   disableMic: () => void;
   toggleSpeak: () => void;
+  toggleConversation: () => void;
+  /** Обработчик распознанной реплики: обычно `chat.send`. */
+  setUtteranceHandler: (handler: ((text: string) => Promise<void>) | null) => void;
   speak: (text: string) => Promise<void>;
   stop: () => void;
+}
+
+/** Кадр анализа: 4096 сэмплов при 48 кГц — около 85 мс. */
+const VAD_BLOCK = 4096;
+/** Пауза, завершающая реплику (~680 мс при 48 кГц). */
+const VAD_SILENCE_BLOCKS = 8;
+/** Минимум речи в реплике (~250 мс). */
+const VAD_MIN_SPEECH_BLOCKS = 3;
+/** Верхний предел одной реплики, с. */
+const MAX_UTTERANCE_SECONDS = 15;
+
+interface VadState {
+  active: boolean;
+  speechBlocks: number;
+  silenceBlocks: number;
+  chunks: Float32Array[];
+  preRoll: Float32Array[];
+  noise: number;
+}
+
+function freshVad(): VadState {
+  return {
+    active: false,
+    speechBlocks: 0,
+    silenceBlocks: 0,
+    chunks: [],
+    preRoll: [],
+    noise: 0.006,
+  };
 }
 
 /**
  * Голосовой контур Command Center.
  *
- * Микрофон — реальный поток Web Audio (пользователь явно включает его).
- * A.L.I.C.E. — настоящий WAV из Qwen3-TTS, который приходит из Rust и
- * проигрывается через Web Audio. Эквалайзер получает два анализатора и
- * реагирует только на фактический звук: имитации по таймеру нет.
+ * Микрофон — реальный поток Web Audio. A.L.I.C.E. — настоящий WAV из
+ * Qwen3-TTS. Диалог: речь пользователя (VAD) → PCM 16 кГц → Vosk в Rust →
+ * текст в чат → ответ LLM → озвучка. Ни один шаг не имитируется: если
+ * распознавание недоступно, интерфейс показывает ошибку, а не выдуманный текст.
  */
 export function useVoice(autoSpeak: boolean | null): VoiceController {
   const [micState, setMicState] = useState<MicState>("off");
@@ -35,16 +83,32 @@ export function useVoice(autoSpeak: boolean | null): VoiceController {
   const [speakEnabled, setSpeakEnabled] = useState(false);
   const [micAnalyser, setMicAnalyser] = useState<AnalyserNode | null>(null);
   const [aliceAnalyser, setAliceAnalyser] = useState<AnalyserNode | null>(null);
+  const [conversation, setConversation] = useState(false);
+  const [turn, setTurn] = useState<TurnState>("idle");
+  const [heard, setHeard] = useState<string | null>(null);
+  const [asrError, setAsrError] = useState<string | null>(null);
 
   const contextRef = useRef<AudioContext | null>(null);
   const micStreamRef = useRef<MediaStream | null>(null);
   const micSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
-  const audioRef = useRef<HTMLAudioElement | null>(null);
-  const audioUrlRef = useRef<string | null>(null);
-  const audioSourceRef = useRef<MediaElementAudioSourceNode | null>(null);
+  const captureRef = useRef<ScriptProcessorNode | null>(null);
+  const captureSinkRef = useRef<GainNode | null>(null);
+  const bufferSourceRef = useRef<AudioBufferSourceNode | null>(null);
   const speechGeneration = useRef(0);
   const speakEnabledRef = useRef(false);
   const defaultApplied = useRef(false);
+
+  const conversationRef = useRef(false);
+  const turnRef = useRef<TurnState>("idle");
+  const aliceStateRef = useRef<AliceState>("idle");
+  const vadRef = useRef<VadState>(freshVad());
+  const busyTurnRef = useRef(false);
+  const handlerRef = useRef<((text: string) => Promise<void>) | null>(null);
+
+  const setTurnState = useCallback((next: TurnState) => {
+    turnRef.current = next;
+    setTurn(next);
+  }, []);
 
   const getContext = useCallback(async (): Promise<AudioContext> => {
     const existing = contextRef.current;
@@ -63,29 +127,27 @@ export function useVoice(autoSpeak: boolean | null): VoiceController {
   }, []);
 
   const disposeAudio = useCallback(() => {
-    const audio = audioRef.current;
-    if (audio) {
-      audio.onended = null;
-      audio.onerror = null;
-      audio.pause();
-      audio.removeAttribute("src");
-      audio.load();
-    }
-    if (audioUrlRef.current) {
-      URL.revokeObjectURL(audioUrlRef.current);
-      audioUrlRef.current = null;
-    }
-    if (audioSourceRef.current) {
+    const source = bufferSourceRef.current;
+    if (source) {
+      source.onended = null;
       try {
-        audioSourceRef.current.disconnect();
+        source.stop();
+      } catch {
+        // Источник мог уже завершиться — это не ошибка.
+      }
+      try {
+        source.disconnect();
       } catch {
         // Узел мог быть уже отключён — это не ошибка.
       }
-      audioSourceRef.current = null;
+      bufferSourceRef.current = null;
     }
-    audioRef.current = null;
     setAliceAnalyser(null);
   }, []);
+
+  useEffect(() => {
+    aliceStateRef.current = aliceState;
+  }, [aliceState]);
 
   useEffect(() => {
     return () => {
@@ -95,15 +157,17 @@ export function useVoice(autoSpeak: boolean | null): VoiceController {
         stream.getTracks().forEach((track) => track.stop());
       }
       micSourceRef.current?.disconnect();
-      const audio = audioRef.current;
-      if (audio) {
-        audio.pause();
-        audio.removeAttribute("src");
+      captureRef.current?.disconnect();
+      captureSinkRef.current?.disconnect();
+      const source = bufferSourceRef.current;
+      if (source) {
+        try {
+          source.stop();
+        } catch {
+          // Источник мог уже завершиться — это не ошибка.
+        }
       }
-      if (audioUrlRef.current) {
-        URL.revokeObjectURL(audioUrlRef.current);
-      }
-      audioSourceRef.current?.disconnect();
+      bufferSourceRef.current = null;
       void contextRef.current?.close();
     };
   }, []);
@@ -127,6 +191,150 @@ export function useVoice(autoSpeak: boolean | null): VoiceController {
     speakEnabledRef.current = autoSpeak;
     setSpeakEnabled(autoSpeak);
   }, [autoSpeak]);
+
+  // Фаза диалога следует за фактическим состоянием озвучки: «говорю» — только
+  // когда играет настоящий WAV, «слушаю» — когда ответ закончился.
+  useEffect(() => {
+    if (!conversationRef.current) {
+      return;
+    }
+    if (aliceState === "speaking") {
+      setTurnState("speaking");
+    } else if (aliceState === "synthesizing") {
+      setTurnState("thinking");
+    } else if (aliceState === "error") {
+      setTurnState("listening");
+    } else if (aliceState === "idle" && !busyTurnRef.current) {
+      setTurnState("listening");
+    }
+  }, [aliceState, setTurnState]);
+
+  const finishUtterance = useCallback(async () => {
+    const vad = vadRef.current;
+    const chunks = vad.chunks;
+    vadRef.current = freshVad();
+    vadRef.current.noise = vad.noise;
+    if (busyTurnRef.current || chunks.length === 0) {
+      return;
+    }
+
+    const sampleRate = contextRef.current?.sampleRate ?? 48_000;
+    const total = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
+    const seconds = total / sampleRate;
+    if (seconds < 0.25) {
+      return;
+    }
+
+    busyTurnRef.current = true;
+    setTurnState("transcribing");
+    setAsrError(null);
+    try {
+      const pcm = await resampleToPcm16k(chunks, sampleRate);
+      const result = await bridge.transcribeAudio(bytesToBase64(pcm));
+      const text = result.text.trim();
+      if (!text) {
+        setAsrError("Речь не распознана: попробуйте сказать ещё раз");
+        return;
+      }
+      setHeard(text);
+      setTurnState("thinking");
+      const handler = handlerRef.current;
+      if (handler) {
+        await handler(text);
+      }
+      if (!conversationRef.current) {
+        return;
+      }
+      const state = aliceStateRef.current;
+      if (state === "idle" || state === "error") {
+        setTurnState("listening");
+      }
+    } catch (error) {
+      setAsrError(
+        error instanceof Error ? error.message : "Распознавание недоступно",
+      );
+      setTurnState("listening");
+    } finally {
+      busyTurnRef.current = false;
+    }
+  }, [setTurnState]);
+
+  const handleBlock = useCallback(
+    (block: Float32Array) => {
+      if (!conversationRef.current || busyTurnRef.current) {
+        return;
+      }
+      const phase = turnRef.current;
+      if (phase !== "listening" && phase !== "speaking") {
+        return;
+      }
+
+      let sum = 0;
+      for (let index = 0; index < block.length; index += 1) {
+        const sample = block[index] ?? 0;
+        sum += sample * sample;
+      }
+      const rms = Math.sqrt(sum / block.length);
+      const vad = vadRef.current;
+
+      // Шумовая подложка оценивается только вне речи: порог подстраивается
+      // под конкретный микрофон, а не под фиксированное «магическое» число.
+      if (!vad.active) {
+        vad.noise = vad.noise * 0.95 + rms * 0.05;
+      }
+      const threshold =
+        phase === "speaking"
+          ? Math.max(0.045, vad.noise * 4)
+          : Math.max(0.015, vad.noise * 3);
+
+      if (!vad.active) {
+        vad.preRoll.push(block);
+        if (vad.preRoll.length > 3) {
+          vad.preRoll.shift();
+        }
+        if (rms > threshold) {
+          vad.active = true;
+          vad.speechBlocks = 1;
+          vad.silenceBlocks = 0;
+          vad.chunks = [...vad.preRoll];
+          vad.preRoll = [];
+          // Barge-in: пользователь заговорил во время ответа — ответ
+          // останавливается, новая реплика начинается сразу.
+          if (phase === "speaking") {
+            speechGeneration.current += 1;
+            disposeAudio();
+            setAliceState("idle");
+          }
+          setTurnState("listening");
+        }
+        return;
+      }
+
+      vad.chunks.push(block);
+      if (rms > threshold) {
+        vad.speechBlocks += 1;
+        vad.silenceBlocks = 0;
+      } else {
+        vad.silenceBlocks += 1;
+      }
+
+      const tooLong =
+        vad.chunks.length * (block.length / 48_000) > MAX_UTTERANCE_SECONDS;
+      if (
+        (vad.silenceBlocks >= VAD_SILENCE_BLOCKS &&
+          vad.speechBlocks >= VAD_MIN_SPEECH_BLOCKS) ||
+        tooLong
+      ) {
+        if (vad.speechBlocks >= VAD_MIN_SPEECH_BLOCKS) {
+          void finishUtterance();
+        } else {
+          vadRef.current = freshVad();
+          vadRef.current.noise = vad.noise;
+        }
+      }
+    },
+    [disposeAudio, finishUtterance, setTurnState],
+  );
 
   const enableMic = useCallback(async () => {
     if (micState === "on" || micState === "connecting") {
@@ -153,8 +361,23 @@ export function useVoice(autoSpeak: boolean | null): VoiceController {
       analyser.smoothingTimeConstant = 0.78;
       source.connect(analyser);
 
+      // Захват для распознавания: процессор обязан быть подключён к выходу,
+      // поэтому через нулевую громкость — слышимого эха нет.
+      const capture = context.createScriptProcessor(VAD_BLOCK, 1, 1);
+      capture.onaudioprocess = (event) => {
+        const channel = event.inputBuffer.getChannelData(0);
+        handleBlock(Float32Array.from(channel));
+      };
+      const sink = context.createGain();
+      sink.gain.value = 0;
+      source.connect(capture);
+      capture.connect(sink);
+      sink.connect(context.destination);
+
       micStreamRef.current = stream;
       micSourceRef.current = source;
+      captureRef.current = capture;
+      captureSinkRef.current = sink;
       setMicAnalyser(analyser);
       setMicState("on");
     } catch (error) {
@@ -165,9 +388,17 @@ export function useVoice(autoSpeak: boolean | null): VoiceController {
       setMicError(message);
       setMicState("error");
     }
-  }, [micState, getContext]);
+  }, [micState, getContext, handleBlock]);
 
   const disableMic = useCallback(() => {
+    conversationRef.current = false;
+    setConversation(false);
+    setTurnState("idle");
+    vadRef.current = freshVad();
+    captureRef.current?.disconnect();
+    captureRef.current = null;
+    captureSinkRef.current?.disconnect();
+    captureSinkRef.current = null;
     micSourceRef.current?.disconnect();
     micSourceRef.current = null;
     const stream = micStreamRef.current;
@@ -178,7 +409,7 @@ export function useVoice(autoSpeak: boolean | null): VoiceController {
     setMicAnalyser(null);
     setMicError(null);
     setMicState("off");
-  }, []);
+  }, [setTurnState]);
 
   const stop = useCallback(() => {
     speechGeneration.current += 1;
@@ -186,6 +417,25 @@ export function useVoice(autoSpeak: boolean | null): VoiceController {
     setAliceState("idle");
     setAliceError(null);
   }, [disposeAudio]);
+
+  /** Проиграть готовый фрагмент и дождаться его конца. */
+  const playBuffer = useCallback(
+    (context: AudioContext, analyser: AnalyserNode, buffer: AudioBuffer) =>
+      new Promise<void>((resolve) => {
+        const source = context.createBufferSource();
+        source.buffer = buffer;
+        source.connect(analyser);
+        bufferSourceRef.current = source;
+        source.onended = () => {
+          if (bufferSourceRef.current === source) {
+            bufferSourceRef.current = null;
+          }
+          resolve();
+        };
+        source.start();
+      }),
+    [],
+  );
 
   const speak = useCallback(
     async (text: string) => {
@@ -203,52 +453,46 @@ export function useVoice(autoSpeak: boolean | null): VoiceController {
       setAliceError(null);
       setAliceState("synthesizing");
 
+      const phrases = speechPhrases(clean);
       try {
-        const speech = await bridge.synthesizeSpeech(clean);
-        if (generation !== speechGeneration.current) {
-          return;
-        }
-
-        const bytes = base64ToBytes(speech.wavBase64);
-        const url = URL.createObjectURL(new Blob([bytes], { type: "audio/wav" }));
-        const audio = new Audio(url);
-        audio.preload = "auto";
-        audioRef.current = audio;
-        audioUrlRef.current = url;
-
         const context = await getContext();
         if (generation !== speechGeneration.current) {
-          URL.revokeObjectURL(url);
-          audioUrlRef.current = null;
           return;
         }
-        const source = context.createMediaElementSource(audio);
         const analyser = context.createAnalyser();
         analyser.fftSize = 1024;
         analyser.smoothingTimeConstant = 0.72;
-        source.connect(analyser);
         analyser.connect(context.destination);
-        audioSourceRef.current = source;
         setAliceAnalyser(analyser);
 
-        audio.onended = () => {
+        // Ответ синтезируется по фразам: следующая готовится, пока звучит
+        // текущая. Первый звук появляется после готовности первой фразы, а не
+        // после всего ответа — синтез идёт втрое медленнее реального времени.
+        let pending: ReturnType<typeof bridge.synthesizeSpeech> | null = null;
+        for (let index = 0; index < phrases.length; index += 1) {
+          const phrase = phrases[index];
+          if (!phrase) {
+            continue;
+          }
+          const current = pending ?? bridge.synthesizeSpeech(phrase);
+          const next = phrases[index + 1];
+          pending = next ? bridge.synthesizeSpeech(next) : null;
+          const speech = await current;
           if (generation !== speechGeneration.current) {
             return;
           }
+          const bytes = base64ToBytes(speech.wavBase64);
+          const buffer = await context.decodeAudioData(bytes.buffer);
+          if (generation !== speechGeneration.current) {
+            return;
+          }
+          setAliceState("speaking");
+          await playBuffer(context, analyser, buffer);
+        }
+        if (generation === speechGeneration.current) {
           disposeAudio();
           setAliceState("idle");
-        };
-        audio.onerror = () => {
-          if (generation !== speechGeneration.current) {
-            return;
-          }
-          disposeAudio();
-          setAliceState("error");
-          setAliceError("WAV получен, но воспроизведение не удалось");
-        };
-
-        setAliceState("speaking");
-        await audio.play();
+        }
       } catch (error) {
         if (generation !== speechGeneration.current) {
           return;
@@ -260,7 +504,7 @@ export function useVoice(autoSpeak: boolean | null): VoiceController {
         );
       }
     },
-    [disposeAudio, getContext],
+    [disposeAudio, getContext, playBuffer],
   );
 
   const toggleSpeak = useCallback(() => {
@@ -274,6 +518,50 @@ export function useVoice(autoSpeak: boolean | null): VoiceController {
     }
   }, [getContext, stop]);
 
+  const toggleConversation = useCallback(() => {
+    if (conversationRef.current) {
+      conversationRef.current = false;
+      setConversation(false);
+      setTurnState("idle");
+      vadRef.current = freshVad();
+      setAsrError(null);
+      stop();
+      return;
+    }
+    setAsrError(null);
+    // Диалог — это голос в обе стороны: включаем и озвучку ответов.
+    speakEnabledRef.current = true;
+    setSpeakEnabled(true);
+    conversationRef.current = true;
+    setConversation(true);
+    setTurnState("listening");
+    vadRef.current = freshVad();
+    void getContext().catch(() => undefined);
+    // Диалог невозможен без голоса: греем TTS сразу, иначе первый ответ
+    // ждёт холодную загрузку модели (8–28 с) поверх синтеза.
+    void bridge.warmVoice().catch(() => undefined);
+    if (!micStreamRef.current) {
+      void enableMic();
+    }
+  }, [enableMic, getContext, setTurnState, stop]);
+
+  const setUtteranceHandler = useCallback(
+    (handler: ((text: string) => Promise<void>) | null) => {
+      handlerRef.current = handler;
+    },
+    [],
+  );
+
+  // Микрофон мог не открыться (нет разрешения) — диалог не должен выглядеть
+  // работающим. Возвращаем переключатель в честное «выключено».
+  useEffect(() => {
+    if (conversation && micState === "error") {
+      conversationRef.current = false;
+      setConversation(false);
+      setTurnState("error");
+    }
+  }, [conversation, micState, setTurnState]);
+
   return {
     micState,
     micError,
@@ -282,12 +570,99 @@ export function useVoice(autoSpeak: boolean | null): VoiceController {
     speakEnabled,
     micAnalyser,
     aliceAnalyser,
+    conversation,
+    turn,
+    heard,
+    asrError,
     enableMic,
     disableMic,
     toggleSpeak,
+    toggleConversation,
+    setUtteranceHandler,
     speak,
     stop,
   };
+}
+
+/** Пересэмплировать записанные блоки в PCM16 моно 16 кГц. */
+async function resampleToPcm16k(
+  chunks: Float32Array[],
+  sampleRate: number,
+): Promise<Int16Array> {
+  const total = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
+  const samples = new Float32Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    samples.set(chunk, offset);
+    offset += chunk.length;
+  }
+  if (sampleRate === 16_000) {
+    return floatToPcm16(samples);
+  }
+  const outputLength = Math.max(1, Math.floor((total * 16_000) / sampleRate));
+  const context = new OfflineAudioContext(1, outputLength, 16_000);
+  const buffer = context.createBuffer(1, total, sampleRate);
+  buffer.copyToChannel(samples, 0);
+  const source = context.createBufferSource();
+  source.buffer = buffer;
+  source.connect(context.destination);
+  source.start();
+  const rendered = await context.startRendering();
+  return floatToPcm16(rendered.getChannelData(0));
+}
+
+function floatToPcm16(samples: Float32Array): Int16Array {
+  const pcm = new Int16Array(samples.length);
+  for (let index = 0; index < samples.length; index += 1) {
+    const value = Math.max(-1, Math.min(1, samples[index] ?? 0));
+    pcm[index] = value < 0 ? value * 0x8000 : value * 0x7fff;
+  }
+  return pcm;
+}
+
+function bytesToBase64(pcm: Int16Array): string {
+  const bytes = new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+  let binary = "";
+  const block = 0x8000;
+  for (let index = 0; index < bytes.length; index += block) {
+    binary += String.fromCharCode(
+      ...Array.from(bytes.subarray(index, index + block)),
+    );
+  }
+  return btoa(binary);
+}
+
+/** Фразы для инкрементального синтеза: первый звук появляется раньше.
+ *
+ * Делим по концам предложений; слишком длинное предложение — по запятым,
+ * иначе первый фрагмент синтезируется почти столько же, сколько весь ответ.
+ */
+export function speechPhrases(text: string): string[] {
+  const sentences = text
+    .replace(/\s+/g, " ")
+    .split(/(?<=[.!?…])\s+/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  const phrases: string[] = [];
+  for (const sentence of sentences) {
+    if (sentence.length <= 90) {
+      phrases.push(sentence);
+      continue;
+    }
+    let current = "";
+    for (const piece of sentence.split(/(?<=,)\s+/)) {
+      if (current && current.length + 1 + piece.length > 90) {
+        phrases.push(current.trim());
+        current = piece;
+      } else {
+        current = current ? `${current} ${piece}` : piece;
+      }
+    }
+    if (current.trim()) {
+      phrases.push(current.trim());
+    }
+  }
+  return phrases.length > 0 ? phrases : [text];
 }
 
 function base64ToBytes(input: string): Uint8Array<ArrayBuffer> {

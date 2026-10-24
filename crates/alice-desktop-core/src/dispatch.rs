@@ -19,7 +19,9 @@ pub const COMMANDS: &[&str] = &[
     "tasks",
     "send_command",
     "synthesize_speech",
+    "transcribe_audio",
     "stop_speech",
+    "warm_voice",
     "voice_settings",
     "set_voice_setting",
     "memory_entries",
@@ -95,14 +97,31 @@ pub async fn dispatch(desktop: &Arc<Desktop>, command: &str, args: Value) -> Res
         "telemetry" => to_json(telemetry(desktop)),
         "events" => to_json(events(desktop, opt(&args, "limit")?)),
         "tasks" => to_json(tasks(desktop).await?),
-        "send_command" => to_json(send_command(desktop, arg(&args, "text")?).await?),
+        "send_command" => to_json(
+            send_command(
+                desktop,
+                arg(&args, "text")?,
+                opt(&args, "voice")?.unwrap_or(false),
+            )
+            .await?,
+        ),
         "synthesize_speech" => {
             to_json(synthesize_speech(desktop, arg(&args, "text")?, opt(&args, "voice")?).await?)
+        }
+        "transcribe_audio" => {
+            let pcm: String = arg(&args, "pcm")?;
+            let desktop = Arc::clone(desktop);
+            let transcription =
+                tokio::task::spawn_blocking(move || transcribe_audio(&desktop, pcm))
+                    .await
+                    .map_err(|error| format!("Распознавание прервано: {error}"))??;
+            to_json(transcription)
         }
         "stop_speech" => {
             stop_speech(desktop)?;
             Ok(Value::Null)
         }
+        "warm_voice" => to_json(warm_voice(desktop)?),
         "voice_settings" => to_json(voice_settings(desktop)),
         "set_voice_setting" => to_json(set_voice_setting(
             desktop,
@@ -218,7 +237,7 @@ mod tests {
     #[test]
     fn commands_match_the_interface_contract() {
         let unique: HashSet<&str> = COMMANDS.iter().copied().collect();
-        assert_eq!(COMMANDS.len(), 44, "контракт — 44 команды");
+        assert_eq!(COMMANDS.len(), 46, "контракт — 46 команд");
         assert_eq!(unique.len(), COMMANDS.len(), "имена не повторяются");
         for name in [
             "system_state",

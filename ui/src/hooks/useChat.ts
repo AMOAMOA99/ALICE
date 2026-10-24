@@ -17,7 +17,8 @@ export interface ChatState {
   pendingText: string | null;
   startedAt: number | null;
   lastResult: CommandResult | null;
-  send: (text: string) => Promise<void>;
+  /** `voice` включает голосовой режим: короткий ответ и реальные часы. */
+  send: (text: string, voice?: boolean) => Promise<void>;
 }
 
 let nextId = 1;
@@ -36,7 +37,7 @@ export function useChat(onAnswer?: (text: string) => void): ChatState {
   }, []);
 
   const send = useCallback(
-    async (text: string) => {
+    async (text: string, voice = false) => {
       const clean = text.trim();
       if (!clean || busy) {
         return;
@@ -66,7 +67,7 @@ export function useChat(onAnswer?: (text: string) => void): ChatState {
       setStartedAt(Date.now());
       const began = Date.now();
       try {
-        const result = await bridge.sendCommand(clean);
+        const result = await bridge.sendCommand(clean, voice);
         setLastResult(result);
         push({
           role: result.ok ? "alice" : "system",
