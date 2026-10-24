@@ -26,6 +26,7 @@ pub mod error;
 mod job;
 pub mod local;
 pub mod message;
+pub mod model_registry;
 pub mod openai;
 pub mod provider;
 pub mod selection;
