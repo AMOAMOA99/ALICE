@@ -26,6 +26,7 @@
 //! поведения нет.
 
 pub mod adaptive;
+pub mod composition;
 pub mod corrections;
 pub mod db;
 pub mod evaluation;
