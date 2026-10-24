@@ -38,6 +38,7 @@ pub mod learning;
 pub mod long_term;
 pub mod management;
 pub mod orchestrator;
+pub mod quest_engine;
 pub mod search;
 pub mod short_term;
 pub mod specializations;
