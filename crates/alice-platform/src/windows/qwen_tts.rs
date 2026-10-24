@@ -378,7 +378,7 @@ impl QwenSpeechService {
                     self.reset(&mut guard);
                     return Err(PlatformError::failed("синтез Qwen3-TTS отменён"));
                 }
-                Some("ready") | Some("loaded") | Some("unloaded") => continue,
+                Some("ready") | Some("loaded") | Some("unloaded") | Some("fast_path") => continue,
                 _ => continue,
             }
         }
@@ -447,7 +447,7 @@ impl QwenSpeechService {
             match value.get("type").and_then(Value::as_str) {
                 // `loaded` приходит перед первым `audio`; это не ответ на
                 // команду, а диагностическое событие.
-                Some("ready") | Some("loaded") | Some("unloaded") => continue,
+                Some("ready") | Some("loaded") | Some("unloaded") | Some("fast_path") => continue,
                 Some("error") => {
                     let message = value
                         .get("message")

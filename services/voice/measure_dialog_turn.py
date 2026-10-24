@@ -159,6 +159,14 @@ def main() -> int:
                     break
                 time.sleep(1)
 
+        # UI греет нейроголос на старте диалога (`warm_voice`), поэтому холодный
+        # синтез не мериется гейтом ресурсов: модель уже грузится/загружена.
+        # Повторяем то же самое, иначе гейт честно откажет из-за VRAM,
+        # занятой резидентной LLM, и замер не покажет реальный ход.
+        if args.tts:
+            core.call("warm_voice", {})
+            time.sleep(1)
+
         for index in range(max(1, args.turns)):
             turn: dict = {"turn": index + 1}
             began = time.perf_counter()
