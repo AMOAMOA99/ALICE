@@ -4,7 +4,7 @@
 //! бюджет, запускает разрешённые эксперименты через Evolution Lab и сохраняет
 //! историю решений. Не дублирует планировщик задач — работает поверх него.
 
-use crate::evolution::{Dimension, EvolutionProfile, Mastery, SkillGraph, SkillNode};
+use crate::evolution::{Dimension, EvolutionProfile, Mastery, SkillGraph};
 use crate::evolution_lab::{compare, run_suite, ComparisonReport, TestSuite};
 
 /// Наблюдение о результате задачи.
@@ -182,6 +182,7 @@ impl Orchestrator {
 mod tests {
     use super::*;
     use crate::evaluation::ControlCase;
+    use crate::evolution::SkillNode;
 
     #[test]
     fn observe_updates_graph_mastery() {
