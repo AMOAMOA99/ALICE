@@ -11,6 +11,7 @@
 //! [`store`] — персистентная история событий, [`integrity`] — контроль целостности.
 
 pub mod correlation;
+pub mod etw;
 pub mod guard;
 pub mod integrity;
 pub mod normalize;
@@ -64,6 +65,12 @@ pub enum EventKind {
     ConfigurationChanged,
     /// Обнаружено давление на ресурсы.
     ResourcePressureDetected,
+    /// Создан процесс в ОС (ETW).
+    ProcessStart,
+    /// Процесс завершён (ETW).
+    ProcessEnd,
+    /// Событие системного журнала (ETW).
+    System,
 }
 
 impl EventKind {
@@ -79,6 +86,9 @@ impl EventKind {
             EventKind::FallbackActivated => "fallback_activated",
             EventKind::ConfigurationChanged => "configuration_changed",
             EventKind::ResourcePressureDetected => "resource_pressure_detected",
+            EventKind::ProcessStart => "process_start",
+            EventKind::ProcessEnd => "process_end",
+            EventKind::System => "system",
         }
     }
 }
