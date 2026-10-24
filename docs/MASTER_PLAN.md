@@ -32,18 +32,18 @@
 |---|---|---|
 | Ядро | Rust, 20 крейтов, Tokio, `alice-runtime` (composition root), единый `dispatch` | — |
 | Интерфейс | React+TS Command Center (Electron; Tauri/egui удалены, сохранены в теге `pre-electron-0.12.0`) | Один UI + упаковка установщика |
-| LLM | Qwen3-4B Q4_K_M (TTFT p50 74,8 мс), llama-server, AiRouter | Qwen3.5-9B (гейт D2/ADR-0020) |
-| Голос | Vosk STT, Qwen3-TTS Base zero-shot клон, VAD, barge-in, устр. вывода | Streaming TTS, выбор устр. вывода, живое прослушивание |
-| Зрение | GDI/PrintWindow, UIA, Tesseract OCR, grounding, verify «до/после», ROI-OCR, ROI change detection, grounding-бенчмарк | Ground-truth живого экрана (RU/EN), DPI ≠100% живой |
-| Автономия | OPAV-цикл, ActionStep, предусловия, повторы `verify_with_retry`, подтверждения | Реальный E2E |
-| Память | SQLite v6, FTS5, hashing-поиск, домены, экспорт/импорт, дубликаты | Нейроэмбеддинги (решение по измерению) |
-| Learning Core | Доверие `Trust`, `QualityRecord`, навыки с версиями/откатом, эксперименты `Experiment`, оценка правил, реестр источников `learning_sources`, `index_source` с фрагментами `learning_chunks` | **Планировщик простоя, датасеты, полный цикл экспериментов, RPG-прогресс** |
-| Sentinel | EventStore, Correlator, IntegrityMonitor, Guard, ReactionLevel 1–6 | Живой журнал Windows/ETW |
-| Ресурсы | SystemSnapshot, профили Eco/Balanced/Performance/Adaptive, ResourceManager, MetricsLedger | Полный baseline по всем сценариям |
-| Безопасность | PermissionEngine, зоны доверия Z0–Z4, PermissionLedger, подтверждения опасных действий | Живой Defender-UI |
-| Установка | Легаси-установщик Inno (egui 0.7.0), `verify_install` | **Упаковка daemon+Electron, подпись, автообновление, откат** |
-| Производительность | FTS5 vs LIKE ≈9x, hashing −31% p50, EventStore 20k за 985 мс, соак 5 мин | Полный baseline/after, многочасовой соак |
-| Тесты | 831 passed / 0 failed / 4 ignored (workspace, после удаления Tauri/egui), Vitest 31/31 | Финальный прогон после заморозки |
+| LLM | Qwen3-4B Q4_K_M (TTFT p50 74,8 мс), llama-server, роутинг моделей по сложности (простое→лёгкая, действие→8B, сложное→8B, голос→быстрые) | Qwen3.5-9B (гейт D2/ADR-0020, отложено); Qwen3-8B замерена (TTFT 2,87 с — регресс для диалога) |
+| Голос | Vosk STT (резидентный процесс на диалог), Qwen3-TTS Base zero-shot клон + быстрый цикл (StaticCache + CUDA Graphs, RTF 0,93), VAD, barge-in, зрение+поиск для открытия сайтов | Streaming TTS, выбор устр. вывода; faster-whisper (гейт D5) — тест |
+| Зрение | GDI/PrintWindow, UIA, Tesseract OCR, grounding, verify «до/после», ROI-OCR, ROI change detection, grounding-бенчмарк; зрение задействовано в открытии сайтов (ui.find + OCR-проверка) | Ground-truth живого экрана (RU/EN), DPI ≠100% живой |
+| Автономия | OPAV-цикл, ActionStep, предусловия, повторы `verify_with_retry`, автоподтверждение разрешённых действий (GrantedAutoApprove), запрет app.open-для-сайта, вставка через буфер, честное «Не выполнено» | Реальный E2E |
+| Память | SQLite v7 (эволюционные таблицы), FTS5, hashing, домены, экспорт/импорт, дубликаты | Нейроэмбеддинги (решение по измерению) |
+| Learning Core | Trust, QualityRecord, навыки с версиями/откатом, эксперименты, оценка правил, источники; **Evolution Engine**: профиль (10 измерений), граф навыков (мастерство по испытаниям, циклы отклоняются), квесты, адаптивная сложность, Skill Composition, Evolution Lab (независимая оценка), персистентность v7, мультимодельный профиль, Evolution Dashboard (UI-панель) | Планировщик простоя, полные датасеты, замкнутый цикл эксперимента→приёмки |
+| Sentinel | EventStore, Correlator, IntegrityMonitor, Guard, ReactionLevel 1–6; **ETW-адаптер** (чтение журналов ОС, маппинг в доменные события, честный Unavailable) | Живая подписка ETW в реальном времени |
+| Ресурсы | SystemSnapshot, профили, ResourceManager, MetricsLedger; **AvailabilityMonitor** (доступность по направлениям, Ok/Degraded/Unavailable) | Полный baseline по всем сценариям |
+| Безопасность | PermissionEngine, зоны доверия, PermissionLedger, автоподтверждение + запомнить на сеанс | Живой Defender-UI |
+| Установка | Легаси-установщик Inno (egui 0.7.0), `verify_install`; **Updater** (жизненный цикл CHECK→…→HEALTH_CHECK, staging, откат) | Упаковка daemon+Electron, подпись, автообновление вживую (нужен Inno Setup 6) |
+| Производительность | FTS5 vs LIKE ≈9x, hashing −31%, EventStore 20k за 985 мс, TTS RTF 0,93 (был 3,2), резидентный Vosk 0,69 с на 2-й фразе (был 41 с) | Полный baseline/after, многочасовой соак |
+| Тесты | **882 passed / 0 failed** (workspace, --test-threads=1), Vitest 35/35, parity 4/4 (47 команд) | Финальный прогон после заморозки |
 
 ---
 
