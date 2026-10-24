@@ -16,7 +16,7 @@ use std::time::Duration;
 use rusqlite::{Connection, OptionalExtension};
 
 /// Текущая версия схемы (последняя применённая миграция).
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 
 /// Сколько резервных копий хранится (старые вытесняются).
 pub const MAX_BACKUPS: usize = 5;
@@ -356,6 +356,44 @@ CREATE INDEX IF NOT EXISTS learning_chunks_source
     ON learning_chunks(source_id, ordinal);
 "#,
         },
+        Migration {
+            version: 7,
+            sql: r#"
+-- Evolution Engine: проверки показателей профиля (addendum §3).
+CREATE TABLE IF NOT EXISTS evolution_profile_samples (
+    dimension   TEXT NOT NULL,
+    value       REAL NOT NULL,
+    method      TEXT NOT NULL,
+    trials      INTEGER NOT NULL,
+    uncertainty REAL NOT NULL,
+    at_ms      INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS evolution_profile_dim
+    ON evolution_profile_samples(dimension, at_ms);
+
+-- Evolution Engine: граф навыков (addendum §4). Зависимости — JSON-массив.
+CREATE TABLE IF NOT EXISTS evolution_skill_nodes (
+    skill_id             TEXT PRIMARY KEY,
+    dependencies          TEXT NOT NULL DEFAULT '[]',
+    successful_trials    INTEGER NOT NULL DEFAULT 0,
+    total_trials         INTEGER NOT NULL DEFAULT 0,
+    updated_at_ms        INTEGER NOT NULL
+);
+
+-- Evolution Engine: квесты (addendum §5).
+CREATE TABLE IF NOT EXISTS evolution_quests (
+    quest_id         TEXT PRIMARY KEY,
+    goal             TEXT NOT NULL,
+    required_skills  TEXT NOT NULL DEFAULT '[]',
+    stages           TEXT NOT NULL DEFAULT '[]',
+    success_criteria  TEXT NOT NULL DEFAULT '[]',
+    status           TEXT NOT NULL,
+    created_at_ms    INTEGER NOT NULL,
+    updated_at_ms    INTEGER NOT NULL
+);
+"#,
+        },
     ]
 }
 
@@ -462,6 +500,171 @@ impl MemoryDb {
         let conn = self.lock();
         let n = conn.execute("DELETE FROM settings WHERE key = ?1", [key])?;
         Ok(n > 0)
+    }
+
+    // -- Evolution Engine: персистентность --------------------------------
+
+    /// Записать проверку показателя профиля развития.
+    pub fn record_profile_sample(
+        &self,
+        dimension: &str,
+        value: f64,
+        method: &str,
+        trials: u64,
+        uncertainty: f64,
+    ) -> Result<(), DbError> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO evolution_profile_samples (dimension, value, method, trials, uncertainty, at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params![dimension, value, method, trials as i64, uncertainty, now_millis()],
+        )?;
+        Ok(())
+    }
+
+    /// Загрузить все проверки показателей (по времени).
+    pub fn profile_samples(
+        &self,
+    ) -> Result<Vec<(String, f64, String, u64, f64, u64)>, DbError> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT dimension, value, method, trials, uncertainty, at_ms
+             FROM evolution_profile_samples ORDER BY at_ms",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, f64>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)? as u64,
+                row.get::<_, f64>(4)?,
+                row.get::<_, i64>(5)? as u64,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// Сохранить узел навыка (зависимости — JSON-массив).
+    pub fn upsert_skill_node(
+        &self,
+        skill_id: &str,
+        dependencies: &[String],
+        successful_trials: u64,
+        total_trials: u64,
+    ) -> Result<(), DbError> {
+        let deps = serde_json::to_string(dependencies)
+            .map_err(|e| DbError::Logic(format!("json: {e}")))?;
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO evolution_skill_nodes
+               (skill_id, dependencies, successful_trials, total_trials, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(skill_id) DO UPDATE SET
+               dependencies = excluded.dependencies,
+               successful_trials = excluded.successful_trials,
+               total_trials = excluded.total_trials,
+               updated_at_ms = excluded.updated_at_ms",
+            rusqlite::params![skill_id, deps, successful_trials as i64, total_trials as i64, now_millis()],
+        )?;
+        Ok(())
+    }
+
+    /// Загрузить узел навыка.
+    pub fn skill_node(
+        &self,
+        skill_id: &str,
+    ) -> Result<Option<(Vec<String>, u64, u64)>, DbError> {
+        let conn = self.lock();
+        let row = conn
+            .query_row(
+                "SELECT dependencies, successful_trials, total_trials
+                 FROM evolution_skill_nodes WHERE skill_id = ?1",
+                [skill_id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, i64>(1)? as u64,
+                        row.get::<_, i64>(2)? as u64,
+                    ))
+                },
+            )
+            .optional()?;
+        match row {
+            Some((deps_json, ok, total)) => {
+                let deps: Vec<String> = serde_json::from_str(&deps_json)
+                    .map_err(|e| DbError::Logic(format!("json: {e}")))?;
+                Ok(Some((deps, ok, total)))
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// Сохранить квест.
+    pub fn save_quest(
+        &self,
+        quest_id: &str,
+        goal: &str,
+        required_skills: &[String],
+        stages: &[String],
+        success_criteria: &[String],
+        status: &str,
+    ) -> Result<(), DbError> {
+        let json = |v: &[String]| -> Result<String, DbError> {
+            serde_json::to_string(v).map_err(|e| DbError::Logic(format!("json: {e}")))
+        };
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO evolution_quests
+               (quest_id, goal, required_skills, stages, success_criteria, status, created_at_ms, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
+             ON CONFLICT(quest_id) DO UPDATE SET
+               goal = excluded.goal,
+               required_skills = excluded.required_skills,
+               stages = excluded.stages,
+               success_criteria = excluded.success_criteria,
+               status = excluded.status,
+               updated_at_ms = excluded.updated_at_ms",
+            rusqlite::params![
+                quest_id,
+                goal,
+                json(required_skills)?,
+                json(stages)?,
+                json(success_criteria)?,
+                status,
+                now_millis()
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Загрузить квест (массивы возвращаются как JSON-строки).
+    pub fn quest(
+        &self,
+        quest_id: &str,
+    ) -> Result<Option<(String, String, String, String, String, u64)>, DbError> {
+        let conn = self.lock();
+        let found = conn
+            .query_row(
+                "SELECT goal, required_skills, stages, success_criteria, status, created_at_ms
+                 FROM evolution_quests WHERE quest_id = ?1",
+                [quest_id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, String>(4)?,
+                        row.get::<_, i64>(5)? as u64,
+                    ))
+                },
+            )
+            .optional()?;
+        Ok(found)
     }
 
     /// Выполнить произвольную функцию над соединением под блокировкой
@@ -801,5 +1004,38 @@ mod tests {
             std::fs::remove_file(&path)
                 .unwrap_or_else(|error| panic!("файл {index} не освобождён: {error}"));
         }
+    }
+
+    #[test]
+    fn evolution_persistence_roundtrips() {
+        let db = MemoryDb::open_in_memory().unwrap();
+
+        db.record_profile_sample("reliability", 0.8, "тест", 3, 0.1)
+            .unwrap();
+        let samples = db.profile_samples().unwrap();
+        assert_eq!(samples.len(), 1);
+        assert_eq!(samples[0].0, "reliability");
+        assert!((samples[0].1 - 0.8).abs() < 1e-9);
+
+        db.upsert_skill_node("diag", &["bash".to_string(), "git".to_string()], 7, 10)
+            .unwrap();
+        let node = db.skill_node("diag").unwrap().unwrap();
+        assert_eq!(node.0, vec!["bash".to_string(), "git".to_string()]);
+        assert_eq!(node.1, 7);
+        assert_eq!(node.2, 10);
+
+        db.save_quest(
+            "q1",
+            "цель",
+            &["diag".to_string()],
+            &[],
+            &["не регрессия".to_string()],
+            "active",
+        )
+        .unwrap();
+        let quest = db.quest("q1").unwrap().unwrap();
+        assert_eq!(quest.0, "цель");
+        assert_eq!(quest.4, "active");
+        assert!(db.quest("нет").unwrap().is_none());
     }
 }
