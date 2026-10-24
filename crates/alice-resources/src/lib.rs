@@ -19,6 +19,7 @@
 //! оценивает доступные ресурсы и отказывает в запуске задачи, угрожающей
 //! стабильности (см. `tests/resources_criteria.rs`).
 
+pub mod availability;
 pub mod budget;
 pub mod manager;
 pub mod metrics;
