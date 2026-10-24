@@ -25,6 +25,7 @@
 //! большой модели. Все решения детерминированы; случайных изменений
 //! поведения нет.
 
+pub mod adaptive;
 pub mod corrections;
 pub mod db;
 pub mod evaluation;
