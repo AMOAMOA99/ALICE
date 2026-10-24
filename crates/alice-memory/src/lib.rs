@@ -40,6 +40,7 @@ pub mod management;
 pub mod orchestrator;
 pub mod search;
 pub mod short_term;
+pub mod specializations;
 pub mod stats;
 pub mod vector;
 
