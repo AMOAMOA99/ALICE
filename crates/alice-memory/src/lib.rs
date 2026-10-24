@@ -32,6 +32,7 @@ pub mod db;
 pub mod evaluation;
 pub mod evolution;
 pub mod evolution_lab;
+pub mod evolution_query;
 pub mod learning;
 pub mod long_term;
 pub mod management;
