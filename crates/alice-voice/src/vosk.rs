@@ -354,7 +354,8 @@ impl VoskEngine {
         let Some(stdin) = self.stdin.as_mut() else {
             return Err(VoiceError::Engine("поток воркера уже закрыт".into()));
         };
-        let mut bytes = Vec::with_capacity(samples.len() * 2);
+        let mut bytes = Vec::with_capacity(4 + samples.len() * 2);
+        bytes.extend_from_slice(&(samples.len() as u32 * 2).to_le_bytes());
         for sample in samples {
             bytes.extend_from_slice(&sample.to_le_bytes());
         }
@@ -363,7 +364,63 @@ impl VoskEngine {
             VoiceError::Engine(format!("передача звука воркеру: {error} ({tail})"))
         })
     }
+
+    /// Отправить маркер конца реплики (кадр длины 0) и собрать итог.
+    /// Завершаем при первом же Final — иначе ждали бы весь `finish_timeout`
+    /// даже при мгновенном ответе воркера.
+    fn end_utterance(&mut self) -> Result<Vec<AsrEvent>> {
+        let Some(stdin) = self.stdin.as_mut() else {
+            return Ok(Vec::new());
+        };
+        stdin.write_all(&0u32.to_le_bytes()).map_err(|error| {
+            let tail = self.stderr_tail();
+            VoiceError::Engine(format!("маркер конца реплики: {error} ({tail})"))
+        })?;
+        let deadline = Instant::now() + self.finish_timeout;
+        let mut events = Vec::new();
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            match self.events.recv_timeout(remaining) {
+                Ok(WorkerEvent::Event(event)) => {
+                    events.push(event);
+                    if matches!(events.last(), Some(AsrEvent::Final(_))) {
+                        break;
+                    }
+                }
+                Ok(WorkerEvent::Ready(_)) => {}
+                Ok(WorkerEvent::Error(message)) => {
+                    return Err(VoiceError::Engine(message));
+                }
+                Ok(WorkerEvent::Closed) => break,
+                Err(RecvTimeoutError::Timeout) => break,
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        Ok(events)
+    }
+
+    /// Завершить текущую реплику и оставить воркер живым для следующей.
+    pub fn reset(&mut self) -> Result<Vec<AsrEvent>> {
+        if self.finished {
+            return Ok(Vec::new());
+        }
+        self.end_utterance()
+    }
+
+    fn cancel(&mut self) {
+        drop(self.stdin.take());
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+        self.finished = true;
+    }
 }
+
 
 impl SpeechEngine for VoskEngine {
     fn describe(&self) -> String {
@@ -387,33 +444,8 @@ impl SpeechEngine for VoskEngine {
             return Ok(Vec::new());
         }
         self.finished = true;
+        let mut events = self.end_utterance()?;
         drop(self.stdin.take());
-        let deadline = Instant::now() + self.finish_timeout;
-        let mut events = Vec::new();
-        loop {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                self.cancel();
-                return Err(VoiceError::Timeout {
-                    what: "итоговая транскрипция".into(),
-                    after: self.finish_timeout,
-                });
-            }
-            match self.events.recv_timeout(remaining) {
-                Ok(WorkerEvent::Event(AsrEvent::Final(text))) => {
-                    events.push(AsrEvent::Final(text));
-                    break;
-                }
-                Ok(WorkerEvent::Event(event)) => events.push(event),
-                Ok(WorkerEvent::Ready(_)) => {}
-                Ok(WorkerEvent::Error(message)) => {
-                    return Err(VoiceError::Engine(message));
-                }
-                Ok(WorkerEvent::Closed) => break,
-                Err(RecvTimeoutError::Timeout) => break,
-                Err(RecvTimeoutError::Disconnected) => break,
-            }
-        }
         if let Ok(status) = self.child.wait() {
             if !status.success() {
                 let tail = self.stderr_tail();
@@ -423,6 +455,9 @@ impl SpeechEngine for VoskEngine {
                     )));
                 }
             }
+        }
+        if !events.iter().any(|event| matches!(event, AsrEvent::Final(_))) {
+            events.push(AsrEvent::Final(String::new()));
         }
         Ok(events)
     }

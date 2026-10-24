@@ -22,6 +22,7 @@ import argparse
 import ctypes
 import json
 import os
+import struct
 import sys
 from typing import Any
 
@@ -127,11 +128,30 @@ def main() -> int:
     any_final = False
     try:
         while True:
-            chunk = stdin.read(CHUNK_BYTES)
-            if not chunk:
+            header = stdin.read(4)
+            if len(header) < 4:
                 break
-            if len(chunk) % 2:
-                chunk = chunk[:-1]
+            size = struct.unpack("<I", header)[0]
+            if size == 0:
+                # Конец реплики: финализируем текущий отрезок и начинаем новый
+                # распознаватель на той же модели. Процесс и модель живут.
+                final_text = text_of(
+                    library.vosk_recognizer_final_result(recognizer), "text"
+                )
+                if final_text:
+                    emit({"type": "final", "text": final_text})
+                elif not any_final:
+                    # Явный признак «речи не было».
+                    emit({"type": "final", "text": ""})
+                any_final = False
+                library.vosk_recognizer_free(recognizer)
+                recognizer = library.vosk_recognizer_new(model, float(args.sample_rate))
+                if not recognizer:
+                    fail("распознаватель не пересоздан")
+                continue
+            chunk = stdin.read(size)
+            if len(chunk) < size:
+                break
             accepted = library.vosk_recognizer_accept_waveform(
                 recognizer, chunk, len(chunk)
             )
@@ -149,15 +169,6 @@ def main() -> int:
                 )
                 if partial:
                     emit({"type": "partial", "text": partial})
-
-        final_text = text_of(
-            library.vosk_recognizer_final_result(recognizer), "text"
-        )
-        if final_text:
-            emit({"type": "final", "text": final_text})
-        elif not any_final:
-            # Явный признак «речи не было»: ядро не должно гадать.
-            emit({"type": "final", "text": ""})
     finally:
         library.vosk_recognizer_free(recognizer)
         library.vosk_model_free(model)

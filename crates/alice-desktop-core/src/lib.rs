@@ -462,13 +462,74 @@ fn transcribe_audio(desktop: &Arc<Desktop>, pcm_base64: String) -> Result<Transc
         .map_err(|error| format!("Распознавание речи недоступно: {error}"))?;
     let engine_name = format!("vosk:{}", config.model_name());
 
+    // Резидентный распознаватель: процесс Vosk живёт между репликами, а не
+    // поднимается на каждую (большая модель грузилась бы по 90 с на фразу).
+    let mut guard = desktop
+        .asr
+        .lock()
+        .map_err(|_| "состояние распознавателя заблокировано".to_string())?;
+    if guard.is_none() {
+        *guard = Some(start_asr(&config)?);
+    }
+    let engine = guard
+        .as_mut()
+        .ok_or_else(|| "распознаватель недоступен".to_string())?;
+
     let started = Instant::now();
-    let mut engine = match alice_voice::VoskEngine::start(&config) {
-        Ok(engine) => engine,
+    let mut parts: Vec<String> = Vec::new();
+    use alice_voice::SpeechEngine as _;
+
+    // Кормим кадрами по 100 мс: так воркер отдаёт частичные результаты и
+    // успевает разгрузить stdout, пока мы пишем следующий кадр.
+    let feed_outcome = (|| -> Result<(), String> {
+        for frame in samples.chunks(1_600) {
+            let events = engine
+                .feed(frame)
+                .map_err(|error| format!("Ошибка распознавания: {error}"))?;
+            for event in events {
+                if let alice_voice::AsrEvent::Final(text) = event {
+                    let text = text.trim();
+                    if !text.is_empty() {
+                        parts.push(text.to_string());
+                    }
+                }
+            }
+        }
+        // Маркер конца реплики: финализируем, но процесс оставляем живым.
+        let events = engine
+            .reset()
+            .map_err(|error| format!("Ошибка завершения распознавания: {error}"))?;
+        for event in events {
+            if let alice_voice::AsrEvent::Final(text) = event {
+                let text = text.trim();
+                if !text.is_empty() {
+                    parts.push(text.to_string());
+                }
+            }
+        }
+        Ok(())
+    })();
+
+    if let Err(error) = feed_outcome {
+        // Распознаватель умер — снимаем, чтобы следующий вызов поднял новый.
+        *guard = None;
+        return Err(error);
+    }
+
+    Ok(Transcription {
+        text: parts.join(" ").trim().to_string(),
+        engine: engine_name,
+        duration_ms: started.elapsed().as_millis() as u64,
+        audio_ms,
+    })
+}
+
+/// Создать распознаватель с честным откатом на маленькую модель, если большая
+/// не поднялась (мало памяти / повреждённый каталог).
+fn start_asr(config: &alice_voice::VoskConfig) -> Result<alice_voice::VoskEngine, String> {
+    match alice_voice::VoskEngine::start(config) {
+        Ok(engine) => Ok(engine),
         Err(error) => {
-            // Большая модель может не подняться (мало памяти, повреждённый
-            // каталог). Честный откат на маленькую лучше полного отказа
-            // голосового ввода.
             let small = config
                 .model_dir
                 .parent()
@@ -480,48 +541,12 @@ fn transcribe_audio(desktop: &Arc<Desktop>, pcm_base64: String) -> Result<Transc
                     fallback.model_dir = dir;
                     alice_voice::VoskEngine::start(&fallback).map_err(|_| {
                         format!("Vosk не запустился: {error}")
-                    })?
+                    })
                 }
-                None => return Err(format!("Vosk не запустился: {error}")),
-            }
-        }
-    };
-    use alice_voice::SpeechEngine as _;
-
-    let mut parts: Vec<String> = Vec::new();
-    // Кормим кадрами по 100 мс: так воркер отдаёт частичные результаты и
-    // успевает разгрузить stdout, пока мы пишем следующий кадр.
-    for frame in samples.chunks(1_600) {
-        let events = engine
-            .feed(frame)
-            .map_err(|error| format!("Ошибка распознавания: {error}"))?;
-        for event in events {
-            if let alice_voice::AsrEvent::Final(text) = event {
-                let text = text.trim();
-                if !text.is_empty() {
-                    parts.push(text.to_string());
-                }
+                None => Err(format!("Vosk не запустился: {error}")),
             }
         }
     }
-    let events = engine
-        .finish()
-        .map_err(|error| format!("Ошибка завершения распознавания: {error}"))?;
-    for event in events {
-        if let alice_voice::AsrEvent::Final(text) = event {
-            let text = text.trim();
-            if !text.is_empty() {
-                parts.push(text.to_string());
-            }
-        }
-    }
-
-    Ok(Transcription {
-        text: parts.join(" ").trim().to_string(),
-        engine: engine_name,
-        duration_ms: started.elapsed().as_millis() as u64,
-        audio_ms,
-    })
 }
 
 fn set_voice_setting(
@@ -695,6 +720,8 @@ pub struct Desktop {
     events: Mutex<EventLog>,
     runtime: Mutex<Option<alice_runtime::Runtime>>,
     runtime_error: Mutex<Option<String>>,
+    /// Резидентный распознаватель Vosk: живёт между репликами диалога.
+    asr: Mutex<Option<alice_voice::VoskEngine>>,
     tasks: alice_tasks::TaskManager,
     memory_path: PathBuf,
     platform_ok: bool,
@@ -802,6 +829,7 @@ impl Desktop {
             asr_available,
             uia_available,
             ocr_available,
+            asr: Mutex::new(None),
             sentinel: Mutex::new(open_sentinel()),
             guard: Mutex::new(alice_events::Guard::new()),
         };
