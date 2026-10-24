@@ -130,10 +130,10 @@ fn array_len(value: &Value) -> usize {
 fn every_command_answers_over_json_rpc() {
     let mut daemon = Daemon::start();
 
-    // Служебный статус: ровно 46 команд.
+    // Служебный статус: ровно 47 команд.
     let status = daemon.ok("core_status", json!({}));
     assert_eq!(status["state"], "ready");
-    assert_eq!(array_len(&status["commands"]), 46);
+    assert_eq!(array_len(&status["commands"]), 47);
     assert_eq!(status["version"], env!("CARGO_PKG_VERSION"));
 
     // Снимки и журналы.
@@ -168,6 +168,13 @@ fn every_command_answers_over_json_rpc() {
         .ok("learning_dataset", json!({ "limit": 5 }))
         .is_array());
     assert!(daemon.ok("performance_metrics", json!({}))["points"].is_array());
+
+    // Evolution Engine: снимок профиля/навыков/квестов.
+    let evolution = daemon.ok("evolution_snapshot", json!({}));
+    assert!(evolution["overall"].is_number());
+    assert!(evolution["skills"].is_array());
+    assert!(evolution["quests"].is_array());
+    assert!(evolution["dimensions"].is_array());
 
     // Медиа и погода: либо реальные данные, либо честный отказ.
     let media = daemon.ok("media_now_playing", json!({}));

@@ -45,6 +45,7 @@ pub const COMMANDS: &[&str] = &[
     "learning_skills",
     "learning_experiments",
     "learning_candidates",
+    "evolution_snapshot",
     "learning_dataset",
     "learning_skill_transition",
     "learning_skill_rollback",
@@ -184,6 +185,7 @@ pub async fn dispatch(desktop: &Arc<Desktop>, command: &str, args: Value) -> Res
         "learning_skills" => to_json(learning_skills(desktop)?),
         "learning_experiments" => to_json(learning_experiments(desktop)?),
         "learning_candidates" => to_json(learning_candidates(desktop)?),
+        "evolution_snapshot" => to_json(evolution_snapshot(desktop)?),
         "learning_dataset" => to_json(learning_dataset(desktop, opt(&args, "limit")?)?),
         "learning_skill_transition" => to_json(learning_skill_transition(
             desktop,
@@ -237,7 +239,7 @@ mod tests {
     #[test]
     fn commands_match_the_interface_contract() {
         let unique: HashSet<&str> = COMMANDS.iter().copied().collect();
-        assert_eq!(COMMANDS.len(), 46, "контракт — 46 команд");
+        assert_eq!(COMMANDS.len(), 47, "контракт — 47 команд");
         assert_eq!(unique.len(), COMMANDS.len(), "имена не повторяются");
         for name in [
             "system_state",
@@ -245,6 +247,7 @@ mod tests {
             "synthesize_speech",
             "memory_export_json",
             "learning_record_experiment",
+            "evolution_snapshot",
             "media_now_playing",
             "weather",
         ] {

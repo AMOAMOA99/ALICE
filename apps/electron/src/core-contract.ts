@@ -44,6 +44,7 @@ export const COMMANDS: ReadonlySet<string> = new Set([
   "learning_skills",
   "learning_experiments",
   "learning_candidates",
+  "evolution_snapshot",
   "learning_dataset",
   "learning_skill_transition",
   "learning_skill_rollback",

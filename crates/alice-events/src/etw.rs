@@ -13,12 +13,16 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// Имя журнала Windows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EtwLog {
+    /// Журнал безопасности.
     Security,
+    /// Системный журнал.
     System,
+    /// Журнал приложений.
     Application,
 }
 
 impl EtwLog {
+    /// Имя журнала для `wevtutil`.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Security => "Security",
@@ -31,10 +35,15 @@ impl EtwLog {
 /// Одно событие ОС.
 #[derive(Debug, Clone)]
 pub struct OsEvent {
+    /// Журнал-источник.
     pub log: EtwLog,
+    /// Провайдер события.
     pub provider: String,
+    /// Идентификатор события.
     pub event_id: u32,
+    /// Время в мс.
     pub timestamp_ms: u64,
+    /// Текст сообщения.
     pub message: String,
 }
 
@@ -58,7 +67,7 @@ impl Default for EtwConfig {
 pub enum PollStatus {
     /// Журнал доступен, событий нет.
     Idle,
-    /// События получены.
+    /// События получены (число).
     Events(usize),
     /// ETW/журнал недоступен (нет прав, служба выключена).
     Unavailable(String),
@@ -73,6 +82,7 @@ pub struct EtwTap {
 }
 
 impl EtwTap {
+    /// Новый адаптер с конфигурацией.
     pub fn new(config: EtwConfig) -> Self {
         Self { config, last_error: None }
     }

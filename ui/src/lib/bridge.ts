@@ -1,6 +1,7 @@
 import type {
   AppEvent,
   CommandResult,
+  EvolutionSnapshot,
   MediaNowPlaying,
   MemoryEntry,
   MemoryImportReport,
@@ -93,6 +94,8 @@ export const bridge = {
     call<SentinelIntegrityEntry[]>("sentinel_integrity"),
   sentinelPolicy: (): Promise<SentinelPolicy> =>
     call<SentinelPolicy>("sentinel_policy"),
+  evolutionSnapshot: (): Promise<EvolutionSnapshot> =>
+    call<EvolutionSnapshot>("evolution_snapshot"),
   learningSkills: (): Promise<LearningSkill[]> =>
     call<LearningSkill[]>("learning_skills"),
   learningExperiments: (): Promise<LearningExperiment[]> =>

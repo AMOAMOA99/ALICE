@@ -1,6 +1,51 @@
 // Контракты Command Center. Источник истины — docs/architecture/UI_CONTRACTS.md.
 // Все поля в camelCase; отсутствие данных — null, а не выдуманное значение.
 
+// --- Evolution Engine (addendum §17) ---
+
+export type EvolutionDimensionName =
+  | "progress"
+  | "competence"
+  | "reliability"
+  | "transfer"
+  | "planning"
+  | "resilience"
+  | "recovery"
+  | "efficiency"
+  | "memory"
+  | "autonomy";
+
+export interface EvolutionDimension {
+  dimension: EvolutionDimensionName;
+  value: number | null;
+  trials: number;
+}
+
+export type EvolutionMastery = "unseen" | "novice" | "practiced" | "proficient";
+
+export interface EvolutionSkill {
+  id: string;
+  mastery: EvolutionMastery;
+  successfulTrials: number;
+  totalTrials: number;
+  missingDependencies: string[];
+}
+
+export interface EvolutionQuest {
+  id: string;
+  goal: string;
+  status: string;
+  missingSkills: string[];
+}
+
+export interface EvolutionSnapshot {
+  overall: number;
+  dimensions: EvolutionDimension[];
+  skills: EvolutionSkill[];
+  quests: EvolutionQuest[];
+  acquiredSkills: number;
+}
+
 export type Status =
   | "ready"
   | "degraded"

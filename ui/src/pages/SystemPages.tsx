@@ -52,6 +52,7 @@ import type {
   PermissionDecision,
   GuardMetrics,
   LearningSource,
+  EvolutionSnapshot,
 } from "../lib/types";
 import { Panel, StatusPill } from "../components/Panel";
 import { UnavailablePage } from "../components/UnavailableCard";
@@ -1504,6 +1505,19 @@ export function LearningPage({ state }: { state: SystemState | null }) {
   useEffect(() => {
     loadLearning();
   }, [loadLearning]);
+  const [evolution, setEvolution] = useState<EvolutionSnapshot | null>(null);
+  const loadEvolution = useCallback(() => {
+    if (!hasCore()) {
+      return;
+    }
+    bridge
+      .evolutionSnapshot()
+      .then(setEvolution)
+      .catch(() => setEvolution(null));
+  }, []);
+  useEffect(() => {
+    loadEvolution();
+  }, [loadEvolution]);
   const [exporting, setExporting] = useState(false);
   const readyTotal = (candidates ?? []).filter((candidate) => candidate.ready).length;
   const exportDataset = () => {
@@ -1597,6 +1611,113 @@ export function LearningPage({ state }: { state: SystemState | null }) {
 
   return (
     <div className="stack">
+      <Panel
+        title="Развитие (Evolution Engine)"
+        icon={<Sparkles size={16} />}
+        aside={
+          evolution ? (
+            <span className="tag">прогресс {Math.round(evolution.overall * 100)}%</span>
+          ) : undefined
+        }
+      >
+        {evolution ? (
+          <>
+            <div className="metrics-pair metrics-pair--big">
+              <div>
+                <span className="value">{Math.round(evolution.overall * 100)}%</span>
+                <span className="label">Общий прогресс</span>
+              </div>
+              <div>
+                <span className="value">{evolution.acquiredSkills}</span>
+                <span className="label">Навыков освоено</span>
+              </div>
+            </div>
+
+            {evolution.dimensions.length > 0 && (
+              <div className="evolution-dimensions">
+                <h4>Компетенции</h4>
+                <div className="table-scroll">
+                  <table className="table">
+                    <thead>
+                      <tr>
+                        <th>Направление</th>
+                        <th>Оценка</th>
+                        <th>Испытаний</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {evolution.dimensions.map((dim) => (
+                        <tr key={dim.dimension}>
+                          <td>{dim.dimension}</td>
+                          <td>
+                            {dim.value === null
+                              ? "нет данных"
+                              : `${Math.round(dim.value * 100)}%`}
+                          </td>
+                          <td>{dim.trials}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {evolution.quests.length > 0 && (
+              <div className="evolution-quests">
+                <h4>Квесты</h4>
+                <ul className="plain-list">
+                  {evolution.quests.map((quest) => (
+                    <li key={quest.id}>
+                      <strong>{quest.goal}</strong>{" "}
+                      <span className={`tag tag--${quest.status}`}>{quest.status}</span>
+                      {quest.missingSkills.length > 0 && (
+                        <span className="note">
+                          {" "}— не хватает: {quest.missingSkills.join(", ")}
+                        </span>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {evolution.skills.length > 0 && (
+              <div className="evolution-skills">
+                <h4>Навыки</h4>
+                <div className="table-scroll">
+                  <table className="table">
+                    <thead>
+                      <tr>
+                        <th>Навык</th>
+                        <th>Мастерство</th>
+                        <th>Удачных/всего</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {evolution.skills.map((skill) => (
+                        <tr key={skill.id}>
+                          <td>{skill.id}</td>
+                          <td>{skill.mastery}</td>
+                          <td>
+                            {skill.successfulTrials}/{skill.totalTrials}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </>
+        ) : (
+          <p className="note">
+            Данные развития пока недоступны: заполняются по мере исполнения задач
+            и экспериментов.
+          </p>
+        )}
+      </Panel>
+
       <Panel
         title="Автономное обучение"
         icon={<GraduationCap size={16} />}

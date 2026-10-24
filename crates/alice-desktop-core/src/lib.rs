@@ -1599,6 +1599,39 @@ fn learning_experiments(desktop: &Arc<Desktop>) -> Result<Vec<serde_json::Value>
     Ok(experiments.iter().map(experiment_json).collect())
 }
 
+/// Снимок Evolution Engine для панели (профиль, навыки, квесты).
+fn evolution_snapshot(desktop: &Arc<Desktop>) -> Result<serde_json::Value, String> {
+    let db = alice_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let snap = alice_memory::evolution_query::snapshot(&db).map_err(|e| e.to_string())?;
+    Ok(serde_json::json!({
+        "overall": snap.overall,
+        "acquiredSkills": snap.acquired_skills(),
+        "dimensions": snap.dimensions.iter().map(|d| serde_json::json!({
+            "dimension": d.dimension.as_str(),
+            "value": d.value,
+            "trials": d.trials,
+        })).collect::<Vec<_>>(),
+        "skills": snap.skills.iter().map(|s| serde_json::json!({
+            "id": s.id,
+            "mastery": match s.mastery {
+                alice_memory::evolution::Mastery::Unseen => "unseen",
+                alice_memory::evolution::Mastery::Novice => "novice",
+                alice_memory::evolution::Mastery::Practiced => "practiced",
+                alice_memory::evolution::Mastery::Proficient => "proficient",
+            },
+            "successfulTrials": s.successful_trials,
+            "totalTrials": s.total_trials,
+            "missingDependencies": s.missing_dependencies,
+        })).collect::<Vec<_>>(),
+        "quests": snap.quests.iter().map(|q| serde_json::json!({
+            "id": q.id,
+            "goal": q.goal,
+            "status": q.status,
+            "missingSkills": q.missing_skills,
+        })).collect::<Vec<_>>(),
+    }))
+}
+
 /// Кандидаты в обучение: только метаданные, без значений памяти.
 fn learning_candidates(desktop: &Arc<Desktop>) -> Result<Vec<serde_json::Value>, String> {
     let db = alice_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
