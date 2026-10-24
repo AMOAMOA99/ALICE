@@ -202,7 +202,11 @@ export function VoiceEqualizer({ voice, compact = false }: VoiceEqualizerProps) 
           }
           disabled={micBusy}
           onClick={() => {
-            if (micOn) {
+            if (!voice.conversation) {
+              // Микрофон — часть диалога: включение «микрофона» при выключенном
+              // диалоге должно запускать весь диалог, а не молча открывать поток.
+              voice.toggleConversation();
+            } else if (micOn) {
               voice.disableMic();
             } else {
               void voice.enableMic();

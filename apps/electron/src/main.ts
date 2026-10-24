@@ -310,6 +310,11 @@ function createWindow(): BrowserWindow {
     }
   });
 
+  // Диагностика: логи renderer'а (ошибки и console.log) в терминал оболочки.
+  window.webContents.on("console-message", (_event, _level, message, line, sourceId) => {
+    process.stdout.write(`[renderer:${line}] ${message}\n`);
+  });
+
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
 
   window.once("ready-to-show", () => {

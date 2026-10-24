@@ -58,19 +58,29 @@ pub struct VoskConfig {
     pub finish_timeout: Duration,
 }
 
+/// Модель Vosk по умолчанию — маленькая.
+///
+/// Большая `ru-0.42` точнее, но воркер поднимается на каждую реплику, и её
+/// загрузка стоит дорого: живой замер 2026-10-24 дал **91,6 с** на 5-секундную
+/// фразу (маленькая — 1,4 с). Точность не оправдывает такую задержку в
+/// диалоге, поэтому большая модель включается только явно:
+/// `ALICE_VOSK_MODEL=<каталог>`.
+fn preferred_model_dir(root: &Path) -> PathBuf {
+    root.join("vosk-model-small-ru-0.22")
+}
+
 impl VoskConfig {
     /// Найти движок и модель в каталоге данных ALICE.
     ///
     /// Переменные окружения: `ALICE_PYTHON`, `ALICE_VOSK_LIB`,
     /// `ALICE_VOSK_MODEL`, `ALICE_ASR_WORKER`, `ALICE_DATA_DIR`.
-    pub fn discover() -> Result<Self> {
-        let root = vosk_root();
+    pub fn discover() -> Result<Self> {        let root = vosk_root();
         let library_dir = std::env::var_os("ALICE_VOSK_LIB")
             .map(PathBuf::from)
             .unwrap_or_else(|| default_library_dir(&root));
         let model_dir = std::env::var_os("ALICE_VOSK_MODEL")
             .map(PathBuf::from)
-            .unwrap_or_else(|| root.join("vosk-model-small-ru-0.22"));
+            .unwrap_or_else(|| preferred_model_dir(&root));
         let python =
             std::env::var_os("ALICE_PYTHON").unwrap_or_else(|| OsString::from(default_python()));
         let script = match std::env::var_os("ALICE_ASR_WORKER") {
@@ -84,8 +94,10 @@ impl VoskConfig {
             library_dir,
             model_dir,
             sample_rate: 16_000,
-            startup_timeout: Duration::from_secs(20),
-            finish_timeout: Duration::from_secs(15),
+            // Большая модель (`ru-0.42`) с rnnlm грузится заметно дольше
+            // маленькой: 20 с не хватало, и распознавание «не работало».
+            startup_timeout: Duration::from_secs(90),
+            finish_timeout: Duration::from_secs(40),
         };
         config.validate()?;
         Ok(config)

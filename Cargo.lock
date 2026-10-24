@@ -225,8 +225,10 @@ dependencies = [
  "alice-resources",
  "alice-security",
  "alice-tools",
+ "serde_json",
  "tempfile",
  "tokio",
+ "tokio-util",
  "tracing-appender",
 ]
 

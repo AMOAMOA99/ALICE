@@ -16,7 +16,9 @@ alice-platform = { path = "../alice-platform" }
 alice-resources = { path = "../alice-resources" }
 alice-security = { path = "../alice-security" }
 alice-tools = { path = "../alice-tools" }
+serde_json = { workspace = true }
 tokio = { workspace = true }
+tokio-util = { workspace = true }
 tracing-appender = { workspace = true }
 
 [dev-dependencies]

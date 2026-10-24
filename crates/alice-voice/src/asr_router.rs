@@ -56,7 +56,7 @@ pub struct AsrEngineChoice {
     /// Провайдер: `vosk` (фактический) или `faster-whisper` (ожидает бенчмарка).
     pub provider: &'static str,
     /// Имя модели/набор.
-    pub model: &'static str,
+    pub model: String,
     /// Работает локально, без сети.
     pub offline: bool,
     /// Профиль хотел бы лучший движок, но он ещё не проверен бенчмарком.
@@ -73,9 +73,16 @@ impl SttRouter {
     /// бенчмарка (гейт D5). Профили `Accurate`/`Fast` помечаются как ожидающие
     /// пересмотра после бенчмарка.
     pub fn choose(profile: SttProfile) -> AsrEngineChoice {
+        // Модель — фактическая, какую выберет `VoskConfig::discover()` (енв
+        // `ALICE_VOSK_MODEL` или лучшая из установленных), а не застывшая
+        // строка: иначе телеметрия врёт, какая модель реально распознаёт.
+        let model = crate::vosk::VoskConfig::discover()
+            .ok()
+            .map(|config| config.model_name())
+            .unwrap_or_else(|| "vosk-model-small-ru-0.22".to_string());
         AsrEngineChoice {
             provider: "vosk",
-            model: "vosk-model-small-ru-0.22",
+            model,
             offline: true,
             pending_benchmark: matches!(profile, SttProfile::Accurate | SttProfile::Fast),
         }

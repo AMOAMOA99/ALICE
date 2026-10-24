@@ -273,26 +273,46 @@ fn parse_chords(text: &str) -> Result<Vec<Vec<u16>>, String> {
 }
 
 /// Нажать комбинации: модификаторы вниз, клавишу вниз/вверх, модификаторы вверх.
+///
+/// `release_all` выполняется **всегда**, даже если нажатие сорвалось: иначе
+/// зажатый модификатор (например Win) остаётся в системе, и следующая точка в
+/// адресе открывает панель эмодзи вместо ввода текста.
 fn press_chords(platform: &Platform, chords: &[Vec<u16>]) -> Result<(), String> {
+    let mut failure: Option<String> = None;
     for chord in chords {
         for code in chord {
-            platform
+            if let Err(error) = platform
                 .input()
                 .perform(&InputAction::KeyDown { key: *code })
-                .map_err(|error| error.to_string())?;
+            {
+                failure = Some(error.to_string());
+                break;
+            }
+        }
+        if failure.is_some() {
+            break;
         }
         for code in chord.iter().rev() {
-            platform
+            if let Err(error) = platform
                 .input()
                 .perform(&InputAction::KeyUp { key: *code })
-                .map_err(|error| error.to_string())?;
+            {
+                failure = Some(error.to_string());
+                break;
+            }
+        }
+        if failure.is_some() {
+            break;
         }
     }
     platform
         .input()
         .release_all()
         .map_err(|error| error.to_string())?;
-    Ok(())
+    match failure {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
 }
 
 /// Клик левой кнопкой по точке.
@@ -778,14 +798,27 @@ impl ToolExecutor for UiTypeTool {
                 })?;
             }
 
-            platform
-                .input()
-                .perform(&InputAction::TypeText {
-                    text: text.to_string(),
-                })
-                .map_err(|reason| {
-                    OperationResult::failure("не удалось ввести текст", reason.to_string())
+            // Текст вставляем через буфер обмена всегда, а не посимвольно.
+            // Посимвольный `SendInput` с Unicode зависит от раскладки и от
+            // зажатых модификаторов: зажатый Win превращал точку в адресе в
+            // панель эмодзи. Вставка не зависит ни от того, ни от другого.
+            {
+                let clipboard = platform.clipboard();
+                let saved = clipboard.get_text().ok();
+                clipboard.set_text(text).map_err(|error| {
+                    OperationResult::failure(
+                        "не удалось положить текст в буфер обмена",
+                        error.to_string(),
+                    )
                 })?;
+                // Ctrl+V — вставить.
+                press_chords(&platform, &[vec![0x11, 0x56]]).map_err(|reason| {
+                    OperationResult::failure("не удалось вставить текст", reason)
+                })?;
+                if let Some(saved) = saved {
+                    let _ = clipboard.set_text(&saved);
+                }
+            }
 
             // Ввод подтверждается двумя независимыми способами: изменением
             // экрана и (если доступно) распознанным текстом. Совпадение хотя бы

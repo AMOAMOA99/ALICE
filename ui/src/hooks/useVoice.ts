@@ -41,7 +41,9 @@ export interface VoiceController {
 /** Кадр анализа: 4096 сэмплов при 48 кГц — около 85 мс. */
 const VAD_BLOCK = 4096;
 /** Пауза, завершающая реплику (~680 мс при 48 кГц). */
-const VAD_SILENCE_BLOCKS = 8;
+// Пауза ~1 с (12 блоков по ~85 мс) завершает фразу. Больше, чем 8: иначе
+// короткая пауза внутри «открой … ютуб» резала фразу на две команды.
+const VAD_SILENCE_BLOCKS = 12;
 /** Минимум речи в реплике (~250 мс). */
 const VAD_MIN_SPEECH_BLOCKS = 3;
 /** Верхний предел одной реплики, с. */
@@ -100,6 +102,7 @@ export function useVoice(autoSpeak: boolean | null): VoiceController {
 
   const conversationRef = useRef(false);
   const turnRef = useRef<TurnState>("idle");
+  const lastIgnoredPhaseRef = useRef<TurnState | null>(null);
   const aliceStateRef = useRef<AliceState>("idle");
   const vadRef = useRef<VadState>(freshVad());
   const busyTurnRef = useRef(false);
@@ -228,10 +231,12 @@ export function useVoice(autoSpeak: boolean | null): VoiceController {
     busyTurnRef.current = true;
     setTurnState("transcribing");
     setAsrError(null);
+    console.log(`[voice] finishUtterance: chunks=${chunks.length} sec=${seconds.toFixed(2)}`);
     try {
       const pcm = await resampleToPcm16k(chunks, sampleRate);
       const result = await bridge.transcribeAudio(bytesToBase64(pcm));
       const text = result.text.trim();
+      console.log(`[voice] transcribe → "${text.slice(0, 60)}" (${result.engine})`);
       if (!text) {
         setAsrError("Речь не распознана: попробуйте сказать ещё раз");
         return;
@@ -239,6 +244,7 @@ export function useVoice(autoSpeak: boolean | null): VoiceController {
       setHeard(text);
       setTurnState("thinking");
       const handler = handlerRef.current;
+      console.log(`[voice] handler present: ${Boolean(handler)}`);
       if (handler) {
         await handler(text);
       }
@@ -250,6 +256,7 @@ export function useVoice(autoSpeak: boolean | null): VoiceController {
         setTurnState("listening");
       }
     } catch (error) {
+      console.log(`[voice] finishUtterance error: ${error instanceof Error ? error.message : String(error)}`);
       setAsrError(
         error instanceof Error ? error.message : "Распознавание недоступно",
       );
@@ -266,6 +273,10 @@ export function useVoice(autoSpeak: boolean | null): VoiceController {
       }
       const phase = turnRef.current;
       if (phase !== "listening" && phase !== "speaking") {
+        if (lastIgnoredPhaseRef.current !== phase) {
+          lastIgnoredPhaseRef.current = phase;
+          console.log(`[voice] block ignored: phase=${phase} conversation=${conversationRef.current}`);
+        }
         return;
       }
 
@@ -326,6 +337,7 @@ export function useVoice(autoSpeak: boolean | null): VoiceController {
         tooLong
       ) {
         if (vad.speechBlocks >= VAD_MIN_SPEECH_BLOCKS) {
+          console.log(`[voice] VAD finish trigger: speech=${vad.speechBlocks} silence=${vad.silenceBlocks}`);
           void finishUtterance();
         } else {
           vadRef.current = freshVad();

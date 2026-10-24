@@ -8,14 +8,19 @@
 #   powershell -ExecutionPolicy Bypass -File scripts\fetch_model.ps1 -Model qwen3-1.7b
 
 param(
-    [ValidateSet("qwen3-4b", "qwen3-1.7b", "qwen2.5-1.5b")]
-    [string]$Model = "qwen3-4b",
+    [ValidateSet("qwen3-8b", "qwen3-4b", "qwen3-1.7b", "qwen2.5-1.5b")]
+    [string]$Model = "qwen3-8b",
     [string]$Destination
 )
 
 $ErrorActionPreference = "Stop"
 
 $models = @{
+    "qwen3-8b"     = @{
+        File = "Qwen3-8B-Q4_K_M.gguf"
+        Url  = "https://modelscope.cn/models/unsloth/Qwen3-8B-GGUF/resolve/master/Qwen3-8B-Q4_K_M.gguf"
+        Size = 5027784512
+    }
     "qwen3-4b"     = @{
         File = "Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
         Url  = "https://modelscope.cn/models/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/master/Qwen3-4B-Instruct-2507-Q4_K_M.gguf"

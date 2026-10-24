@@ -70,6 +70,18 @@ pub trait Confirmer: Send + Sync {
     fn confirm(&self, request: &PermissionRequest, description: &str) -> bool;
 }
 
+/// Безопасный дефолт без UI-подтверждения: разрешает действия, которые уже
+/// прошли политику (разрешения выданы и не опасны). Опасные (`Dangerous`)
+/// молча не подтверждаются и честно не выполняются.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct GrantedAutoApprove;
+
+impl Confirmer for GrantedAutoApprove {
+    fn confirm(&self, request: &PermissionRequest, _description: &str) -> bool {
+        request.risk != RiskClass::Dangerous
+    }
+}
+
 impl ToolBridge {
     /// Мост с явно выданными разрешениями.
     pub fn new(allowed_permissions: impl IntoIterator<Item = String>) -> Self {

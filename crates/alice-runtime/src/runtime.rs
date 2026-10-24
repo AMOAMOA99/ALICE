@@ -49,6 +49,8 @@ pub struct Runtime {
     /// следующими. Раньше сервер жил только на время одного `ask`, поэтому
     /// каждый ход диалога заново загружал модель с диска.
     model: std::sync::Mutex<Option<alice_ai::PreparedAi>>,
+    /// Профиль, под который сейчас поднята модель (для роутинга по сложности).
+    current_tier: std::sync::Mutex<String>,
 }
 
 impl Runtime {
@@ -79,6 +81,7 @@ impl Runtime {
             profile: profile.to_string(),
             memory_path,
             model: std::sync::Mutex::new(None),
+            current_tier: std::sync::Mutex::new("Balanced".to_string()),
         })
     }
 
@@ -115,10 +118,11 @@ impl Runtime {
     /// Ответить на просьбу, подняв локальную модель под профиль.
     ///
     /// Модель резидентна: первый ход поднимает сервер, следующие переиспользуют
-    /// его. Это критично для диалога — иначе каждый ответ ждал бы загрузку
-    /// модели заново.
+    /// его. Профиль выбирается по сложности просьбы: простые реплики — лёгкая
+    /// модель (быстрый ответ), сложные — тяжёлая. Смена модели стоит загрузки,
+    /// поэтому профиль меняется только при реальной смене категории.
     pub fn ask(&self, text: &str) -> Result<Answer, String> {
-        let model = self.resident_model()?;
+        let model = self.resident_model_for(model_tier(text))?;
         let prepared = model
             .as_ref()
             .ok_or_else(|| "модель не подготовлена".to_string())?;
@@ -145,6 +149,16 @@ impl Runtime {
     fn resident_model(
         &self,
     ) -> Result<std::sync::MutexGuard<'_, Option<alice_ai::PreparedAi>>, String> {
+        self.resident_model_for(self.profile.clone())
+    }
+
+    /// Модель под нужный профиль: при смене профиля старый сервер гасится,
+    /// иначе две модели делили бы VRAM. Если тяжёлая модель не поднимается
+    /// (нет места рядом с TTS), честно откатываемся на профиль по умолчанию.
+    fn resident_model_for(
+        &self,
+        tier: String,
+    ) -> Result<std::sync::MutexGuard<'_, Option<alice_ai::PreparedAi>>, String> {
         let mut slot = self
             .model
             .lock()
@@ -153,8 +167,34 @@ impl Runtime {
             .as_mut()
             .map(|prepared| prepared.server.is_alive())
             .unwrap_or(false);
-        if !alive {
-            *slot = Some(prepare_model(&self.profile)?);
+        let same_tier = self
+            .current_tier
+            .lock()
+            .map(|current| *current == tier)
+            .unwrap_or(false);
+        if alive && same_tier {
+            return Ok(slot);
+        }
+        if let Some(mut prepared) = slot.take() {
+            prepared.server.stop();
+        }
+        match prepare_model(&tier) {
+            Ok(prepared) => {
+                *slot = Some(prepared);
+                if let Ok(mut current) = self.current_tier.lock() {
+                    *current = tier;
+                }
+            }
+            Err(error) if tier != self.profile => {
+                // Тяжёлая модель не влезла — работаем на профиле по умолчанию.
+                let fallback = prepare_model(&self.profile)?;
+                *slot = Some(fallback);
+                if let Ok(mut current) = self.current_tier.lock() {
+                    *current = self.profile.clone();
+                }
+                let _ = error;
+            }
+            Err(error) => return Err(error),
         }
         Ok(slot)
     }
@@ -164,7 +204,14 @@ impl Runtime {
     /// Отдельный вход, потому что требования к ответу другие: он звучит вслух,
     /// и каждая лишняя фраза — это секунды синтеза.
     pub fn ask_voice(&self, text: &str) -> Result<Answer, String> {
-        let model = self.resident_model()?;
+        // Голос — всегда быстрый путь: «тяжёлый» профиль в диалоге не
+        // используется, иначе ответ ждёт загрузку и не влезает рядом с TTS.
+        let tier = if model_tier(text) == "Eco" {
+            "Eco".to_string()
+        } else {
+            "Balanced".to_string()
+        };
+        let model = self.resident_model_for(tier)?;
         let prepared = model
             .as_ref()
             .ok_or_else(|| "модель не подготовлена".to_string())?;
@@ -229,6 +276,43 @@ pub fn resources_profile(name: &str) -> alice_resources::Profile {
         "Balanced" => alice_resources::Profile::Balanced,
         _ => alice_resources::Profile::Eco,
     }
+}
+
+/// Профиль модели по сложности просьбы.
+///
+/// Простое (приветствие, время, короткий вопрос) — лёгкая модель: ответ
+/// быстрее. Действия, код, длинные рассуждения — тяжёлая: качество важнее
+/// задержки. Всё остальное — средняя.
+fn model_tier(text: &str) -> String {
+    let lower = text.to_lowercase();
+    let chars = lower.chars().count();
+    const ACTIONS: [&str; 12] = [
+        "открой", "запусти", "закрой", "нажми", "напиши", "введи", "найди", "покажи",
+        "переключ", "сверни", "вставь", "удали",
+    ];
+    const HARD: [&str; 8] = [
+        "код",
+        "программ",
+        "проанализ",
+        "объясни",
+        "спланируй",
+        "почему",
+        "сравни",
+        "архитектур",
+    ];
+    if chars > 200 || HARD.iter().any(|word| lower.contains(word)) {
+        return "Performance".to_string();
+    }
+    if ACTIONS.iter().any(|verb| lower.contains(verb)) {
+        // Действия — самый ненадёжный класс для маленьких моделей: 4B путала
+        // инструменты и открывала пустой браузер вместо сайта. Тяжёлая модель
+        // держит инструкцию, поэтому действия идут на неё.
+        return "Performance".to_string();
+    }
+    if chars <= 60 {
+        return "Eco".to_string();
+    }
+    "Balanced".to_string()
 }
 
 /// Поднять модель под профиль.

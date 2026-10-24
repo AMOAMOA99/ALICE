@@ -288,6 +288,15 @@ impl ToolExecutor for AppOpenTool {
                 // «Калькулятор» и «браузер» переводим в реальные имена.
                 let name = resolve_app_name(name);
                 let name = name.as_str();
+                // `app.open` не умеет открывать сайты: «браузер» без адреса —
+                // это пустая страница, а не выполненная просьба. Отказываем
+                // честно, чтобы модель вызвала `url.open` с адресом.
+                if name == "about:blank" {
+                    return Err(OperationResult::failure(
+                        "нельзя открыть сайт через app.open: нужен адрес",
+                        "используй url.open с полным адресом https://…",
+                    ));
+                }
                 if !is_safe_executable_name(name) {
                     return Err(OperationResult::failure(
                         "имя приложения отклонено проверкой безопасности",

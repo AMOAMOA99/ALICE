@@ -463,8 +463,29 @@ fn transcribe_audio(desktop: &Arc<Desktop>, pcm_base64: String) -> Result<Transc
     let engine_name = format!("vosk:{}", config.model_name());
 
     let started = Instant::now();
-    let mut engine = alice_voice::VoskEngine::start(&config)
-        .map_err(|error| format!("Vosk не запустился: {error}"))?;
+    let mut engine = match alice_voice::VoskEngine::start(&config) {
+        Ok(engine) => engine,
+        Err(error) => {
+            // Большая модель может не подняться (мало памяти, повреждённый
+            // каталог). Честный откат на маленькую лучше полного отказа
+            // голосового ввода.
+            let small = config
+                .model_dir
+                .parent()
+                .map(|root| root.join("vosk-model-small-ru-0.22"))
+                .filter(|dir| dir.is_dir() && *dir != config.model_dir);
+            match small {
+                Some(dir) => {
+                    let mut fallback = config.clone();
+                    fallback.model_dir = dir;
+                    alice_voice::VoskEngine::start(&fallback).map_err(|_| {
+                        format!("Vosk не запустился: {error}")
+                    })?
+                }
+                None => return Err(format!("Vosk не запустился: {error}")),
+            }
+        }
+    };
     use alice_voice::SpeechEngine as _;
 
     let mut parts: Vec<String> = Vec::new();

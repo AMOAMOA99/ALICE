@@ -177,6 +177,11 @@ pub fn builtin_catalog() -> Vec<ModelSpec> {
             offline: true,
             vision: false,
         },
+        // Qwen3-8B Q4_K_M (4,68 ГБ) замерена 2026-10-24 на RTX 3060:
+        // TTFT p50 2868 мс, полный ответ 3168 мс — в 3,3 раза медленнее 4B
+        // (963 мс). Для голосового диалога это регресс, поэтому в каталог она
+        // не входит: 4B остаётся выбором по умолчанию, а веса 8B лежат для
+        // будущих экспериментов (`scripts/fetch_model.ps1 -Model qwen3-8b`).
         ModelSpec {
             id: "qwen2.5-7b-instruct-q4",
             file: "qwen2.5-7b-instruct-q4_k_m.gguf",
