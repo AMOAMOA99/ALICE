@@ -5,6 +5,7 @@
 //! интерфейса: его можно проверить тестами и живой пробой.
 
 use alice_ai::{ChatRequest, Message};
+use std::path::Path;
 use std::sync::Arc;
 
 /// Системная инструкция: когда действовать, а когда отвечать словами.
@@ -179,6 +180,41 @@ fn system_with_playbook(base: &str, text: &str) -> String {
     format!("{base}\n\n{context}")
 }
 
+/// Подтянуть релевантные фрагменты из источников обучения в запрос.
+///
+/// Открывает локальную память, ищет по тексту просьбы проиндексированные
+/// фрагменты `learning_chunks` и дописывает их к первому системному сообщению.
+/// Это опциональное обогащение контекста (RAG): ошибки памяти или пустой
+/// результат молча игнорируются, и запрос работает как раньше. Лимит —
+/// 5 фрагментов, чтобы не раздувать промпт.
+fn augment_with_learning(request: &mut ChatRequest, text: &str, memory_path: Option<&Path>) {
+    let Some(path) = memory_path else {
+        return;
+    };
+    let Ok(db) = alice_memory::MemoryDb::open(path) else {
+        return;
+    };
+    let Ok(chunks) = db.search_chunks(text, 5) else {
+        return;
+    };
+    if chunks.is_empty() {
+        return;
+    }
+    let mut block = String::from("Релевантные отрывки из источников обучения:\n");
+    for chunk in chunks.iter().take(5) {
+        let snippet = chunk.text.trim();
+        if !snippet.is_empty() {
+            block.push_str(&format!("- {snippet}\n"));
+        }
+    }
+    if let Some(first) = request.messages.first_mut() {
+        if first.role == alice_ai::Role::System {
+            first.content.push_str("\n\n");
+            first.content.push_str(&block);
+        }
+    }
+}
+
 /// Правила голосового ответа: он звучит вслух, а не читается.
 ///
 /// Длина ответа здесь — не стилистика, а задержка: синтез идёт примерно втрое
@@ -291,6 +327,11 @@ fn run_request(
         .unwrap_or_default();
     let wanted_action = action_request(&asked);
     let cancel = alice_core::cancel::CancelScope::new();
+    // Подтягиваем релевантные фрагменты из источников обучения (если они
+    // есть и память доступна). Опционально: при любой ошибке запрос идёт
+    // как раньше.
+    let mut request = request;
+    augment_with_learning(&mut request, &asked, Some(&crate::memory_path()));
     let bridge = build_tool_bridge_with(confirmer)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -678,6 +719,44 @@ mod tests {
         assert!(with.messages[0].content.contains("Плейбук"));
         assert!(with.messages[0].content.contains("Excel"));
         assert!(with.messages[0].content.starts_with(SYSTEM_PROMPT));
+        assert!(started.elapsed() < LIMIT);
+    }
+
+    /// Регрессия: релевантные фрагменты из источников обучения подтягиваются
+    /// в системное сообщение, а при пустой памяти запрос не меняется.
+    #[test]
+    fn learning_context_is_added_only_when_chunks_exist() {
+        let started = Instant::now();
+        let dir = tempfile::tempdir().expect("каталог");
+        let db_path = dir.path().join("memory.sqlite");
+        let note_path = std::env::temp_dir().join(format!(
+            "alice-rag-{}-{}.md",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("время")
+                .as_millis()
+        ));
+        std::fs::write(&note_path, "Память и обучение: знания хранятся в SQLite.\n")
+            .expect("запись");
+        let uri = note_path.to_string_lossy().to_string();
+        let db = alice_memory::MemoryDb::open(&db_path).expect("память");
+        let source = db
+            .add_source(&uri, "local_file", "Заметки", "", alice_memory::Trust::Fact)
+            .expect("источник");
+        db.index_source(source.id, 64 * 1024).expect("индексация");
+        let _ = std::fs::remove_file(&note_path);
+
+        let mut request = agent_request("расскажи про память");
+        augment_with_learning(&mut request, "память", Some(&db_path));
+        assert!(request.messages[0].content.contains("Релевантные отрывки"));
+        assert!(request.messages[0].content.contains("SQLite"));
+
+        // Пустая/недоступная память не меняет запрос.
+        let mut plain = agent_request("привет");
+        augment_with_learning(&mut plain, "привет", None);
+        assert_eq!(plain.messages[0].content, SYSTEM_PROMPT);
+
         assert!(started.elapsed() < LIMIT);
     }
 

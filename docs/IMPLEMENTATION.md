@@ -492,6 +492,10 @@ OBSERVE → INTERPRET → PLAN → VALIDATE → EXECUTE → VERIFY → (RECOVER)
   регистронезависимый поиск по фрагментам `learning_chunks` (пустой запрос и
   лимит > 50 отсекаются); команда `learning_search`; метод `bridge.learningSearch`
   и поле поиска в панели «Источники данных» (`LearningPage`).
+- Подтягивание обучения в диалог: `agent::augment_with_learning` (RAG) —
+  в `run_request` открывает локальную память, ищет релевантные фрагменты по
+  тексту просьбы (`search_chunks`, лимит 5) и дописывает их к первому системному
+  сообщению; опционально (при ошибке/пустом результате запрос не меняется).
 
 ## 8. Sentinel
 
@@ -573,7 +577,7 @@ npm --prefix ui run build
 npm --prefix ui run test
 ```
 
-- Полный `cargo test --workspace` — 942 passed, 0 failed (2026-10-25); запускать
+- Полный `cargo test --workspace` — 943 passed, 0 failed (2026-10-25); запускать
   одиночно, без параллельных `cargo` на том же `target`.
 - Бенчмарк FTS5 и нагрузочный тест `EventStore` помечены `#[ignore]`.
 - `alice-platform network::tests::unreachable_address_is_not_reported_as_connected`

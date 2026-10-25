@@ -982,11 +982,13 @@ impl MemoryDb {
 
     /// Поиск по проиндексированным фрагментам источников.
     ///
-    /// Ищет подстроку в тексте фрагментов без учёта регистра. Это простой
-    /// полнотекстовый поиск по уже проиндексированному знанию: фрагменты —
-    /// это куски текста источников, а не пользовательские заметки (для них
-    /// есть `search`/`memory_similar`). Пустой запрос возвращает пустой
-    /// список, лимит ограничен 50 элементами.
+    /// Ищет подстроку в тексте фрагментов без учёта регистра. Фильтрация
+    /// делается в Rust, а не в SQLite: `lower()` в SQLite не приводит
+    /// кириллицу, поэтому регистронезависимый поиск Unicode надёжнее на
+    /// стороне приложения. Это простой полнотекстовый поиск по уже
+    /// проиндексированному знанию: фрагменты — это куски текста источников,
+    /// а не пользовательские заметки (для них есть `search`/`memory_similar`).
+    /// Пустой запрос возвращает пустой список, лимит ограничен 50 элементами.
     ///
     /// # Errors
     /// Ошибка SQLite.
@@ -995,20 +997,20 @@ impl MemoryDb {
         if needle.is_empty() {
             return Ok(Vec::new());
         }
-        self.with_conn(|conn| {
+        let all = self.with_conn(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT id, source_id, ordinal, text, checksum, created_at_ms
-                 FROM learning_chunks
-                 WHERE lower(text) LIKE '%' || ?1 || '%'
-                 ORDER BY ordinal
-                 LIMIT ?2",
+                 FROM learning_chunks ORDER BY ordinal",
             )?;
-            let rows = stmt.query_map(
-                rusqlite::params![needle, (limit.clamp(1, 50)) as i64],
-                chunk_from_row,
-            )?;
-            Ok(rows.collect::<Result<Vec<_>, _>>()?)
-        })
+            let rows = stmt.query_map((), chunk_from_row)?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
+        })?;
+        let limit = limit.clamp(1, 50);
+        Ok(all
+            .into_iter()
+            .filter(|chunk| chunk.text.to_lowercase().contains(&needle))
+            .take(limit)
+            .collect())
     }
 
     /// Проиндексировать локальный текстовый файл.
