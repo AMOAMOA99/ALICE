@@ -48,6 +48,14 @@ beforeEach(() => {
     quests: [],
     dimensions: [],
     acquiredSkills: 0,
+    economy: {
+      xp: 0,
+      researchPoints: 0,
+      developmentPoints: 0,
+      level: 1,
+      xpToNext: 200,
+      observations: 0,
+    },
   });
   mocks.learningExperience.mockResolvedValue({
     patterns: [],

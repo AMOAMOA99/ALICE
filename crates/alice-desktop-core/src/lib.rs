@@ -1609,9 +1609,40 @@ fn learning_experiments(desktop: &Arc<Desktop>) -> Result<Vec<serde_json::Value>
 fn evolution_snapshot(desktop: &Arc<Desktop>) -> Result<serde_json::Value, String> {
     let db = alice_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
     let snap = alice_memory::evolution_query::snapshot(&db).map_err(|e| e.to_string())?;
+
+    // RPG-экономика (addendum §16): очки начисляются только за подтверждённые
+    // результаты и считаются честно из реальных данных, а не выдумываются.
+    let acquired_skills = snap.acquired_skills();
+    let experiments = db.list_experiments().map_err(|e| e.to_string())?;
+    let accepted_experiments = experiments
+        .iter()
+        .filter(|e| e.decision == alice_memory::ExperimentDecision::Accepted)
+        .count();
+    let observations = db
+        .experience_stats()
+        .map_err(|e| e.to_string())?
+        .total_observations;
+    // Награды соответствуют `Economy::award`: навык 40, эксперимент 25,
+    // наблюдение опыта 1.
+    let xp = (acquired_skills as u64).saturating_mul(40)
+        + (accepted_experiments as u64).saturating_mul(25)
+        + observations as u64;
+    let research_points = (accepted_experiments as u64).saturating_mul(20);
+    let development_points = (acquired_skills as u64).saturating_mul(15);
+    let level = 1 + (xp / 200) as u64;
+    let xp_to_next = 200 - (xp % 200);
+
     Ok(serde_json::json!({
         "overall": snap.overall,
-        "acquiredSkills": snap.acquired_skills(),
+        "acquiredSkills": acquired_skills,
+        "economy": {
+            "xp": xp,
+            "researchPoints": research_points,
+            "developmentPoints": development_points,
+            "level": level,
+            "xpToNext": xp_to_next,
+            "observations": observations,
+        },
         "dimensions": snap.dimensions.iter().map(|d| serde_json::json!({
             "dimension": d.dimension.as_str(),
             "value": d.value,

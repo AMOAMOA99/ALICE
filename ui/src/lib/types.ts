@@ -44,6 +44,16 @@ export interface EvolutionSnapshot {
   skills: EvolutionSkill[];
   quests: EvolutionQuest[];
   acquiredSkills: number;
+  economy: EvolutionEconomy;
+}
+
+export interface EvolutionEconomy {
+  xp: number;
+  researchPoints: number;
+  developmentPoints: number;
+  level: number;
+  xpToNext: number;
+  observations: number;
 }
 
 export type Status =

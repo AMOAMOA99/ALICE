@@ -1781,13 +1781,48 @@ export function LearningPage({ state }: { state: SystemState | null }) {
           <>
             <div className="metrics-pair metrics-pair--big">
               <div>
-                <span className="value">{Math.round(evolution.overall * 100)}%</span>
-                <span className="label">Общий прогресс</span>
+                <span className="value">{evolution.economy.level}</span>
+                <span className="label">Уровень</span>
               </div>
               <div>
                 <span className="value">{evolution.acquiredSkills}</span>
                 <span className="label">Навыков освоено</span>
               </div>
+              <div>
+                <span className="value">{evolution.economy.researchPoints}</span>
+                <span className="label">Очки исследования</span>
+              </div>
+              <div>
+                <span className="value">{evolution.economy.developmentPoints}</span>
+                <span className="label">Очки развития</span>
+              </div>
+            </div>
+
+            <div className="evolution-xp">
+              <div className="evolution-xp__labels">
+                <span>Опыт</span>
+                <span className="mono">
+                  {evolution.economy.xp} / {evolution.economy.xp + evolution.economy.xpToNext}
+                </span>
+              </div>
+              <div className="evolution-xp__track">
+                <div
+                  className="evolution-xp__fill"
+                  style={{
+                    width: `${
+                      (evolution.economy.xp /
+                        (evolution.economy.xp + evolution.economy.xpToNext)) *
+                      100
+                    }%`,
+                  }}
+                />
+              </div>
+              <p className="note">
+                Опыт начисляется только за подтверждённые результаты: освоенные
+                навыки, принятые эксперименты и накопленные наблюдения. До
+                уровня {evolution.economy.level + 1} осталось{" "}
+                {evolution.economy.xpToNext} XP.
+              </p>
             </div>
 
             {evolution.dimensions.length > 0 && (
