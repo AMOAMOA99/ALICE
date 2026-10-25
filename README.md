@@ -6,13 +6,16 @@
 работают на вашей машине. Облачные вызовы не обязательны. Если функция
 недоступна, ALICE сообщает об этом, а не имитирует успех.
 
-- Техзадание: [`Promt.txt`](./Promt.txt)
 - Документация:
-  - [Проект и архитектура](docs/PROJECT.md)
-  - [План и критерии](docs/PLAN.md)
-  - [Реализация](docs/IMPLEMENTATION.md)
-  - [Статус и проверенные метрики](docs/STATUS.md)
-  - [Решения (ADR)](docs/DECISIONS.md)
+  - [Мастер-план v2](docs/MASTER_PLAN.md) — единый согласованный план (заменяет старые MASTER_PLAN/PLAN/STATUS/DECISIONS)
+  - [Архитектурный аудит](docs/AUDIT.md) — вердикт, риски, противоречия, диагностика ядра
+  - [Архитектура](docs/ARCHITECTURE.md) — целевые крейты, инварианты, runtime view
+  - [Правки](docs/FIXES.md), [Оптимизации](docs/OPTIMIZATIONS.md)
+  - [Модели и цензура](docs/MODELS.md), [Аналоги и практики](docs/BENCHMARKING.md)
+  - [Продукт и интерфейс](docs/PRODUCT.md), [Новые идеи и граф знаний](docs/IDEAS.md)
+  - [Спецификации](docs/SPECS.md), [План внедрения](docs/PLAN.md)
+  - [Проект и архитектура](docs/PROJECT.md), [Реализация](docs/IMPLEMENTATION.md)
+  - [Интерактивная версия аудита](docs/audit-v2/index.html)
 
 Версия: **0.12.0**.
 
@@ -33,6 +36,13 @@
   ввод `SendInput`, Permission Engine, проверка «до/после» и OPAV-цикл.
 - **Память и обучение**: SQLite + FTS5, история изменений, навыки с версиями,
   эксперименты и откат; hashing-поиск без нейромодели.
+- **Автономное обучение (этап 19)**: реестр локальных источников и их
+  индексация (`learning_sources`/`learning_index_source`), подстрочный поиск по
+  фрагментам (`learning_search`), подтягивание релевантных фрагментов в диалог
+  (`augment_with_learning`, RAG), обучение на опыте
+  (`learning_experience`), планировщик простоя (`learning_idle_maintenance`),
+  динамические специализации и квест-движок; эволюция навыков с RPG-экономикой
+  (уровень, опыт, очки).
 - **Sentinel**: история событий с квотами, корреляция, целостность файлов,
   уровни реакции; Defender отображается read-only.
 - **Ресурсы**: профили Eco / Balanced / Performance / Adaptive, бюджеты VRAM,

@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>A.L.I.C.E. — архитектурный аудит и план улучшений</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <div>
+          <h1>A.L.I.C.E. — архитектурный аудит</h1>
+          <p class="sub">Сводная документация · план улучшений и оптимизаций · rev 2</p>
+        </div>
+      </div>
+      <nav class="tabs" id="tabs" aria-label="Разделы"></nav>
+    </div>
+  </header>
+
+  <main id="app" class="container"></main>
+
+  <footer class="footer">
+    <span>Сформировано на основе ревью MASTER_PLAN / PLAN / PROJECT / STATUS / DECISIONS</span>
+    <button id="export-json" class="btn ghost">Экспорт JSON</button>
+    <button id="export-csv" class="btn ghost">Экспорт CSV</button>
+  </footer>
+
+  <script type="module" src="src/app.js"></script>
+</body>
+</html>
