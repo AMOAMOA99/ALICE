@@ -22,7 +22,7 @@
 | Матрица с половинным весом частичного | **51,4 %** (34,5/69, без гейтов) |
 | Полный `cargo test --workspace --offline` (2026-10-25) | **942 passed, 0 failed**, 70 прогонов `ok` |
 | Lib-регрессия 18 крейтов (историческая) | **583 passed, 0 failed, 4 ignored** |
-| Vitest | **35/35**, 9 файлов |
+| Vitest | **38/38**, 10 файлов |
 
 ## 2. Что работает
 
@@ -568,7 +568,7 @@ integration- и doc-тесты всех членов workspace. Ignored — ру
     проиндексированным фрагментам (+ тест); команда `learning_search`; метод
     `bridge.learningSearch` в UI. Факт: `cargo test -p alice-memory --lib` —
     85/85 (+1 ignored), parity — 4/4, полный workspace — 942 passed, 0 failed,
-    vitest — 35/35, clippy на изменённых крейтах чисто.
+    vitest — 38/38, clippy на изменённых крейтах чисто.
 
 ### Пакет готовности к гейту X (этап 13)
 
