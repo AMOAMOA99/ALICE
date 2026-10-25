@@ -1814,6 +1814,26 @@ fn learning_search(
         .collect())
 }
 
+/// Сводка по накопленному опыту (этап 19).
+///
+/// Возвращает самые частые паттерны и общую статистику (итого, разбивка по
+/// классам). Данные собираются через `record_experience` и хранятся в таблице
+/// `learning_experience`.
+fn learning_experience(
+    desktop: &Arc<Desktop>,
+    limit: Option<usize>,
+) -> Result<serde_json::Value, String> {
+    let db = alice_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let summary = db
+        .experience_summary(limit.unwrap_or(50))
+        .map_err(|e| e.to_string())?;
+    let stats = db.experience_stats().map_err(|e| e.to_string())?;
+    Ok(serde_json::json!({
+        "patterns": summary,
+        "stats": stats,
+    }))
+}
+
 /// Перевести навык: `test` → Tested, `approve` → Approved, `disable` → Disabled.
 ///
 /// Одобрение возможно только из `Tested` и только для полного навыка.

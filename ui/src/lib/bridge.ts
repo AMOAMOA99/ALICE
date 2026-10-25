@@ -12,6 +12,7 @@ import type {
   LearningSource,
   SourceIndexReport,
   LearningChunk,
+  ExperienceSummary,
   SpeechAudio,
   Transcription,
   SystemState,
@@ -193,6 +194,8 @@ export const bridge = {
     call<SourceIndexReport>("learning_index_source", { id, maxBytes }),
   learningSearch: (query: string, limit?: number): Promise<LearningChunk[]> =>
     call<LearningChunk[]>("learning_search", { query, limit }),
+  learningExperience: (limit?: number): Promise<ExperienceSummary> =>
+    call<ExperienceSummary>("learning_experience", limit ? { limit } : {}),
   memoryExportJson: (): Promise<string> => call<string>("memory_export_json"),
   mediaNowPlaying: (): Promise<MediaNowPlaying | null> =>
     call<MediaNowPlaying | null>("media_now_playing"),

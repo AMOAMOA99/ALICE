@@ -447,6 +447,30 @@ export interface LearningChunk {
   createdAtMs: number;
 }
 
+/** Запись накопленного опыта: устойчивый паттерн и число повторений. */
+export interface ExperienceRecord {
+  id: number;
+  kind: string;
+  key: string;
+  summary: string;
+  count: number;
+  firstSeenMs: number;
+  lastSeenMs: number;
+}
+
+/** Сводка по опыту. */
+export interface ExperienceStats {
+  totalObservations: number;
+  totalPatterns: number;
+  byKind: Array<{ kind: string; patterns: number; observations: number }>;
+}
+
+/** Ответ команды `learning_experience`. */
+export interface ExperienceSummary {
+  patterns: ExperienceRecord[];
+  stats: ExperienceStats;
+}
+
 export interface Telemetry {
   cpuRatio: number;
   cpuCores: number;

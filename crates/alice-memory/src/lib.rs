@@ -34,6 +34,7 @@ pub mod evaluation;
 pub mod evolution;
 pub mod evolution_lab;
 pub mod evolution_query;
+pub mod experience;
 pub mod learning;
 pub mod long_term;
 pub mod management;
@@ -50,6 +51,7 @@ pub use corrections::{
 };
 pub use db::{now_millis, DbError, Domain, MemoryDb, MAX_BACKUPS, SCHEMA_VERSION};
 pub use evaluation::{ControlCase, Evaluation, RollbackOutcome, VersionComparison};
+pub use experience::{ExperienceRecord, ExperienceStats, KindCount};
 pub use learning::{
     Experiment, ExperimentDecision, LearningChunk, LearningSource, QualityRecord, Skill,
     SkillStatus, SourceIndexReport, TrainingCandidate, Trust,

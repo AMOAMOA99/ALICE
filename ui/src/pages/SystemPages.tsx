@@ -58,6 +58,7 @@ import type {
   UpdateCheck,
   UpdateInstall,
   LearningChunk,
+  ExperienceSummary,
 } from "../lib/types";
 import { Panel, StatusPill } from "../components/Panel";
 import { UnavailablePage } from "../components/UnavailableCard";
@@ -2288,6 +2289,7 @@ export function LearningPage({ state }: { state: SystemState | null }) {
         </Panel>
 
         <SourcesPanel onChanged={loadLearning} />
+        <ExperiencePanel />
       </div>
 
       <Panel title="Границы раздела" icon={<Brain size={16} />}>
@@ -2654,6 +2656,65 @@ const TRUST_LABEL: Record<LearningSource["trust"], string> = {
   hypothesis: "Гипотеза",
   inference: "Вывод",
 };
+
+/** Обучение на опыте: повторяющиеся паттерны и статистика. */
+function ExperiencePanel() {
+  const [data, setData] = useState<ExperienceSummary | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(() => {
+    if (!hasCore()) {
+      setError("Оболочка Electron не запущена: опыт недоступен.");
+      return;
+    }
+    bridge
+      .learningExperience(20)
+      .then(setData)
+      .catch((cause) => setError(messageOf(cause)));
+  }, []);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  return (
+    <Panel title="Опыт" icon={<Brain size={16} />}>
+      {error ? <p className="note">{error}</p> : null}
+      {data ? (
+        <>
+          <ul className="facts">
+            <li>
+              <span>Паттернов</span>
+              <strong>{data.stats.totalPatterns}</strong>
+            </li>
+            <li>
+              <span>Наблюдений</span>
+              <strong>{data.stats.totalObservations}</strong>
+            </li>
+          </ul>
+          {data.patterns.length === 0 ? (
+            <p className="note">
+              Опыт ещё не накоплен: повторяющиеся действия появятся здесь.
+            </p>
+          ) : (
+            <ul className="chunk-results">
+              {data.patterns.map((pattern) => (
+                <li key={`${pattern.kind}-${pattern.key}`}>
+                  <span className="mono muted">
+                    {pattern.kind} · ×{pattern.count}
+                  </span>
+                  <p>{pattern.summary}</p>
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      ) : !error ? (
+        <p className="note">Читаю опыт…</p>
+      ) : null}
+    </Panel>
+  );
+}
 
 export function MailPage() {  return (
     <UnavailablePage

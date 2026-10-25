@@ -16,7 +16,7 @@ use std::time::Duration;
 use rusqlite::{Connection, OptionalExtension};
 
 /// Текущая версия схемы (последняя применённая миграция).
-pub const SCHEMA_VERSION: i64 = 7;
+pub const SCHEMA_VERSION: i64 = 8;
 
 /// Сколько резервных копий хранится (старые вытесняются).
 pub const MAX_BACKUPS: usize = 5;
@@ -392,6 +392,28 @@ CREATE TABLE IF NOT EXISTS evolution_quests (
     created_at_ms    INTEGER NOT NULL,
     updated_at_ms    INTEGER NOT NULL
 );
+"#,
+        },
+        Migration {
+            version: 8,
+            sql: r#"
+-- Обучение на опыте: повторяющиеся наблюдения (этап 19).
+-- `kind` — класс: task (задача), task_sequence (последовательность),
+-- error (ошибка), strategy (стратегия). `key` — нормализованный ключ
+-- паттерна, по которому ведётся дедупликация и счёт повторений.
+CREATE TABLE IF NOT EXISTS learning_experience (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind           TEXT NOT NULL,
+    key            TEXT NOT NULL,
+    summary        TEXT NOT NULL,
+    count          INTEGER NOT NULL DEFAULT 1,
+    first_seen_ms  INTEGER NOT NULL,
+    last_seen_ms   INTEGER NOT NULL,
+    UNIQUE(kind, key)
+);
+
+CREATE INDEX IF NOT EXISTS learning_experience_kind
+    ON learning_experience(kind, count);
 "#,
         },
     ]
