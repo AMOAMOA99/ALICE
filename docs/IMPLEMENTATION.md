@@ -59,7 +59,7 @@ Workspace: 20 крейтов + `apps/core-daemon` (воспроизводимо�
 | `alice-services` | DI-контейнер служб |
 | `apps/electron` | Electron-оболочка: main, sandbox-preload, IPC-контракт; ядро отдельным процессом |
 | `apps/core-daemon` | Процесс ядра: JSON-RPC 2.0 по stdio, общий `dispatch` |
-| `alice-desktop-core` | Состояние оболочки и 46 команд без Electron (этап 13 + 18) |
+| `alice-desktop-core` | Состояние оболочки и 50 команд без Electron (этап 13 + 18) |
 
 Правило зависимостей: только вниз по слоям, без циклов. `ui → runtime → {ai,
 autonomy, memory, resources, tools, core}`; обратных зависимостей нет.
@@ -71,7 +71,7 @@ autonomy, memory, resources, tools, core}`; обратных зависимос�
 `null`; ошибка — `{ "ok": false, "error": "..." }`.
 
 Единый `dispatch` из `alice-desktop-core` используется обоими процессами:
-`apps/core-daemon` (JSON-RPC по stdio) и Electron IPC. Набор (46 команд) —
+`apps/core-daemon` (JSON-RPC по stdio) и Electron IPC. Набор (50 команд) —
 белый список IPC в `apps/electron/src/core-contract.ts`; renderer не может вызвать
 ничего вне его.
 
@@ -113,7 +113,7 @@ autonomy, memory, resources, tools, core}`; обратных зависимос�
 `alice-core-daemon`; Electron не запускает Rust внутри себя.
 
 - `crates/alice-desktop-core` — состояние `Desktop`, снимки, голос, память,
-  Sentinel, обучение, медиа и погода; 46 команд, аргументы `camelCase`.
+  Sentinel, обучение, медиа и погода; 50 команд, аргументы `camelCase`.
 - `apps/core-daemon` — JSON-RPC 2.0 поверх stdio: одна строка — запрос, одна
   строка — ответ; в stdout только протокол, диагностика в stderr. Запросы
   выполняются параллельно; при закрытии stdin ядро дожидается ответов и
@@ -152,7 +152,7 @@ autonomy, memory, resources, tools, core}`; обратных зависимос�
   падает, если страница пуста или показала `.notice--error`. В отчёт входит
   `shell: {tray, shortcut, notifications}` и `walk: {pages, failures}`.
 - `apps/core-daemon/tests/parity.rs` — паритет команд: поднимает настоящий
-  daemon с изолированным `LOCALAPPDATA`, проверяет все 46 команд по JSON-RPC
+  daemon с изолированным `LOCALAPPDATA`, проверяет все 50 команд по JSON-RPC
   (формы ответов, память round-trip, импорт с подтверждением, обучение, голос,
   отказ неизвестной команде и неверным аргументам). Живые `send_command` и
   `synthesize_speech` в тесте не вызываются: им нужны модель и Qwen-TTS.

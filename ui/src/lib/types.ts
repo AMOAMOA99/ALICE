@@ -437,6 +437,16 @@ export interface UpdateInstall {
   note: string | null;
 }
 
+/** Фрагмент проиндексированного источника обучения. */
+export interface LearningChunk {
+  id: number;
+  sourceId: number;
+  ordinal: number;
+  text: string;
+  checksum: string;
+  createdAtMs: number;
+}
+
 export interface Telemetry {
   cpuRatio: number;
   cpuCores: number;

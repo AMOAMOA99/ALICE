@@ -11,6 +11,7 @@ import type {
   GuardMetrics,
   LearningSource,
   SourceIndexReport,
+  LearningChunk,
   SpeechAudio,
   Transcription,
   SystemState,
@@ -190,6 +191,8 @@ export const bridge = {
   ): Promise<LearningSource> => call<LearningSource>("learning_source_set_status", { id, status }),
   learningIndexSource: (id: number, maxBytes?: number): Promise<SourceIndexReport> =>
     call<SourceIndexReport>("learning_index_source", { id, maxBytes }),
+  learningSearch: (query: string, limit?: number): Promise<LearningChunk[]> =>
+    call<LearningChunk[]>("learning_search", { query, limit }),
   memoryExportJson: (): Promise<string> => call<string>("memory_export_json"),
   mediaNowPlaying: (): Promise<MediaNowPlaying | null> =>
     call<MediaNowPlaying | null>("media_now_playing"),

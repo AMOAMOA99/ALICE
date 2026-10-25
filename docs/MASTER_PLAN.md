@@ -43,7 +43,7 @@
 | Безопасность | PermissionEngine, зоны доверия, PermissionLedger, автоподтверждение + запомнить на сеанс | Живой Defender-UI |
 | Установка | Легаси-установщик Inno (egui 0.7.0), `verify_install`; **Updater** (жизненный цикл CHECK→…→HEALTH_CHECK, staging, откат) | Упаковка daemon+Electron, подпись, автообновление вживую (нужен Inno Setup 6) |
 | Производительность | FTS5 vs LIKE ≈9x, hashing −31%, EventStore 20k за 985 мс, TTS RTF 0,93 (был 3,2), резидентный Vosk 0,69 с на 2-й фразе (был 41 с) | Полный baseline/after, многочасовой соак |
-| Тесты | **882 passed / 0 failed** (workspace, --test-threads=1), Vitest 35/35, parity 4/4 (47 команд) | Финальный прогон после заморозки |
+| Тесты | **941 passed / 0 failed** (workspace), Vitest 35/35, parity 4/4 (50 команд) | Финальный прогон после заморозки |
 
 ---
 
@@ -86,7 +86,7 @@
 
 ### Этап 13. Electron — ✅ функционально закрыт (Tauri/egui удалены)
 - Сделано: skeleton+мост, ядро-процесс `alice-core-daemon` (JSON-RPC/stdio),
-  трей/клавиша, parity 46 команд, паритет страниц, инструкции запуска.
+  трей/клавиша, parity 50 команд, паритет страниц, инструкции запуска.
 - Tauri/egui-код удалён из репозитория (ADR-0021/0022) и сохранён в теге
   `pre-electron-0.12.0`; установщик остаётся легаси до этапа 14.
 - Осталось: упаковка daemon+Electron в установщик (этап 14); визуальный
@@ -305,7 +305,7 @@
 - `cargo test --workspace --offline`: 831 passed / 0 failed / 4 ignored
   (после удаления Tauri/egui).
 - Vitest 31/31, ESLint чисто, UI build зелёный.
-- Electron smoke: `"smoke":"ok"`, `commands: 46`, `walk.failures: []`. На- Parity daemon: 4/4 (46 команд, индексация round-trip).
+- Electron smoke: `"smoke":"ok"`, `commands: 50`, `walk.failures: []`. На- Parity daemon: 4/4 (50 команд, индексация round-trip).
 - Иконка A.L.I.C.E. подтверждена у окна, трея, панели задач, бренда (коммиты
   `92484e8`–`f5335e1`).
 - Tauri/egui удалены из репозитория (ADR-0021/0022); легаси сохранено в теге

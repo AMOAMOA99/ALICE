@@ -980,6 +980,37 @@ impl MemoryDb {
         })
     }
 
+    /// Поиск по проиндексированным фрагментам источников.
+    ///
+    /// Ищет подстроку в тексте фрагментов без учёта регистра. Это простой
+    /// полнотекстовый поиск по уже проиндексированному знанию: фрагменты —
+    /// это куски текста источников, а не пользовательские заметки (для них
+    /// есть `search`/`memory_similar`). Пустой запрос возвращает пустой
+    /// список, лимит ограничен 50 элементами.
+    ///
+    /// # Errors
+    /// Ошибка SQLite.
+    pub fn search_chunks(&self, query: &str, limit: usize) -> Result<Vec<LearningChunk>, DbError> {
+        let needle = query.trim().to_lowercase();
+        if needle.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, source_id, ordinal, text, checksum, created_at_ms
+                 FROM learning_chunks
+                 WHERE lower(text) LIKE '%' || ?1 || '%'
+                 ORDER BY ordinal
+                 LIMIT ?2",
+            )?;
+            let rows = stmt.query_map(
+                rusqlite::params![needle, (limit.clamp(1, 50)) as i64],
+                chunk_from_row,
+            )?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+    }
+
     /// Проиндексировать локальный текстовый файл.
     ///
     /// Читает только локальный файл, только UTF-8, без сети и без исполнения
@@ -1281,6 +1312,47 @@ mod tests {
         assert!(db.index_source(source.id, 64 * 1024).is_err());
 
         assert!(db.remove_source(source.id).unwrap());
+    }
+
+    /// Регрессия: поиск по индексу источников находит проиндексированный
+    /// текст без учёта регистра, а пустой/пустопорожний запрос отсекается.
+    #[test]
+    fn search_chunks_finds_indexed_text_ignoring_case() {
+        let db = MemoryDb::open_in_memory().unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "alice-search-{}-{}.md",
+            std::process::id(),
+            now_millis()
+        ));
+        std::fs::write(&path, "Руководство по Word.\n\nПро VPN и подключения.\n").unwrap();
+        let uri = path.to_string_lossy().to_string();
+        let source = db
+            .add_source(&uri, "local_file", "Документы", "", Trust::Fact)
+            .unwrap();
+        db.index_source(source.id, 64 * 1024).unwrap();
+
+        let found = db.search_chunks("word", 10).unwrap();
+        assert_eq!(found.len(), 1);
+        assert!(found[0].text.contains("Word"));
+
+        // Регистр не важен.
+        let found = db.search_chunks("ПОДКЛЮЧЕНИЯ", 10).unwrap();
+        assert_eq!(found.len(), 1);
+        assert!(found[0].text.contains("подключения"));
+
+        // Пустой запрос не возвращает всё подряд.
+        assert!(db.search_chunks("", 10).unwrap().is_empty());
+        assert!(db.search_chunks("   ", 10).unwrap().is_empty());
+
+        // Несуществующая подстрока — пустой результат.
+        assert!(db.search_chunks("такого-нет", 10).unwrap().is_empty());
+
+        // Лимит обрезает; повторная индексация не дублирует фрагменты.
+        assert!(db.search_chunks("про", 1).unwrap().len() <= 1);
+        db.index_source(source.id, 64 * 1024).unwrap();
+        assert!(db.search_chunks("про", 10).unwrap().len() <= 2);
+
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

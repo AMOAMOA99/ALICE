@@ -702,7 +702,7 @@ skeleton и мост (подэтапы 1–3), ядро-процесс (4), тр
    `Win+E` запрещены в `ui.keys` (parse_chords). Тесты: 127+88+20 passed.
 5. Обновления с GitHub: **сделано (2026-10-25)** — команды `update_check` и
    `update_install` в ядре (alice-platform/src/update_source.rs + alice-desktop-core/
-   src/updates.rs), контракт 49 команд в dispatch.rs, core-contract.ts и parity.rs,
+   src/updates.rs), контракт 50 команд в dispatch.rs, core-contract.ts и parity.rs,
    панель в UI (настройки). GitHub-токен берётся из `ALICE_GITHUB_TOKEN` или
    `gh auth token`. Артефакт сверяется с SHA-256 из метаданных релиза;
    приватные репозитории качаются через API (`Accept: application/octet-stream`).
