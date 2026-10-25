@@ -1613,7 +1613,7 @@ const PLANNED_SKILLS = [
 const STAGES = [
   {
     title: "Сбор опыта",
-    note: "Только чтение существующих доменов памяти",
+    note: "Накопление паттернов из действий и источников (работает)",
   },
   {
     title: "Оценка качества",
@@ -1885,27 +1885,52 @@ export function LearningPage({ state }: { state: SystemState | null }) {
             <GraduationCap size={26} />
           </div>
           <div>
-            <h3>Обучение ещё не запускается</h3>
+            <h3>Обучение на опыте и источниках</h3>
             <p>
-              Ядро уже хранит навыки и эксперименты и не публикует навык без
-              проверки. Сбор датасета, оценка версий и откат ещё не связаны в
-              замкнутый контур.
+              Ядро накапливает опыт из выполненных действий, индексирует
+              локальные источники и подтягивает релевантные фрагменты в диалог
+              (RAG). Ниже — что уже работает.
             </p>
-            <div className="learning-lead__actions">
-              <button
-                type="button"
-                className="button button--primary"
-                disabled
-                title="Недоступно до реализации этапа 19"
-              >
-                Запустить обучение
-              </button>
-              <span className="note">
-                Кнопка станет активной только после появления оценки и отката.
-              </span>
-            </div>
           </div>
         </div>
+
+        <ul className="learning-checks">
+          <li>
+            <span className="learning-checks__mark learning-checks__mark--ok">
+              <Check size={13} />
+            </span>
+            <span>Источники обучения</span>
+            <strong>реестр + индексация</strong>
+          </li>
+          <li>
+            <span className="learning-checks__mark learning-checks__mark--ok">
+              <Check size={13} />
+            </span>
+            <span>Поиск по источникам</span>
+            <strong>learning_search</strong>
+          </li>
+          <li>
+            <span className="learning-checks__mark learning-checks__mark--ok">
+              <Check size={13} />
+            </span>
+            <span>Подтягивание в диалог</span>
+            <strong>RAG</strong>
+          </li>
+          <li>
+            <span className="learning-checks__mark learning-checks__mark--ok">
+              <Check size={13} />
+            </span>
+            <span>Обучение на опыте</span>
+            <strong>learning_experience</strong>
+          </li>
+          <li>
+            <span className="learning-checks__mark learning-checks__mark--ok">
+              <Check size={13} />
+            </span>
+            <span>Планировщик простоя</span>
+            <strong>learning_idle_maintenance</strong>
+          </li>
+        </ul>
 
         <div className="metrics-pair metrics-pair--big">
           <div>
@@ -1932,6 +1957,9 @@ export function LearningPage({ state }: { state: SystemState | null }) {
       </Panel>
 
       <div className="page-grid">
+        <SourcesPanel onChanged={loadLearning} />
+        <ExperiencePanel />
+
         <Panel
           title="Кандидаты в данные"
           icon={<Database size={16} />}
@@ -2014,7 +2042,9 @@ export function LearningPage({ state }: { state: SystemState | null }) {
                   <strong>{stage.title}</strong>
                   <span>{stage.note}</span>
                 </div>
-                <span className="learning-stages__state">не начато</span>
+                <span className="learning-stages__state">
+                  {index === 0 ? "в работе" : "не начато"}
+                </span>
               </li>
             ))}
           </ol>
@@ -2277,19 +2307,16 @@ export function LearningPage({ state }: { state: SystemState | null }) {
         <Panel title="Журнал обучения" icon={<Lock size={16} />}>
           <div className="empty empty--page">
             <Lock size={24} />
-            <strong>Записей нет</strong>
+            <strong>Журнал экспериментального цикла ещё не ведётся</strong>
             <span>
-              Обучение не запускалось, поэтому журнал пуст. Это фактическое
-              состояние, а не скрытая активность.
+              Замкнутый цикл «гипотеза → кандидат → оценка → приёмка» ещё не
+              подключён. Опыт и источники уже накапливаются и показаны выше.
             </span>
           </div>
           <p className="note">
             Состояние контура: {statusLabel(learningStatus)}.
           </p>
         </Panel>
-
-        <SourcesPanel onChanged={loadLearning} />
-        <ExperiencePanel />
       </div>
 
       <Panel title="Границы раздела" icon={<Brain size={16} />}>
