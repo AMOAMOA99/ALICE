@@ -60,6 +60,7 @@ pub const COMMANDS: &[&str] = &[
     "learning_index_source",
     "learning_search",
     "learning_experience",
+    "learning_idle_maintenance",
     "media_now_playing",
     "weather",
     "update_check",
@@ -235,6 +236,7 @@ pub async fn dispatch(desktop: &Arc<Desktop>, command: &str, args: Value) -> Res
             opt(&args, "limit")?,
         )?),
         "learning_experience" => to_json(learning_experience(desktop, opt(&args, "limit")?)?),
+        "learning_idle_maintenance" => to_json(learning_idle_maintenance(desktop)?),
         "media_now_playing" => to_json(media_now_playing()),
         "weather" => to_json(weather()),
         "update_check" => {
@@ -264,7 +266,7 @@ mod tests {
     #[test]
     fn commands_match_the_interface_contract() {
         let unique: HashSet<&str> = COMMANDS.iter().copied().collect();
-        assert_eq!(COMMANDS.len(), 51, "контракт — 51 команда");
+        assert_eq!(COMMANDS.len(), 52, "контракт — 52 команды");
         assert_eq!(unique.len(), COMMANDS.len(), "имена не повторяются");
         for name in [
             "system_state",
@@ -279,6 +281,7 @@ mod tests {
             "update_install",
             "learning_search",
             "learning_experience",
+            "learning_idle_maintenance",
         ] {
             assert!(COMMANDS.contains(&name), "нет команды {name}");
         }

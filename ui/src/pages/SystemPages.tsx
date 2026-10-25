@@ -2661,6 +2661,8 @@ const TRUST_LABEL: Record<LearningSource["trust"], string> = {
 function ExperiencePanel() {
   const [data, setData] = useState<ExperienceSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const load = useCallback(() => {
     if (!hasCore()) {
@@ -2676,6 +2678,24 @@ function ExperiencePanel() {
   useEffect(() => {
     load();
   }, [load]);
+
+  const runMaintenance = async () => {
+    if (!hasCore()) {
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await bridge.learningIdleMaintenance();
+      setNotice(`Записано паттернов: ${result.writtenPatterns}.`);
+      setData(await bridge.learningExperience(20));
+    } catch (cause) {
+      setError(messageOf(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
     <Panel title="Опыт" icon={<Brain size={16} />}>
@@ -2708,6 +2728,18 @@ function ExperiencePanel() {
               ))}
             </ul>
           )}
+          <div className="permission-log__actions">
+            <button
+              type="button"
+              className="button"
+              disabled={busy}
+              onClick={() => void runMaintenance()}
+            >
+              <RefreshCw size={13} />{" "}
+              {busy ? "Анализ…" : "Анализировать историю"}
+            </button>
+            {notice ? <span className="note">{notice}</span> : null}
+          </div>
         </>
       ) : !error ? (
         <p className="note">Читаю опыт…</p>

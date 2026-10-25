@@ -1,4 +1,4 @@
-//! Паритет команд: каждая из 51 команды доступна через процесс ядра.
+//! Паритет команд: каждая из 52 команд доступна через процесс ядра.
 //!
 //! Тест поднимает настоящий `alice-core-daemon` с изолированным `LOCALAPPDATA`
 //! и проверяет JSON-контракт: те же имена, те же аргументы `camelCase`, те же
@@ -130,10 +130,10 @@ fn array_len(value: &Value) -> usize {
 fn every_command_answers_over_json_rpc() {
     let mut daemon = Daemon::start();
 
-    // Служебный статус: ровно 51 команда.
+    // Служебный статус: ровно 52 команды.
     let status = daemon.ok("core_status", json!({}));
     assert_eq!(status["state"], "ready");
-    assert_eq!(array_len(&status["commands"]), 51);
+    assert_eq!(array_len(&status["commands"]), 52);
     assert_eq!(status["version"], env!("CARGO_PKG_VERSION"));
 
     // Снимки и журналы.
@@ -353,6 +353,10 @@ fn memory_commands_round_trip_on_isolated_storage() {
     let experience = daemon.ok("learning_experience", json!({}));
     assert!(experience["patterns"].is_array());
     assert!(experience["stats"]["totalPatterns"].is_number());
+    // Планировщик простоя: возвращает сводку и число записанных паттернов.
+    let maintenance = daemon.ok("learning_idle_maintenance", json!({}));
+    assert!(maintenance["writtenPatterns"].is_number());
+    assert!(maintenance["stats"]["totalPatterns"].is_number());
     let reset = daemon.ok(
         "learning_source_set_status",
         json!({ "id": source_id, "status": "registered" }),

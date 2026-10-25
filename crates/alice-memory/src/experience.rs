@@ -178,6 +178,35 @@ impl MemoryDb {
             })
         })
     }
+
+    /// Перенести повторяющиеся задачи из истории в опыт.
+    ///
+    /// Читает последние `limit` записей `task_history` и записывает те, чьи
+    /// `summary` встречаются больше одного раза, как паттерны опыта
+    /// (kind = `task`). Это «планировщик простоя»: когда система простаивает,
+    /// она оглядывается на то, что делала часто, и накапливает это в опыте.
+    /// Возвращает число записанных (обновлённых) паттернов.
+    ///
+    /// # Errors
+    /// Ошибка SQLite.
+    pub fn learn_from_task_history(&self, limit: usize) -> Result<usize, crate::db::DbError> {
+        let tasks = self.task_history(limit.clamp(1, 500))?;
+        let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        for task in &tasks {
+            let summary = task.summary.trim();
+            if !summary.is_empty() {
+                *counts.entry(summary.to_string()).or_insert(0) += 1;
+            }
+        }
+        let mut written = 0;
+        for (summary, count) in counts {
+            if count >= 2 {
+                self.record_experience("task", &summary, &summary)?;
+                written += 1;
+            }
+        }
+        Ok(written)
+    }
 }
 
 #[cfg(test)]
@@ -214,6 +243,38 @@ mod tests {
         assert_eq!(stats.total_patterns, 2);
         assert_eq!(stats.total_observations, 3);
         assert_eq!(stats.by_kind.len(), 2);
+    }
+
+    #[test]
+    fn repeated_tasks_are_learnt_from_history() {
+        let db = MemoryDb::open_in_memory().unwrap();
+        // История задач: одна повторена дважды, другая — один раз.
+        db.record_task("t1", "user", "открыть почту", "completed")
+            .unwrap();
+        db.record_task("t2", "user", "открыть почту", "completed")
+            .unwrap();
+        db.record_task("t3", "user", "почистить диск", "completed")
+            .unwrap();
+
+        let written = db.learn_from_task_history(100).unwrap();
+        assert_eq!(written, 1, "записана только повторяющаяся задача");
+
+        let summary = db.experience_summary(50).unwrap();
+        assert_eq!(summary.len(), 1);
+        assert_eq!(summary[0].kind, "task");
+        assert!(summary[0].summary.contains("почту"));
+        assert!(summary[0].count >= 1);
+    }
+
+    #[test]
+    fn no_repeats_means_nothing_learnt() {
+        let db = MemoryDb::open_in_memory().unwrap();
+        db.record_task("t1", "user", "один раз", "completed")
+            .unwrap();
+        db.record_task("t2", "user", "другой раз", "completed")
+            .unwrap();
+        assert_eq!(db.learn_from_task_history(100).unwrap(), 0);
+        assert_eq!(db.experience_stats().unwrap().total_patterns, 0);
     }
 
     #[test]

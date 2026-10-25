@@ -1839,6 +1839,20 @@ fn learning_experience(
     }))
 }
 
+/// Планировщик простоя: перенести повторяющиеся задачи из истории в опыт.
+///
+/// Запускается вручную или по таймеру в простое; возвращает число записанных
+/// паттернов и текущую сводку опыта.
+fn learning_idle_maintenance(desktop: &Arc<Desktop>) -> Result<serde_json::Value, String> {
+    let db = alice_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let written = db.learn_from_task_history(500).map_err(|e| e.to_string())?;
+    let stats = db.experience_stats().map_err(|e| e.to_string())?;
+    Ok(serde_json::json!({
+        "writtenPatterns": written,
+        "stats": stats,
+    }))
+}
+
 /// Перевести навык: `test` → Tested, `approve` → Approved, `disable` → Disabled.
 ///
 /// Одобрение возможно только из `Tested` и только для полного навыка.

@@ -20,7 +20,7 @@
 | Матрица `dop_inst`, строго V | **25,0 %** (18/72) |
 | Матрица V + I | **30,6 %** (22/72) |
 | Матрица с половинным весом частичного | **51,4 %** (34,5/69, без гейтов) |
-| Полный `cargo test --workspace --offline` (2026-10-25) | **947 passed, 0 failed**, 70 прогонов `ok` |
+| Полный `cargo test --workspace --offline` (2026-10-25) | **949 passed, 0 failed**, 70 прогонов `ok` |
 | Lib-регрессия 18 крейтов (историческая) | **583 passed, 0 failed, 4 ignored** |
 | Vitest | **38/38**, 10 файлов |
 
@@ -310,7 +310,7 @@ integration- и doc-тесты всех членов workspace. Ignored — ру
 - `DOP_INST_AUDIT`: 57 наборов, **673 passed, 1 failed, 1 ignored**.
 
 Эти цифры исторические и не являются текущим подтверждением. Актуальный полный
-прогон — **947 passed, 0 failed** (раздел 4.1.1).
+прогон — **949 passed, 0 failed** (раздел 4.1.1).
 `alice-ui::ui_criteria::navigation_buttons_really_switch_screens` — ручной
 `#[ignore]` (зависит от окружения), не failed.
 
@@ -569,7 +569,7 @@ integration- и doc-тесты всех членов workspace. Ignored — ру
     растёт). `alice-memory::search_chunks` — подстрочный поиск по
     проиндексированным фрагментам (+ тест); команда `learning_search`; метод
     `bridge.learningSearch` в UI. Факт: `cargo test -p alice-memory --lib` —
-    85/85 (+1 ignored), parity — 4/4, полный workspace — 947 passed, 0 failed,
+    85/85 (+1 ignored), parity — 4/4, полный workspace — 949 passed, 0 failed,
     vitest — 38/38, clippy на изменённых крейтах чисто.
 36. **Подтягивание обучения в диалог (этап 19, RAG):** `agent::augment_with_learning`
     открывает локальную память, ищет по тексту просьбы релевантные фрагменты
@@ -586,15 +586,20 @@ integration- и doc-тесты всех членов workspace. Ignored — ру
     (топ по частоте) и `experience_stats` (итого, разбивка по классам). Команда
     `learning_experience` (контракт 50 → 51); панель «Опыт» в разделе
     «Обучение» (статистика + топ паттернов). Защита: пустые `kind`/`key`
-    отклоняются. Полный workspace — 947 passed, 0 failed; vitest — 38/38;
-    parity — 4/4 (51 команда).
+    отклоняются. Полный workspace — 949 passed, 0 failed; vitest — 38/38;
+    parity — 4/4 (52 команды).
 38. **Связка диалога с опытом:** `send_command` после успешного ответа с
     выполненными действиями фиксирует их как паттерны опыта
     (`record_experience_for_actions` → `experience_patterns_from_actions`):
     последовательность инструментов (kind `task_sequence`) и каждый
     уникальный инструмент (kind `tool`). Best-effort: ошибка записи не влияет
-    на ответ. Тест `actions_are_normalized_into_experience_patterns` (+1);
-    полный workspace — 947 passed, 0 failed.
+    на ответ. Тест `actions_are_normalized_into_experience_patterns` (+1).
+39. **Планировщик простоя (этап 19):** `MemoryDb::learn_from_task_history` —
+    читает последние записи `task_history` и записывает повторяющиеся (встречены
+    ≥ 2 раз) задачи как паттерны опыта (kind `task`). Команда
+    `learning_idle_maintenance` (контракт 51 → 52); кнопка «Анализировать
+    историю» в панели «Опыт». Тесты +2 (90 memory); полный workspace — 949
+    passed, 0 failed.
 
 ### Пакет готовности к гейту X (этап 13)
 

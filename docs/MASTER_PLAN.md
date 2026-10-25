@@ -43,7 +43,7 @@
 | Безопасность | PermissionEngine, зоны доверия, PermissionLedger, автоподтверждение + запомнить на сеанс | Живой Defender-UI |
 | Установка | Легаси-установщик Inno (egui 0.7.0), `verify_install`; **Updater** (жизненный цикл CHECK→…→HEALTH_CHECK, staging, откат) | Упаковка daemon+Electron, подпись, автообновление вживую (нужен Inno Setup 6) |
 | Производительность | FTS5 vs LIKE ≈9x, hashing −31%, EventStore 20k за 985 мс, TTS RTF 0,93 (был 3,2), резидентный Vosk 0,69 с на 2-й фразе (был 41 с) | Полный baseline/after, многочасовой соак |
-| Тесты | **947 passed / 0 failed** (workspace), Vitest 38/38, parity 4/4 (51 команда) | Финальный прогон после заморозки |
+| Тесты | **949 passed / 0 failed** (workspace), Vitest 38/38, parity 4/4 (52 команды) | Финальный прогон после заморозки |
 
 ---
 
@@ -311,8 +311,8 @@
 
 ## 9. Что проверено к этому срезу (кратко)
 
-- `cargo test --workspace`: **947 passed / 0 failed** (70 прогонов `ok`); parity
-  daemon 4/4 (51 команда).
+- `cargo test --workspace`: **949 passed / 0 failed** (70 прогонов `ok`); parity
+  daemon 4/4 (52 команды).
 - Vitest 38/38, UI build зелёный.
 - Electron smoke: `"smoke":"ok"`, `commands: 50`, `walk.failures: []`.
 - Иконка A.L.I.C.E. подтверждена у окна, трея, панели задач, бренда (коммиты

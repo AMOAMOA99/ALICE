@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
   learningSources: vi.fn(),
   learningSearch: vi.fn(),
   learningExperience: vi.fn(),
+  learningIdleMaintenance: vi.fn(),
   learningSourceAdd: vi.fn(),
   learningSourceRemove: vi.fn(),
   learningSourceSetStatus: vi.fn(),
@@ -50,6 +51,10 @@ beforeEach(() => {
   });
   mocks.learningExperience.mockResolvedValue({
     patterns: [],
+    stats: { totalObservations: 0, totalPatterns: 0, byKind: [] },
+  });
+  mocks.learningIdleMaintenance.mockResolvedValue({
+    writtenPatterns: 0,
     stats: { totalObservations: 0, totalPatterns: 0, byKind: [] },
   });
 });
