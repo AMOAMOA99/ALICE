@@ -78,6 +78,7 @@ export function Sidebar({ current, onNavigate, coreStatus, version }: SidebarPro
 function labelFor(status: Status): string {
   switch (status) {
     case "ready":
+    case "available":
       return "готово";
     case "degraded":
       return "ограничено";

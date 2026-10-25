@@ -32,6 +32,7 @@ import {
 } from "../lib/format";
 import type {
   AppEvent,
+  Status,
   SystemState,
   TasksSnapshot,
   Telemetry,
@@ -582,7 +583,7 @@ export function CommandCenter({
 }
 
 function visualFor(
-  core: SystemState["core"]["status"],
+  core: Status,
   chatBusy: boolean,
   voice: VoiceController,
   taskRunning: boolean,
@@ -617,6 +618,7 @@ function visualFor(
   }
   switch (core) {
     case "ready":
+    case "available":
       return "idle";
     case "degraded":
     case "unavailable":
