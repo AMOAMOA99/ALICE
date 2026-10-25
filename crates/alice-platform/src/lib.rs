@@ -57,6 +57,7 @@ pub mod platform;
 pub mod remote;
 pub mod screen;
 pub mod speech;
+pub mod update_source;
 pub mod updater;
 pub mod sysinfo_adapters;
 pub mod traits;

@@ -18,8 +18,8 @@
 #   powershell -ExecutionPolicy Bypass -File scripts\fetch_runtime.ps1 -VoskModel ru-0.42
 
 param(
-    [ValidateSet("qwen3-4b", "qwen3-1.7b", "qwen2.5-1.5b")]
-    [string]$Model = "qwen3-4b",
+    [ValidateSet("qwen3.5-9b", "qwen3.5-4b", "qwen3-4b", "qwen3-1.7b", "qwen2.5-1.5b")]
+    [string]$Model = "qwen3.5-9b",
     # Русская модель Vosk: крупные точнее, но весят больше (см. $voskModels).
     [ValidateSet("small-ru-0.22", "ru-0.22", "ru-0.42")]
     [string]$VoskModel = "small-ru-0.22",
@@ -39,6 +39,16 @@ New-Item -ItemType Directory -Force -Path $Root | Out-Null
 
 $python = "python"
 $models = @{
+    "qwen3.5-9b"   = @{
+        File = "Qwen3.5-9B-Q4_K_M.gguf"
+        Url  = "https://modelscope.cn/models/unsloth/Qwen3.5-9B-GGUF/resolve/master/Qwen3.5-9B-Q4_K_M.gguf"
+        Size = 5680522464
+    }
+    "qwen3.5-4b"   = @{
+        File = "Qwen3.5-4B-Q4_K_M.gguf"
+        Url  = "https://modelscope.cn/models/unsloth/Qwen3.5-4B-GGUF/resolve/master/Qwen3.5-4B-Q4_K_M.gguf"
+        Size = 0
+    }
     "qwen3-4b"     = @{
         File = "Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
         Url  = "https://modelscope.cn/models/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/master/Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
@@ -113,6 +123,9 @@ Write-Step "Проверка окружения"
 
 $checks = [ordered]@{}
 $checks["llama-server"] = Test-Path (Join-Path $Root "cpu\llama-server.exe")
+# CUDA-бэкенд: на NVIDIA он в разы быстрее Vulkan (замерено 2026-10-25:
+# 212 tok/s против 9,7 tok/s на prompt processing для Qwen3.5-9B).
+$checks["llama-server CUDA"] = Test-Path (Join-Path $Root "cuda\llama-server.exe")
 $checks["модель $Model"] = Test-Path (Join-Path $Root "models\$($models[$Model].File)")
 $checks["Vosk libvosk"] = Test-Path (Join-Path $Root "vosk\wheel\vosk\libvosk.dll")
 $checks["Vosk модель $VoskModel"] = Test-Path (Join-Path $Root "vosk\$($voskModel.Dir)")
@@ -167,6 +180,45 @@ if (-not $checks["llama-server"]) {
         if (Test-Path $zip) {
             Expand-Archive -Path $zip -DestinationPath (Join-Path $Root "cpu") -Force
             Write-Host "  распаковано в cpu\" -ForegroundColor Green
+        }
+    }
+}
+
+if (-not $checks["llama-server CUDA"]) {
+    Write-Step "llama.cpp (CUDA)"
+    # CUDA-сборка лежит только в ночных сборках: релиз содержит исходники.
+    # На ночной сборке prompt processing в ~22 раза быстрее, чем на Vulkan.
+    $nightly = $null
+    try {
+        $releases = Invoke-RestMethod -Uri "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=5" -TimeoutSec 60
+        $nightly = $releases | Where-Object { $_.tag_name -match '^b\d+$' } | Select-Object -First 1
+    } catch {
+        Write-Host "  не удалось получить список сборок: $($_.Exception.Message)" -ForegroundColor Yellow
+    }
+    if (-not $nightly) {
+        Write-Host "  ночная сборка не найдена; поставьте llama.cpp CUDA вручную в $Root\cuda" -ForegroundColor Yellow
+    } else {
+        $base = "https://github.com/ggml-org/llama.cpp/releases/download/$($nightly.tag_name)"
+        $cudaDir = Join-Path $Root "cuda"
+        New-Item -ItemType Directory -Force -Path $cudaDir | Out-Null
+        # Основная сборка и cudart (cublas) — два разных архива.
+        $binAsset = $nightly.assets | Where-Object { $_.name -match 'win-cuda-12\.4-x64\.zip$' -and $_.name -notmatch 'cudart' } | Select-Object -First 1
+        $cudartAsset = $nightly.assets | Where-Object { $_.name -match 'cudart.*win-cuda-12\.4-x64\.zip$' } | Select-Object -First 1
+        if ($binAsset) {
+            $zip = Join-Path $Root "llama-cuda.zip"
+            if (Get-Remote $binAsset.browser_download_url $zip 0) {
+                Expand-Archive -Path $zip -DestinationPath $cudaDir -Force
+                Write-Host "  распаковано в cuda\" -ForegroundColor Green
+            }
+        } else {
+            Write-Host "  архив CUDA не найден в $($nightly.tag_name)" -ForegroundColor Yellow
+        }
+        if ($cudartAsset) {
+            $zip = Join-Path $Root "cudart-cuda.zip"
+            if (Get-Remote $cudartAsset.browser_download_url $zip 0) {
+                Expand-Archive -Path $zip -DestinationPath $cudaDir -Force
+                Write-Host "  cudart (cublas) распакован в cuda\" -ForegroundColor Green
+            }
         }
     }
 }

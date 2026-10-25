@@ -8,14 +8,31 @@
 #   powershell -ExecutionPolicy Bypass -File scripts\fetch_model.ps1 -Model qwen3-1.7b
 
 param(
-    [ValidateSet("qwen3-8b", "qwen3-4b", "qwen3-1.7b", "qwen2.5-1.5b")]
-    [string]$Model = "qwen3-8b",
+    [ValidateSet("qwen3.5-9b", "qwen3.5-4b", "qwen3-8b", "qwen3-4b", "qwen3-1.7b", "qwen2.5-1.5b")]
+    [string]$Model = "qwen3.5-9b",
     [string]$Destination
 )
 
 $ErrorActionPreference = "Stop"
 
 $models = @{
+    # Qwen3.5-9B — целевая модель диалога. 5,29 ГиБ Q4_K_M, архитектура qwen35,
+    # контекст 262k (фактически используется 4k — см. context_limit в local.rs).
+    "qwen3.5-9b"   = @{
+        File = "Qwen3.5-9B-Q4_K_M.gguf"
+        Url  = "https://modelscope.cn/models/unsloth/Qwen3.5-9B-GGUF/resolve/master/Qwen3.5-9B-Q4_K_M.gguf"
+        UrlAlt = "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-Q4_K_M.gguf"
+        Size = 5680522464
+    }
+    # Draft-модель для speculative decoding: 4B того же семейства, общий словарь.
+    # ВАЖНО: общий словарь обязателен — Qwen3-4B не подходит, у него другой
+    # токенизатор, и llama.cpp откажется строить draft-дерево.
+    "qwen3.5-4b"   = @{
+        File = "Qwen3.5-4B-Q4_K_M.gguf"
+        Url  = "https://modelscope.cn/models/unsloth/Qwen3.5-4B-GGUF/resolve/master/Qwen3.5-4B-Q4_K_M.gguf"
+        UrlAlt = "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf"
+        Size = 2740937888
+    }
     "qwen3-8b"     = @{
         File = "Qwen3-8B-Q4_K_M.gguf"
         Url  = "https://modelscope.cn/models/unsloth/Qwen3-8B-GGUF/resolve/master/Qwen3-8B-Q4_K_M.gguf"
@@ -60,9 +77,24 @@ if (-not $spec.Url) {
 
 Write-Host "Загрузка $Model → $target"
 # -C - продолжает недокачанное: сеть до HuggingFace/ModelScope бывает нестабильной.
-curl.exe -L --fail --retry 10 --retry-delay 3 --retry-all-errors --max-time 5400 -C - -o $target $spec.Url
-if ($LASTEXITCODE -ne 0) {
-    throw "curl завершился с кодом $LASTEXITCODE"
+# Зеркала перебираются по очереди: одно может резать соединение, второе — нет.
+$urls = @($spec.Url)
+if ($spec.UrlAlt) { $urls += $spec.UrlAlt }
+
+$downloaded = $false
+foreach ($url in $urls) {
+    if (-not $url) { continue }
+    Write-Host "Источник: $url"
+    # --retry-all-errors + -C -: обрыв соединения не теряет уже скачанное.
+    curl.exe -L --fail --retry 20 --retry-delay 5 --retry-all-errors --max-time 5400 -C - -o $target $url
+    if ($LASTEXITCODE -eq 0) { $downloaded = $true; break }
+    $actual = 0
+    if (Test-Path $target) { $actual = (Get-Item $target).Length }
+    Write-Host "Источник не отдал файл (код $LASTEXITCODE, скачано $actual байт) — пробуем следующий."
+}
+
+if (-not $downloaded) {
+    throw "Не удалось скачать модель: все источники недоступны"
 }
 
 $actual = (Get-Item $target).Length

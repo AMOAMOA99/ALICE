@@ -16,8 +16,10 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use serde::Serialize;
 
 mod dispatch;
+mod updates;
 
 pub use dispatch::{dispatch, COMMANDS};
+pub use updates::{UpdateCheck, UpdateInstall};
 
 #[cfg(windows)]
 use alice_platform::windows::{qwen_tts, QwenSpeechService};

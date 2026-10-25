@@ -5,6 +5,7 @@ import {
   CircleDashed,
   Cpu,
   Database,
+  Download,
   Eye,
   GraduationCap,
   ListChecks,
@@ -53,6 +54,8 @@ import type {
   GuardMetrics,
   LearningSource,
   EvolutionSnapshot,
+  UpdateCheck,
+  UpdateInstall,
 } from "../lib/types";
 import { Panel, StatusPill } from "../components/Panel";
 import { UnavailablePage } from "../components/UnavailableCard";
@@ -720,6 +723,47 @@ export function SettingsPage({
   onPreferencesChange: (patch: Partial<UiPreferences>) => void;
   onPreferencesReset: () => void;
 }) {
+  const [update, setUpdate] = useState<UpdateCheck | null>(null);
+  const [install, setInstall] = useState<UpdateInstall | null>(null);
+  const [updateBusy, setUpdateBusy] = useState(false);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+
+  const loadUpdate = useCallback(async () => {
+    if (!hasCore()) {
+      setUpdateError(
+        "Оболочка Electron не запущена: проверка обновлений недоступна.",
+      );
+      return;
+    }
+    setUpdateBusy(true);
+    setUpdateError(null);
+    try {
+      setUpdate(await bridge.updateCheck());
+    } catch (cause) {
+      setUpdateError(messageOf(cause));
+    } finally {
+      setUpdateBusy(false);
+    }
+  }, []);
+
+  const installUpdate = useCallback(async () => {
+    if (!hasCore()) {
+      setUpdateError(
+        "Оболочка Electron не запущена: загрузка обновлений недоступна.",
+      );
+      return;
+    }
+    setUpdateBusy(true);
+    setUpdateError(null);
+    try {
+      setInstall(await bridge.updateInstall());
+    } catch (cause) {
+      setUpdateError(messageOf(cause));
+    } finally {
+      setUpdateBusy(false);
+    }
+  }, []);
+
   return (
     <div className="page-grid">
       <InterfacePanel
@@ -766,6 +810,116 @@ export function SettingsPage({
       >
         <pre className="diagnostics">{state?.core.diagnostics ?? "Диагностика недоступна."}</pre>
         {state?.core.message ? <p className="note">Сообщение: {state.core.message}</p> : null}
+      </Panel>
+      <Panel
+        title="Обновления"
+        icon={<Download size={16} />}
+        className="span-2"
+        aside={
+          <StatusPill
+            status={
+              update === null
+                ? "initializing"
+                : update.status === "available"
+                  ? "available"
+                  : update.status === "upToDate"
+                    ? "ready"
+                    : "unavailable"
+            }
+            compact
+          />
+        }
+      >
+        {updateError ? (
+          <div className="notice notice--error" role="alert">
+            {updateError}
+          </div>
+        ) : null}
+        {update ? (
+          <>
+            <ul className="facts">
+              <li>
+                <span>Установлено</span>
+                <strong>v{update.currentVersion}</strong>
+              </li>
+              <li>
+                <span>На GitHub</span>
+                <strong>
+                  {update.latestVersion ? `v${update.latestVersion}` : "—"}
+                </strong>
+              </li>
+              <li>
+                <span>Релиз</span>
+                <strong>{update.title ?? "—"}</strong>
+              </li>
+              <li>
+                <span>Файл</span>
+                <strong>{update.assetName ?? "—"}</strong>
+              </li>
+              <li>
+                <span>Размер</span>
+                <strong>
+                  {update.assetSize ? formatBytes(update.assetSize) : "—"}
+                </strong>
+              </li>
+              <li>
+                <span>SHA-256</span>
+                <strong className="mono">
+                  {update.assetSha256
+                    ? `${update.assetSha256.slice(0, 16)}…`
+                    : "нет в метаданных"}
+                </strong>
+              </li>
+            </ul>
+            {update.note ? <p className="note">{update.note}</p> : null}
+            {update.notes ? (
+              <details className="note">
+                <summary>Заметки к релизу</summary>
+                <pre className="diagnostics">{update.notes}</pre>
+              </details>
+            ) : null}
+            {install ? (
+              <div
+                className={
+                  install.status === "error"
+                    ? "notice notice--error"
+                    : "notice notice--ok"
+                }
+                role="status"
+              >
+                {install.status === "error"
+                  ? (install.note ?? "Не удалось скачать обновление.")
+                  : `Файл ${install.artifactPath ?? ""} скачан.${
+                      install.nextStep ? ` ${install.nextStep}` : ""
+                    }`}
+              </div>
+            ) : null}
+          </>
+        ) : !updateError ? (
+          <p className="note">Проверяю GitHub…</p>
+        ) : null}
+        <div className="permission-log__actions">
+          <button
+            type="button"
+            className="button button--primary"
+            disabled={updateBusy}
+            onClick={() => void loadUpdate()}
+          >
+            <RefreshCw size={13} /> Проверить обновления
+          </button>
+          <button
+            type="button"
+            className="button"
+            disabled={updateBusy || update?.status !== "available"}
+            onClick={() => void installUpdate()}
+          >
+            <Download size={13} /> Скачать
+          </button>
+          <span className="note">
+            Файл сверяется с SHA-256 из метаданных релиза. Установщик
+            запускается вручную: ALICE не перезапускает себя молча.
+          </span>
+        </div>
       </Panel>
       <SentinelIntegrityPanel />
       <SentinelPolicyPanel />

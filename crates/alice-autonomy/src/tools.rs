@@ -194,6 +194,11 @@ fn virtual_key(name: &str) -> Option<u16> {
     if let Some(code) = named_key(&key) {
         return Some(code);
     }
+    // Знаки препинания нужны, чтобы запрещённые комбинации с Win распознавались
+    // и отсекались, а не падали как «неизвестная клавиша».
+    if let Some(code) = punctuation_key(&key) {
+        return Some(code);
+    }
     let mut chars = key.chars();
     match (chars.next(), chars.next()) {
         (Some(letter), None) if letter.is_ascii_lowercase() => {
@@ -202,6 +207,24 @@ fn virtual_key(name: &str) -> Option<u16> {
         (Some(digit), None) if digit.is_ascii_digit() => Some(u16::from(digit as u8)),
         _ => None,
     }
+}
+
+/// Виртуальный код знака препинания (в раскладке США).
+fn punctuation_key(key: &str) -> Option<u16> {
+    let code = match key {
+        "." | "точка" | "point" | "period" => 0xBE,
+        ";" | "точка с запятой" | "semicolon" => 0xBA,
+        "," | "запятая" | "comma" => 0xBC,
+        "/" | "слеш" | "slash" => 0xBF,
+        "\\" | "обратный слеш" | "backslash" => 0xDC,
+        "'" | "апостроф" | "quote" => 0xDE,
+        "[" | "открытая скобка" => 0xDB,
+        "]" | "закрытая скобка" => 0xDD,
+        "-" | "минус" | "дефис" => 0xBD,
+        "=" | "равно" => 0xBB,
+        _ => return None,
+    };
+    Some(code)
 }
 
 /// Виртуальный код для клавиш с именем (всё, кроме букв и цифр).
@@ -243,6 +266,71 @@ fn named_key(key: &str) -> Option<u16> {
     Some(code)
 }
 
+/// Клавиша Windows.
+const VK_WIN: u16 = 0x5B;
+
+/// Комбинации с клавишей Windows, которые открывают системные панели.
+///
+/// В Windows 11 `Win+точка` открывает панель эмодзи, `Win+пробел` — поиск,
+/// `Win+E` — проводник. Для работы в чужом приложении они не нужны, а
+/// польза от них обратная: модель потеряла ввод и открыла не то окно.
+const SYSTEM_COMBINATIONS: [(&str, &str); 4] = [
+    ("точка", "Win+точка открывает панель эмодзи"),
+    (";", "Win+; открывает панель эмодзи"),
+    ("пробел", "Win+пробел открывает поиск Windows"),
+    ("e", "Win+E открывает проводник"),
+];
+
+/// Комбинация запрещена системной панелью?
+fn is_system_combination(codes: &[u16]) -> Option<&'static str> {
+    if !codes.contains(&VK_WIN) || codes.len() < 2 {
+        return None;
+    }
+    let without_win: Vec<u16> = codes.iter().copied().filter(|code| *code != VK_WIN).collect();
+    for (name, reason) in SYSTEM_COMBINATIONS {
+        let forbidden = match name {
+            "точка" => 0xBE,
+            ";" => 0xBA,
+            "пробел" => 0x20,
+            _ => 0x45,
+        };
+        if without_win.contains(&forbidden) {
+            return Some(reason);
+        }
+    }
+    None
+}
+
+/// Разделить текст на куски комбинаций.
+///
+/// Разделители — пробелы, запятые и `;`. Но `;` бывает и клавишей
+/// (`win+;` открывает панель эмодзи), поэтому он считается разделителем
+/// только вне комбинации: после `+` — это клавиша, а не конец списка.
+fn split_chord_text(text: &str) -> Vec<String> {
+    let mut parts: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut previous: Option<char> = None;
+    for symbol in text.chars() {
+        let is_separator = symbol.is_whitespace()
+            || symbol == ','
+            || (symbol == ';' && previous != Some('+'));
+        if is_separator {
+            if !current.trim().is_empty() {
+                parts.push(current.trim().to_string());
+            }
+            current.clear();
+            previous = None;
+            continue;
+        }
+        current.push(symbol);
+        previous = Some(symbol);
+    }
+    if !current.trim().is_empty() {
+        parts.push(current.trim().to_string());
+    }
+    parts
+}
+
 /// Разобрать строку «ctrl+l enter» в список комбинаций из виртуальных кодов.
 ///
 /// Комбинации разделяются пробелами, запятыми или `;`, клавиши внутри
@@ -250,11 +338,7 @@ fn named_key(key: &str) -> Option<u16> {
 /// ещё не выполняется, поэтому его можно проверять тестом.
 fn parse_chords(text: &str) -> Result<Vec<Vec<u16>>, String> {
     let mut chords = Vec::new();
-    for chunk in text.split(|symbol: char| symbol.is_whitespace() || symbol == ',' || symbol == ';')
-    {
-        if chunk.trim().is_empty() {
-            continue;
-        }
+    for chunk in split_chord_text(text) {
         let mut codes = Vec::new();
         for part in chunk.split('+') {
             match virtual_key(part) {
@@ -269,17 +353,28 @@ fn parse_chords(text: &str) -> Result<Vec<Vec<u16>>, String> {
     if chords.is_empty() {
         return Err("не указана ни одна клавиша".to_string());
     }
+    // Запрещённые комбинации отсекаются здесь, до нажатия: объяснение
+    // модели полезнее, чем молчаливая подмена или системная панель.
+    for chord in &chords {
+        if let Some(reason) = is_system_combination(chord) {
+            return Err(format!(
+                "комбинация запрещена: {reason}. Работай с окном через screen.see и ui.find"
+            ));
+        }
+    }
     Ok(chords)
 }
 
 /// Нажать комбинации: модификаторы вниз, клавишу вниз/вверх, модификаторы вверх.
 ///
-/// `release_all` выполняется **всегда**, даже если нажатие сорвалось: иначе
-/// зажатый модификатор (например Win) остаётся в системе, и следующая точка в
-/// адресе открывает панель эмодзи вместо ввода текста.
+/// Клавиши, нажатые в текущей комбинации, отпускаются **всегда** — даже если
+/// нажатие сорвалось на середине. Иначе залипает модификатор: с зажатым Win
+/// система читает ввод точки как Win+точка и открывает панель эмодзи
+/// Windows 11 вместо текста.
 fn press_chords(platform: &Platform, chords: &[Vec<u16>]) -> Result<(), String> {
     let mut failure: Option<String> = None;
     for chord in chords {
+        let mut pressed: Vec<u16> = Vec::with_capacity(chord.len());
         for code in chord {
             if let Err(error) = platform
                 .input()
@@ -288,23 +383,23 @@ fn press_chords(platform: &Platform, chords: &[Vec<u16>]) -> Result<(), String> 
                 failure = Some(error.to_string());
                 break;
             }
+            pressed.push(*code);
         }
-        if failure.is_some() {
-            break;
-        }
-        for code in chord.iter().rev() {
+        // Отпускаем то, что успели нажать, в обратном порядке: модификатор
+        // уходит последним, чтобы не собрать из клавиш системную комбинацию.
+        for code in pressed.iter().rev() {
             if let Err(error) = platform
                 .input()
                 .perform(&InputAction::KeyUp { key: *code })
             {
-                failure = Some(error.to_string());
-                break;
+                failure.get_or_insert_with(|| error.to_string());
             }
         }
         if failure.is_some() {
             break;
         }
     }
+    // Страховка: всё, что ALICE нажала и не отпустила, отпускается здесь.
     platform
         .input()
         .release_all()
@@ -1140,6 +1235,39 @@ mod tests {
         );
         assert!(parse_chords("кнопка-которой-нет").is_err());
         assert!(parse_chords("   ").is_err());
+        assert!(started.elapsed() < LIMIT);
+    }
+
+    /// Регрессия: комбинации, открывающие системные панели, запрещены.
+    ///
+    /// `Win+точка` открывает панель эмодзи Windows 11, `Win+пробел` — поиск,
+    /// `Win+E` — проводник. Для работы в чужом приложении они не нужны, а
+    /// вред реальный: вместо результатов поиска пользователь получает панель
+    /// эмодзи. Отсекаются до нажатия, с понятным объяснением модели.
+    #[test]
+    fn system_combinations_with_the_windows_key_are_refused() {
+        let started = Instant::now();
+        for forbidden in ["win+.", "win+точка", "win+;", "win+space", "win+пробел", "win+e"] {
+            let error = parse_chords(forbidden)
+                .expect_err("системная комбинация должна быть отвергнута");
+            assert!(
+                error.contains("запрещена"),
+                "{forbidden}: ожидался отказ с объяснением, получено {error}"
+            );
+        }
+        // Обычные сочетания с Win (например, Win+Shift+S) остаются рабочими.
+        assert!(parse_chords("win+shift+s").is_ok());
+        assert!(started.elapsed() < LIMIT);
+    }
+
+    /// Знаки препинания распознаются: иначе запрет не срабатывает.
+    #[test]
+    fn punctuation_keys_are_recognised() {
+        let started = Instant::now();
+        assert_eq!(virtual_key("."), Some(0xBE));
+        assert_eq!(virtual_key("точка"), Some(0xBE));
+        assert_eq!(virtual_key(";"), Some(0xBA));
+        assert_eq!(virtual_key("пробел"), Some(0x20));
         assert!(started.elapsed() < LIMIT);
     }
 

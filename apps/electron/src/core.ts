@@ -35,7 +35,12 @@ interface Pending {
 }
 
 /// Команды, которые могут законно выполняться долго.
-const LONG_COMMANDS = new Set(["send_command", "synthesize_speech"]);
+const LONG_COMMANDS = new Set([
+  "send_command",
+  "synthesize_speech",
+  "update_check",
+  "update_install",
+]);
 const DEFAULT_TIMEOUT_MS = 30_000;
 const LONG_TIMEOUT_MS = 300_000;
 

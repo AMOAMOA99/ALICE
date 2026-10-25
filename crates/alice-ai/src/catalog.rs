@@ -30,6 +30,16 @@ impl Rating {
     }
 }
 
+/// Роль модели в системе.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelRole {
+    /// Основная модель диалога: ей отвечают пользователю.
+    Dialogue,
+    /// Draft-модель для speculative decoding: она не отвечает сама, а лишь
+    /// предсказывает токены, которые проверяет основная модель.
+    Draft,
+}
+
 /// Описание модели.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModelSpec {
@@ -59,6 +69,13 @@ pub struct ModelSpec {
     pub offline: bool,
     /// Понимает изображения.
     pub vision: bool,
+    /// Умеет рассуждения (thinking/reasoning-режим).
+    ///
+    /// У Qwen3.5 reasoning включён по умолчанию: в голосовом диалоге это лишние
+    /// секунды молчания до ответа, поэтому для голоса режим выключается явно.
+    pub reasoning: bool,
+    /// Роль модели.
+    pub role: ModelRole,
 }
 
 impl ModelSpec {
@@ -116,6 +133,8 @@ pub fn builtin_catalog() -> Vec<ModelSpec> {
             tool_calls: Rating::Poor,
             offline: true,
             vision: false,
+            reasoning: false,
+            role: ModelRole::Dialogue,
         },
         ModelSpec {
             id: "qwen2.5-1.5b-instruct-q4",
@@ -131,6 +150,8 @@ pub fn builtin_catalog() -> Vec<ModelSpec> {
             tool_calls: Rating::Good,
             offline: true,
             vision: false,
+            reasoning: false,
+            role: ModelRole::Dialogue,
         },
         ModelSpec {
             id: "qwen2.5-3b-instruct-q4",
@@ -146,6 +167,8 @@ pub fn builtin_catalog() -> Vec<ModelSpec> {
             tool_calls: Rating::Good,
             offline: true,
             vision: false,
+            reasoning: false,
+            role: ModelRole::Dialogue,
         },
         ModelSpec {
             id: "qwen3-1.7b-instruct-q4",
@@ -161,6 +184,8 @@ pub fn builtin_catalog() -> Vec<ModelSpec> {
             tool_calls: Rating::Good,
             offline: true,
             vision: false,
+            reasoning: false,
+            role: ModelRole::Dialogue,
         },
         ModelSpec {
             id: "qwen3-4b-instruct-2507-q4",
@@ -176,6 +201,8 @@ pub fn builtin_catalog() -> Vec<ModelSpec> {
             tool_calls: Rating::Excellent,
             offline: true,
             vision: false,
+            reasoning: false,
+            role: ModelRole::Dialogue,
         },
         // Qwen3-8B Q4_K_M (4,68 ГБ) замерена 2026-10-24 на RTX 3060:
         // TTFT p50 2868 мс, полный ответ 3168 мс — в 3,3 раза медленнее 4B
@@ -196,6 +223,60 @@ pub fn builtin_catalog() -> Vec<ModelSpec> {
             tool_calls: Rating::Excellent,
             offline: true,
             vision: false,
+            reasoning: false,
+            role: ModelRole::Dialogue,
+        },
+        // Qwen3.5-9B (Apache-2.0) — целевая модель поколения 3.5.
+        // Особенность: reasoning-режим включён по умолчанию и в диалоге даёт
+        // длинные паузы, поэтому для голоса используется `thinking: false`
+        // (см. `alice_ai::thinking::disable_thinking`).
+        ModelSpec {
+            id: "qwen3.5-9b-instruct-q4",
+            file: "Qwen3.5-9B-Q4_K_M.gguf",
+            parameters_b: 9.0,
+            quantization: "Q4_K_M",
+            ram_bytes: 6400 * 1024 * 1024,
+            // Файл 5,29 ГиБ + KV-кэш 4k контекста во Flash Attention + запас
+            // под вычисления: 6,2 ГиБ. Помещается в 12 ГиБ вместе с TTS
+            // (8 ГиБ) не полностью — см. `local::fits_vram` и профили ресурсов.
+            vram_bytes: 6340 * 1024 * 1024,
+            context: 32768,
+            license: "Apache-2.0",
+            russian: Rating::Excellent,
+            speed: Rating::Fair,
+            tool_calls: Rating::Excellent,
+            offline: true,
+            // Модель мультимодальная по своей природе, но локальный запуск
+            // не подключает `mmproj`: без него сервер не принимает
+            // изображения. Ставим `false`, чтобы выбор модели не обещал
+            // зрение, которого в рантайме нет (принцип C-05).
+            vision: false,
+            // Reasoning-режим есть, но для голоса выключается явно.
+            reasoning: true,
+            role: ModelRole::Dialogue,
+        },
+        // Qwen3.5-4B — draft-модель для speculative decoding основной 9B.
+        // В диалог не включается: она нужна как «предсказатель» токенов,
+        // который 9B проверяет пачками. Словарь общий с 9B (проверяется
+        // по метаданным GGUF при запуске — см. `local::draft_model_for`).
+        ModelSpec {
+            id: "qwen3.5-4b-instruct-q4",
+            file: "Qwen3.5-4B-Q4_K_M.gguf",
+            parameters_b: 4.0,
+            quantization: "Q4_K_M",
+            ram_bytes: 3200 * 1024 * 1024,
+            vram_bytes: 2900 * 1024 * 1024,
+            context: 32768,
+            license: "Apache-2.0",
+            russian: Rating::Excellent,
+            speed: Rating::Good,
+            tool_calls: Rating::Excellent,
+            offline: true,
+            // Draft-модель: зрение ей не требуется, она только предсказывает
+            // токены. То же, что и у основной модели.
+            vision: false,
+            reasoning: true,
+            role: ModelRole::Draft,
         },
     ]
 }

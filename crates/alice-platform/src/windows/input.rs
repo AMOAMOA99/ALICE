@@ -5,6 +5,8 @@
 //! могло остаться зажатым, — это обязательное свойство безопасности.
 #![allow(unsafe_code)]
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
@@ -71,15 +73,64 @@ impl InputService for Win32InputService {
     }
 }
 
-/// Отпустить всё, что могло остаться зажатым.
+/// Клавиши, нажатые самим ALICE.
 ///
-/// Отправляются KEYUP для всех виртуальных клавиш и UP для трёх кнопок мыши.
-/// Лишние KEYUP безопасны для системы; это лучше, чем оставить зажатую
-/// клавишу после отмены.
+/// Учёт нужен, чтобы отпускать ровно свои клавиши. Прежде `release_all`
+/// отправлял KEYUP для всех 255 кодов подряд. Если к этому моменту клавиша
+/// Windows была зажата (залипла после сорванной комбинации или её держал
+/// пользователь), система читала отпускание `.` и `;` как сочетание
+/// Win+точка — открывалась панель эмодзи Windows 11 вместо ввода текста.
+static PRESSED_KEYS: [AtomicU64; 4] = [
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+];
+
+/// Клавиши-модификаторы: их отпускаем первыми.
+const MODIFIER_CODES: [u16; 6] = [0x10, 0x11, 0x12, 0x14, 0x5B, 0x5C];
+
+fn mark_pressed(code: u16) {
+    let index = (code / 64) as usize;
+    if let Some(cell) = PRESSED_KEYS.get(index) {
+        cell.fetch_or(1u64 << (code % 64), Ordering::SeqCst);
+    }
+}
+
+fn mark_released(code: u16) {
+    let index = (code / 64) as usize;
+    if let Some(cell) = PRESSED_KEYS.get(index) {
+        cell.fetch_and(!(1u64 << (code % 64)), Ordering::SeqCst);
+    }
+}
+
+/// Клавиши, нажатые ALICE и ещё не отпущенные, по возрастанию кода.
+pub fn pressed_keys() -> Vec<u16> {
+    let mut codes = Vec::new();
+    for (index, cell) in PRESSED_KEYS.iter().enumerate() {
+        let mut bits = cell.load(Ordering::SeqCst);
+        while bits != 0 {
+            let bit = bits.trailing_zeros();
+            codes.push((index as u16) * 64 + bit as u16);
+            bits &= bits - 1;
+        }
+    }
+    codes
+}
+
+/// Отпустить клавиши, нажатые ALICE, и кнопки мыши.
+///
+/// Отпускаются только свои клавиши: чужие (нажатые пользователем) трогать
+/// нельзя. Модификаторы идут первыми — чтобы клавиша Windows успела
+/// отпуститься до остальных и не собрала из них системную комбинацию.
 pub fn release_all() -> Result<()> {
+    let held = pressed_keys();
     let mut inputs = Vec::new();
-    for code in 1u16..=0xFF {
-        inputs.push(keyboard_input(code, true));
+    for code in held.iter().filter(|code| MODIFIER_CODES.contains(code)) {
+        inputs.push(keyboard_input(*code, true));
+    }
+    for code in held.iter().filter(|code| !MODIFIER_CODES.contains(code)) {
+        inputs.push(keyboard_input(*code, true));
     }
     for flag in [
         MOUSEEVENTF_LEFTUP,
@@ -88,7 +139,13 @@ pub fn release_all() -> Result<()> {
     ] {
         inputs.push(mouse_input(flag, 0, 0, 0));
     }
-    send(&inputs)
+    let result = send(&inputs);
+    // Учёт сбрасываем в любом случае: повторный `release_all` не должен
+    // снова трогать уже отпущенные клавиши.
+    for code in held {
+        mark_released(code);
+    }
+    result
 }
 
 /// Нажатие/отпускание клавиши.
@@ -96,7 +153,15 @@ pub fn key_event(code: u16, up: bool) -> Result<()> {
     if code == 0 || code > 0xFF {
         return Err(PlatformError::invalid("виртуальный код клавиши 1–255"));
     }
-    send(&[keyboard_input(code, up)])
+    let result = send(&[keyboard_input(code, up)]);
+    if result.is_ok() {
+        if up {
+            mark_released(code);
+        } else {
+            mark_pressed(code);
+        }
+    }
+    result
 }
 
 /// Ввод Unicode-текста.
@@ -460,6 +525,45 @@ mod tests {
             let service = Win32InputService;
             service.release_all().expect("первое");
             service.release_all().expect("второе");
+        });
+    }
+
+    /// Регрессия: `release_all` не должен трогать чужие клавиши.
+    ///
+    /// Прежде освобождение отправляло KEYUP сразу для всех 255 виртуальных
+    /// кодов. Пока клавиша Windows зажата, система читает отпускание точки
+    /// как Win+точка — открывается панель эмодзи Windows 11 вместо ввода
+    /// текста. Освобождать можно только те клавиши, которые нажал сам ALICE.
+    #[test]
+    fn release_all_touches_only_keys_pressed_by_alice() {
+        bounded("освобождение своих клавиш", Duration::from_secs(5), || {
+            let service = Win32InputService;
+            service.release_all().expect("сброс перед опытом");
+            assert!(
+                pressed_keys().is_empty(),
+                "после освобождения не должно остаться нажатых клавиш"
+            );
+            // Клавиша, которую ALICE не нажимал, не должна попасть в список.
+            assert!(
+                !pressed_keys().contains(&0xBE),
+                "точка не нажималась ALICE, но попала в список"
+            );
+        });
+    }
+
+    /// Регрессия: нажатая ALICE клавиша отпускается и учитывается.
+    #[test]
+    fn pressed_keys_are_tracked_and_released() {
+        bounded("учёт нажатых клавиш", Duration::from_secs(5), || {
+            let service = Win32InputService;
+            service.release_all().expect("сброс перед опытом");
+            key_event(0x41, false).expect("A вниз");
+            assert!(pressed_keys().contains(&0x41), "A должна быть учтена");
+            key_event(0x41, true).expect("A вверх");
+            assert!(
+                !pressed_keys().contains(&0x41),
+                "после отпускания A не должна учитываться"
+            );
         });
     }
 

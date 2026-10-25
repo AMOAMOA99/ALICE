@@ -7,7 +7,7 @@
 //! от двойных эффектов), причина переключения фиксируется, пользователь
 //! уведомляется, если изменилось качество или доступность функции.
 
-use alice_core::result::OperationResult;
+use alice_core::result::{OperationResult, OperationStatus};
 
 /// Уровень качества резервного звена (для честного уведомления пользователя).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,6 +133,18 @@ where
             continue;
         }
         let result = call(step, action_key);
+        // Отмена — не отказ звена, а решение пользователя остановить работу.
+        // Пробовать резерв бессмысленно (он тут же увидит ту же отмену), а
+        // считать это отказом нельзя: иначе серия нажатий «стоп» размыкала бы
+        // предохранитель и объявляла ИИ недоступным.
+        if result.status == OperationStatus::Cancelled {
+            let ctx = SwitchContext {
+                task_id: task_id.to_string(),
+                reason: format!("звено '{}': операция отменена", step.name()),
+                performed_keys: performed_keys_of(performed, task_id),
+            };
+            return (ctx, step.tier(), result);
+        }
         if result.is_success() {
             performed.mark_performed(task_id, action_key);
             let ctx = SwitchContext {
@@ -221,8 +233,37 @@ mod tests {
     }
 
     #[test]
-    fn chain_falls_back_and_reports_tier_change() {
+    fn cancellation_stops_the_chain_instead_of_falling_back() {
+        // Отмена — решение пользователя, а не отказ звена. Резерв не должен
+        // запускаться: он увидит ту же отмену, а его «отказ» разомкнёт
+        // предохранитель и объявит компонент недоступным.
         let performed = PerformedRegistry::new();
+        let mut calls: Vec<String> = Vec::new();
+        let (ctx, tier, result) = run_chain(
+            &chain(),
+            "task-cancel",
+            "ai::chat",
+            &performed,
+            |s, _k| {
+                calls.push(s.name.clone());
+                OperationResult::<String>::cancelled(format!(
+                    "{}: отменено пользователем",
+                    s.name
+                ))
+            },
+            || OperationResult::unavailable("недоступно", "все звенья"),
+        );
+        assert_eq!(calls, vec!["primary".to_string()], "резерв не должен вызываться");
+        assert_eq!(tier, Tier::Primary);
+        assert_eq!(
+            result.status,
+            alice_core::result::OperationStatus::Cancelled
+        );
+        assert!(ctx.reason.contains("отменена"), "{:?}", ctx.reason);
+    }
+
+    #[test]
+    fn chain_falls_back_and_reports_tier_change() {        let performed = PerformedRegistry::new();
         let mut last = String::new();
         let (ctx, tier, result) = run_chain(
             &chain(),

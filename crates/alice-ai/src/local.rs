@@ -7,6 +7,7 @@
 
 use crate::catalog::ModelSpec;
 use crate::error::{AiError, Result};
+use crate::gguf::{self, GgufInfo};
 use crate::job::ModelJob;
 use crate::openai::OpenAiCompatProvider;
 use crate::provider::AiProvider;
@@ -147,11 +148,17 @@ pub fn default_root() -> PathBuf {
     }
 }
 
+/// Найти runtime: по приоритету бэкендов.
+///
+/// CUDA важнее Vulkan: на NVIDIA Vulkan-бэкенд llama.cpp медленнее в разы
+/// (замерено 2026-10-25: prompt processing 9,7 tok/s на Vulkan против
+/// 212 tok/s на CUDA для Qwen3.5-9B на RTX 3060). Поэтому `cuda` проверяется
+/// первым, а `vulkan` остаётся запасным вариантом для машин без CUDA.
 fn find_server(root: &Path) -> Option<PathBuf> {
     let candidates = [
         root.join("llama-server.exe"),
-        root.join("vulkan").join("llama-server.exe"),
         root.join("cuda").join("llama-server.exe"),
+        root.join("vulkan").join("llama-server.exe"),
         root.join("cpu").join("llama-server.exe"),
         root.join("bin").join("llama-server"),
         root.join("llama-server"),
@@ -199,6 +206,161 @@ pub fn fits_vram(spec: &ModelSpec, snapshot: &SystemSnapshot) -> bool {
         .as_ref()
         .and_then(|gpu| gpu.vram_bytes)
         .is_some_and(|vram| spec.vram_bytes <= vram.saturating_sub(vram / 10))
+}
+
+/// Сколько VRAM оставить под синтез речи.
+///
+/// Локальный TTS (Silero/Qwen3-TTS) занимает около 4,9 ГиБ VRAM. Если LLM
+/// заберёт всю память, синтез не запустится и голос пропадёт — а это основная
+/// функция ALICE. Резерв вычитается из доступной VRAM при расчёте `-ngl`.
+const TTS_VRAM_RESERVE: u64 = 5 * 1024 * 1024 * 1024;
+
+/// Сколько VRAM резервировать под TTS (настраивается `ALICE_TTS_VRAM_GB`).
+fn tts_vram_reserve() -> u64 {
+    std::env::var("ALICE_TTS_VRAM_GB")
+        .ok()
+        .and_then(|value| value.parse::<f64>().ok())
+        .filter(|value| *value > 0.0)
+        .map(|value| (value * 1024.0 * 1024.0 * 1024.0) as u64)
+        .unwrap_or(TTS_VRAM_RESERVE)
+}
+
+/// Решение о размещении модели по слоям между GPU и CPU.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OffloadPlan {
+    /// Сколько слоёв выгрузить на GPU (`0` — целиком на CPU).
+    pub gpu_layers: u32,
+    /// Всего слоёв в модели.
+    pub total_layers: u32,
+    /// Свободная VRAM под модель, байт.
+    pub vram_budget: u64,
+}
+
+impl OffloadPlan {
+    /// Модель целиком на GPU.
+    pub fn fully_on_gpu(total_layers: u32, vram_budget: u64) -> Self {
+        Self {
+            gpu_layers: total_layers,
+            total_layers,
+            vram_budget,
+        }
+    }
+
+    /// Модель целиком на CPU (GPU не хватает даже на часть).
+    pub fn fully_on_cpu(total_layers: u32, vram_budget: u64) -> Self {
+        Self {
+            gpu_layers: 0,
+            total_layers,
+            vram_budget,
+        }
+    }
+
+    /// Человекочитаемое объяснение.
+    pub fn explain(&self) -> String {
+        if self.total_layers == 0 {
+            // Число слоёв неизвестно (метаданные GGUF не прочитались).
+            // `gpu_layers` при этом равен нулю: модель фактически пойдёт
+            // целиком на CPU, и говорить «на GPU» было бы враньём.
+            if self.gpu_layers == 0 {
+                return format!(
+                    "число слоёв неизвестно — модель целиком на CPU (бюджет VRAM {:.1} ГиБ)",
+                    self.vram_budget as f64 / 1024.0 / 1024.0 / 1024.0
+                );
+            }
+            return "число слоёв неизвестно — размещение на GPU по общей оценке".to_string();
+        }
+        if self.gpu_layers >= self.total_layers {
+            return format!(
+                "{} слоёв на GPU целиком (бюджет VRAM {:.1} ГиБ)",
+                self.total_layers,
+                self.vram_budget as f64 / 1024.0 / 1024.0 / 1024.0
+            );
+        }
+        if self.gpu_layers == 0 {
+            return format!(
+                "VRAM не хватает ни на один слой — {} слоёв на CPU",
+                self.total_layers
+            );
+        }
+        format!(
+            "{} из {} слоёв на GPU, остальные на CPU (бюджет VRAM {:.1} ГиБ)",
+            self.gpu_layers,
+            self.total_layers,
+            self.vram_budget as f64 / 1024.0 / 1024.0 / 1024.0
+        )
+    }
+}
+
+/// Рассчитать размещение модели по слоям.
+///
+/// Свободная VRAM считается от фактически занятой (снимок знает `used_vram`),
+/// из неё вычитается резерв под синтез речи. На каждый слой приходится
+/// примерно `1 / (число слоёв + 1)` от потребления модели: последний слой
+/// — это вход и выход модели, они заметно тяжелее среднего.
+pub fn plan_offload(
+    spec: &ModelSpec,
+    info: Option<&GgufInfo>,
+    snapshot: &SystemSnapshot,
+) -> OffloadPlan {
+    let total_layers = info.map(|info| info.block_count).unwrap_or(0);
+    let Some(gpu) = snapshot.gpu.as_ref() else {
+        return OffloadPlan::fully_on_cpu(total_layers, 0);
+    };
+    let Some(total_vram) = gpu.vram_bytes else {
+        return OffloadPlan::fully_on_cpu(total_layers, 0);
+    };
+
+    let used = gpu.used_vram_bytes.unwrap_or(0);
+    let free = total_vram.saturating_sub(used);
+    // Резерв под TTS — иначе синтез речи не запустится.
+    let budget = free.saturating_sub(tts_vram_reserve());
+
+    if total_layers == 0 {
+        // Число слоёв неизвестно (метаданные GGUF не прочитались): решаем по
+        // суммарной оценке потребления. Если модель помещается — отдаём ей
+        // всю видеокарту. `gpu_layers = 0` означал бы «модель на CPU», то
+        // есть медленный запуск в разы: llama.cpp сам разберётся, сколько
+        // слоёв уместить, и снимет с GPU лишнее сам.
+        return if spec.vram_bytes <= budget {
+            OffloadPlan::fully_on_gpu(ALL_LAYERS, budget)
+        } else {
+            OffloadPlan::fully_on_cpu(0, budget)
+        };
+    }
+
+    // Потолок: влезает ли модель целиком.
+    if spec.vram_bytes <= budget {
+        return OffloadPlan::fully_on_gpu(total_layers, budget);
+    }
+
+    // Частичное размещение: на каждый слой — доля от полного потребления.
+    // Последний слой (вход/выход) тяжелее — закладываем его отдельно.
+    let per_layer = spec.vram_bytes / (total_layers as u64 + 1);
+    if per_layer == 0 {
+        return OffloadPlan::fully_on_cpu(total_layers, budget);
+    }
+    let affordable = budget / per_layer;
+    let gpu_layers = affordable.min(total_layers as u64) as u32;
+
+    // Даже частичное размещение бесполезно, если в VRAM не влезает ничего
+    // осмысленного: при менее чем четверти слоёв на GPU скорость падает
+    // сильнее, чем просто оставить модель на CPU с быстрым декодером.
+    if gpu_layers * 4 < total_layers {
+        return OffloadPlan::fully_on_cpu(total_layers, budget);
+    }
+    OffloadPlan {
+        gpu_layers,
+        total_layers,
+        vram_budget: budget,
+    }
+}
+
+/// Метаданные модели: архитектура, число слоёв, словарь.
+///
+/// Файл не читается целиком — только заголовок, поэтому проверка занимает
+/// миллисекунды даже для 5-гигабайтной модели.
+fn read_model_info(path: &Path) -> Option<GgufInfo> {
+    gguf::read_gguf_info(path).ok()
 }
 
 /// Завершить `llama-server`, оставшиеся от прошлых запусков.
@@ -265,8 +427,16 @@ impl LlamaServer {
         }
 
         let port = free_port()?;
-        let use_gpu = fits_vram(spec, snapshot);
         let context = context_limit(spec);
+        let threads = optimal_threads(snapshot.logical_cpus as usize);
+        let large = spec.parameters_b >= LARGE_MODEL_THRESHOLD_B;
+
+        // Метаданные модели: число слоёв (для `-ngl`) и словарь (для draft).
+        let model_info = read_model_info(&model_path);
+
+        // Размещение по слоям: сколько VRAM реально свободно сейчас.
+        let offload = plan_offload(spec, model_info.as_ref(), snapshot);
+        let use_gpu = offload.gpu_layers > 0;
 
         let mut command = Command::new(runtime.server());
         hide_console(&mut command);
@@ -280,10 +450,62 @@ impl LlamaServer {
             .arg("-c")
             .arg(context.to_string())
             .arg("-ngl")
-            .arg(if use_gpu { "99" } else { "0" })
+            .arg(offload.gpu_layers.to_string())
             .arg("-np")
             .arg("1")
-            .arg("--jinja")
+            .arg("-t")
+            .arg(threads.to_string())
+            .arg("-tb")
+            .arg(threads.to_string())
+            .arg("--jinja");
+
+        // Flash Attention: радикально снижает VRAM для KV-кэша больших моделей
+        // и ускоряет prompt processing.
+        if spec.parameters_b >= 4.0 {
+            command.arg("--flash-attn").arg("on");
+        }
+
+        // KV-кэш в q8_0: вдвое меньше памяти, чем f16, при незаметной потере
+        // качества. Для 9B это ~0,5 ГиБ экономии VRAM — ровно столько, сколько
+        // нужно, чтобы модель влезла рядом с локальным TTS.
+        if large {
+            command.arg("--cache-type-k").arg("q8_0");
+            command.arg("--cache-type-v").arg("q8_0");
+        }
+
+        // mlock: не давать ОС выгружать веса модели на диск (важно для 8B+).
+        if !use_gpu && large {
+            command.arg("--mlock");
+        }
+
+        // Speculative decoding: маленькая модель (draft) генерирует токены-кандидаты,
+        // большая проверяет пачками. Ускоряет 8B/9B при том же качестве.
+        // Speculative decoding: маленькая модель (draft) генерирует токены-кандидаты,
+        // большая проверяет пачками.
+        //
+        // Включается только если это явно разрешено: замер 2026-10-25 на RTX 3060
+        // показал, что для связки Qwen3.5-9B + Qwen3.5-4B выигрыша нет
+        // (39,4 tok/s без draft против 38,5-40,3 с draft — разброс в пределах
+        // шума), при этом draft отнимает 170-340 МБ VRAM. Причина: у обеих
+        // моделей 32 слоя, то есть draft вдвое, а не втрое дешевле, и его
+        // собственная генерация съедает всю экономию от проверки пачкой.
+        // Флаг `ALICE_LLM_SPEC_DRAFT=1` оставляет возможность включить вручную.
+        if std::env::var("ALICE_LLM_SPEC_DRAFT")
+            .ok()
+            .is_some_and(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+        {
+            if let Some(draft) = draft_model_for(spec, runtime, model_info.as_ref()) {
+                command
+                    .arg("-md")
+                    .arg(&draft)
+                    .arg("--spec-draft-n-max")
+                    .arg("5")
+                    .arg("-ngld")
+                    .arg(if use_gpu { "99" } else { "0" });
+            }
+        }
+
+        command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -392,6 +614,12 @@ impl Drop for LlamaServer {
     }
 }
 
+/// Значение `-ngl`, означающее «выгрузить все слои на GPU».
+///
+/// Именно это передаёт llama.cpp, когда число слоёв неизвестно, но модель
+/// по оценке помещается в VRAM: сервер сам решит, сколько слоёв уместить.
+const ALL_LAYERS: u32 = 999;
+
 /// Потолок контекста по умолчанию: 8192 токена.
 ///
 /// Агентский запрос — это системная инструкция, реплика пользователя и ответы
@@ -400,14 +628,76 @@ impl Drop for LlamaServer {
 /// места локальному TTS, и голосовой диалог физически невозможен на 12 ГБ.
 const DEFAULT_CONTEXT_CAP: usize = 8192;
 
+/// Потолок контекста для моделей от 8 млрд параметров.
+///
+/// KV-кэш растёт линейно по числу слоёв: у 8B/9B при 8k он один занимает
+/// ~1,5-2 ГБ VRAM. Диалоговому агенту хватает 4k (системная инструкция +
+/// реплика + пара ответов инструментов), а освободившееся место уходит в
+/// KV-кэш основной модели — быстрее и без риска вытеснения в ОЗУ.
+const LARGE_MODEL_CONTEXT_CAP: usize = 4096;
+
+/// Порог «большой» модели, для которого меняются параметры запуска.
+const LARGE_MODEL_THRESHOLD_B: f32 = 7.0;
+
 /// Контекст модели с учётом потолка (`ALICE_LLM_CONTEXT` переопределяет).
 fn context_limit(spec: &ModelSpec) -> usize {
     let cap = std::env::var("ALICE_LLM_CONTEXT")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .filter(|value| *value >= 2048)
-        .unwrap_or(DEFAULT_CONTEXT_CAP);
+        .unwrap_or_else(|| {
+            if spec.parameters_b >= LARGE_MODEL_THRESHOLD_B {
+                LARGE_MODEL_CONTEXT_CAP
+            } else {
+                DEFAULT_CONTEXT_CAP
+            }
+        });
     spec.context.min(cap)
+}
+
+/// Оптимальное число CPU-потоков для prompt processing и генерации.
+///
+/// Лишние потоки конкурируют за память и ухудшают скорость, а слишком
+/// немного — недогружают CPU. Ориентир: половина логических ядер (минимум 2,
+/// максимум 8) — устойчивая скорость и без fought-ов с планировщиком.
+fn optimal_threads(logical_cpus: usize) -> usize {
+    let half = logical_cpus / 2;
+    half.clamp(2, 8)
+}
+
+/// Draft-модель для speculative decoding.
+///
+/// Работает только внутри одного семейства (общий словарь и токенизатор):
+/// Qwen3-1.7B → Qwen3-4B/8B, Qwen3.5-4B → Qwen3.5-9B. Совпадение словарей
+/// проверяется по самим файлам GGUF, а не по имени модели: у Qwen3 и Qwen3.5
+/// словари разные, и llama.cpp просто не построит draft-дерево.
+fn draft_model_for(
+    spec: &ModelSpec,
+    runtime: &LocalRuntime,
+    model_info: Option<&GgufInfo>,
+) -> Option<PathBuf> {
+    let draft_id = match spec.id {
+        "qwen3-8b-instruct-q4" => "qwen3-1.7b-instruct-q4",
+        "qwen3.5-9b-instruct-q4" => "qwen3.5-4b-instruct-q4",
+        _ => return None,
+    };
+    let draft = crate::catalog::find(draft_id)?;
+    let path = runtime.model_path(&draft);
+    if !path.is_file() {
+        return None;
+    }
+    // Проверка словаря по метаданным GGUF. Если метаданные основной модели
+    // неизвестны — draft отключается: лучше без ускорения, чем сломанный
+    // сервер (llama.cpp не сможет построить draft-дерево).
+    match (model_info, read_model_info(&path)) {
+        (Some(primary), Some(draft_info)) => {
+            if !primary.shares_vocabulary(&draft_info) {
+                return None;
+            }
+        }
+        _ => return None,
+    }
+    Some(path)
 }
 
 fn free_port() -> Result<u16> {
@@ -526,9 +816,7 @@ mod tests {
     }
 
     #[test]
-    fn budget_declares_approximate_memory_and_validates() {
-        let spec = find("qwen2.5-1.5b-instruct-q4").expect("модель");
-
+    fn budget_declares_approximate_memory_and_validates() {        let spec = find("qwen2.5-1.5b-instruct-q4").expect("модель");
         // С GPU: модель помещается в VRAM, RAM нужна только runtime.
         let gpu = snapshot(Some(12 * 1024 * 1024 * 1024), 32 * 1024 * 1024 * 1024);
         let with_gpu = budget_for(&spec, &gpu);
@@ -546,5 +834,141 @@ mod tests {
         assert_eq!(without_gpu.ram_bytes, spec.ram_bytes);
         assert!(without_gpu.validate().is_ok());
         assert!(!fits_vram(&spec, &cpu));
+    }
+
+    /// Снимок с указанием занятой VRAM.
+    fn snapshot_with_used(vram: u64, used: u64) -> SystemSnapshot {
+        let mut snap = snapshot(Some(vram), 32 * 1024 * 1024 * 1024);
+        if let Some(gpu) = snap.gpu.as_mut() {
+            gpu.used_vram_bytes = Some(used);
+        }
+        snap
+    }
+
+    fn info_with_layers(layers: u32) -> GgufInfo {
+        GgufInfo {
+            architecture: "qwen35".into(),
+            block_count: layers,
+            vocab_size: Some(248_320),
+            metadata_pairs: 100,
+        }
+    }
+
+    #[test]
+    fn offload_places_the_whole_model_on_gpu_when_memory_allows() {
+        let spec = find("qwen3.5-9b-instruct-q4").expect("модель");
+        // 12 ГиБ карта, ничего не занято: 12 - 5 (резерв под TTS) = 7 ГиБ,
+        // потребление 9B — 6,2 ГиБ, значит влезает целиком.
+        let snap = snapshot_with_used(12 * 1024 * 1024 * 1024, 0);
+        let plan = plan_offload(&spec, Some(&info_with_layers(32)), &snap);
+        assert_eq!(plan.gpu_layers, 32);
+        assert!(plan.explain().contains("целиком"));
+    }
+
+    #[test]
+    fn offload_reserves_memory_for_speech_synthesis() {
+        let spec = find("qwen3.5-9b-instruct-q4").expect("модель");
+        // TTS уже занял 4,9 ГиБ: остаётся 12 - 4,9 - 5 = 2,1 ГиБ.
+        // Модель целиком не влезает — часть слоёв уходит на CPU.
+        let snap = snapshot_with_used(12 * 1024 * 1024 * 1024, 4_900 * 1024 * 1024);
+        let plan = plan_offload(&spec, Some(&info_with_layers(32)), &snap);
+        assert!(plan.gpu_layers < 32, "модель не должна целиком занять GPU");
+        assert!(plan.gpu_layers > 0, "часть слоёв обязана остаться на GPU");
+        assert!(plan.explain().contains("CPU"));
+    }
+
+    #[test]
+    fn offload_falls_back_to_cpu_without_gpu() {
+        let spec = find("qwen3.5-9b-instruct-q4").expect("модель");
+        let snap = snapshot(None, 32 * 1024 * 1024 * 1024);
+        let plan = plan_offload(&spec, Some(&info_with_layers(32)), &snap);
+        assert_eq!(plan.gpu_layers, 0);
+    }
+
+    /// Регрессия: неизвестное число слоёв не должно уводить модель на CPU.
+    ///
+    /// Число слоёв неизвестно, когда метаданные GGUF не прочитались. Если
+    /// модель по оценке помещается в VRAM, надо отдать ей видеокарту целиком
+    /// (`-ngl 999`), а не `0`: «0 слоёв на GPU» — это запуск на процессоре
+    /// в разы медленнее.
+    #[test]
+    fn unknown_layer_count_still_uses_the_gpu_when_memory_allows() {
+        let spec = find("qwen3.5-9b-instruct-q4").expect("модель");
+        let snap = snapshot_with_used(12 * 1024 * 1024 * 1024, 0);
+        // Метаданных нет: число слоёв неизвестно.
+        let plan = plan_offload(&spec, None, &snap);
+        assert!(
+            plan.gpu_layers > 0,
+            "модель не должна уходить на CPU из-за непрочитанных метаданных"
+        );
+        assert!(
+            plan.explain().contains("GPU"),
+            "объяснение должно говорить про GPU: {}",
+            plan.explain()
+        );
+    }
+
+    /// Регрессия: объяснение не должно врать о размещении.
+    ///
+    /// При неизвестном числе слоёв и нуле выгруженных слоёв модель идёт
+    /// целиком на CPU — говорить «целиком на GPU» было бы враньём.
+    #[test]
+    fn explanation_does_not_claim_gpu_when_the_model_runs_on_cpu() {
+        let spec = find("qwen3.5-9b-instruct-q4").expect("модель");
+        // Почти вся VRAM занята: модель не помещается даже по общей оценке.
+        let snap = snapshot_with_used(12 * 1024 * 1024 * 1024, 11 * 1024 * 1024 * 1024);
+        let plan = plan_offload(&spec, None, &snap);
+        assert_eq!(plan.gpu_layers, 0);
+        let text = plan.explain();
+        assert!(text.contains("CPU"), "{text}");
+        assert!(!text.contains("целиком на GPU"), "{text}");
+    }
+
+    #[test]
+    fn offload_refuses_a_useless_partial_placement() {
+        let spec = find("qwen3.5-9b-instruct-q4").expect("модель");
+        // Почти вся VRAM занята: остаток меньше четверти слоёв —
+        // частичное размещение замедлит модель сильнее, чем работа на CPU.
+        let snap = snapshot_with_used(12 * 1024 * 1024 * 1024, 11 * 1024 * 1024 * 1024);
+        let plan = plan_offload(&spec, Some(&info_with_layers(32)), &snap);
+        assert_eq!(plan.gpu_layers, 0);
+    }
+
+    #[test]
+    fn draft_model_is_rejected_when_vocabularies_differ() {
+        let root = tempfile::tempdir().expect("каталог");
+        let runtime = LocalRuntime::with_paths(
+            root.path().join("llama-server.exe"),
+            root.path().join("models"),
+        );
+        std::fs::create_dir_all(runtime.models()).expect("каталог");
+        let spec = find("qwen3.5-9b-instruct-q4").expect("модель");
+        let draft = find("qwen3.5-4b-instruct-q4").expect("модель");
+        // Настоящий GGUF-заголовок: словарь читается из файла, а не из имени.
+        crate::gguf::write_test_gguf(&runtime.model_path(&draft), "qwen35", 32, 248_320)
+            .expect("файл");
+
+        // Словаря разные — draft-модель отбрасывается.
+        let mut foreign = info_with_layers(32);
+        foreign.architecture = "qwen3".into();
+        assert!(draft_model_for(&spec, &runtime, Some(&foreign)).is_none());
+
+        // Словарь тот же — draft-модель подходит.
+        assert!(draft_model_for(&spec, &runtime, Some(&info_with_layers(32))).is_some());
+    }
+
+    #[test]
+    fn draft_model_is_skipped_when_metadata_are_unreadable() {
+        let root = tempfile::tempdir().expect("каталог");
+        let runtime = LocalRuntime::with_paths(
+            root.path().join("llama-server.exe"),
+            root.path().join("models"),
+        );
+        std::fs::create_dir_all(runtime.models()).expect("каталог");
+        let spec = find("qwen3.5-9b-instruct-q4").expect("модель");
+        let draft = find("qwen3.5-4b-instruct-q4").expect("модель");
+        // Битый файл: без метаданных совместимость не проверить.
+        std::fs::write(runtime.model_path(&draft), b"not a gguf").expect("файл");
+        assert!(draft_model_for(&spec, &runtime, Some(&info_with_layers(32))).is_none());
     }
 }

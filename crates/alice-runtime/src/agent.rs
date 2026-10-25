@@ -151,12 +151,33 @@ pub fn build_tool_bridge_with(
 }
 
 /// Запрос к модели: инструкция, просьба пользователя и место под ответ.
+///
+/// Плейбуки приложений не входят в постоянную инструкцию: они подставляются
+/// в системное сообщение только когда просьба действительно касается
+/// приложения. Постоянный промпт от этого не растёт.
 pub fn agent_request(text: &str) -> ChatRequest {
     ChatRequest::new(
         "local",
-        vec![Message::system(SYSTEM_PROMPT), Message::user(text)],
+        vec![
+            Message::system(system_with_playbook(SYSTEM_PROMPT, text)),
+            Message::user(text),
+        ],
     )
     .with_max_tokens(400)
+}
+
+/// Дополнить системную инструкцию плейбуком приложения, если он нужен.
+///
+/// Плейбук дописывается к тому же системному сообщению, а не вставляется
+/// отдельным: так формат переписки остаётся одинаковым при любой просьбе —
+/// и постоянной, и с плейбуком. Отдельное system-сообщение ломает часть
+/// шаблонов чата, где системная инструкция должна быть первой и единственной.
+fn system_with_playbook(base: &str, text: &str) -> String {
+    let context = crate::playbooks::playbook_context(text);
+    if context.is_empty() {
+        return base.to_string();
+    }
+    format!("{base}\n\n{context}")
 }
 
 /// Правила голосового ответа: он звучит вслух, а не читается.
@@ -170,7 +191,8 @@ pub const VOICE_RULES: &str = "Сейчас идёт голосовой диал
 Без списков, без markdown, без эмодзи, без ссылок, без представления себя. \
 Время и дату бери из строк ниже, не придумывай. \
 Дату и день недели произноси только если спросили именно их. \
-Если нужно действие — выполни его инструментом и одной фразой скажи, что сделано.";
+Если нужно действие — выполни его инструментом и одной фразой скажи, что сделано. \
+Если просят посчитать — посчитай в уме точно и назови только результат числом.";
 
 /// Запрос к модели в голосовом режиме.
 ///
@@ -189,14 +211,22 @@ pub fn voice_request(text: &str, time: Option<&str>, date: Option<&str>) -> Chat
             "Локальное время машины недоступно: не называй время, скажи, что не знаешь.".to_string()
         }
     };
+    let mut system = format!("{SYSTEM_PROMPT}\n{VOICE_RULES}\n{clock}");
+    // Плейбук в голосовом режиме нужен так же, как в текстовом: он подсказывает
+    // рабочие приёмы, а ответ будет коротким.
+    let context = crate::playbooks::playbook_context(text);
+    if !context.is_empty() {
+        system.push_str(&format!("\n\n{context}"));
+    }
     ChatRequest::new(
         "local",
-        vec![
-            Message::system(format!("{SYSTEM_PROMPT}\n{VOICE_RULES}\n{clock}")),
-            Message::user(text),
-        ],
+        vec![Message::system(system), Message::user(text)],
     )
     .with_max_tokens(160)
+    // Reasoning у моделей поколения 3.5+ выключаем: в голосовом диалоге это
+    // секунды молчания перед ответом, а «привет, сколько времени» рассуждений
+    // не требует. Для текстовых задач режим остаётся как есть.
+    .with_thinking(false)
 }
 
 /// Выполнить просьбу на подготовленной модели: инструменты вызываются до
@@ -616,12 +646,28 @@ mod tests {
         let started = Instant::now();
         let request = agent_request("открой ютуб в уже открытом браузере");
         assert_eq!(request.messages.len(), 2);
-        assert_eq!(request.messages[0].content, SYSTEM_PROMPT);
+        // Постоянная инструкция — основа системного сообщения; плейбук
+        // добавляется к ней, а не заменяет её.
+        assert!(request.messages[0].content.starts_with(SYSTEM_PROMPT));
         assert_eq!(
             request.messages[1].content,
             "открой ютуб в уже открытом браузере"
         );
         assert_eq!(MAX_ROUNDS, 8);
+        assert!(started.elapsed() < LIMIT);
+    }
+
+    /// Регрессия: плейбук подставляется по надобности, а не всегда.
+    #[test]
+    fn playbook_is_added_only_when_the_request_names_an_application() {
+        let started = Instant::now();
+        let without = agent_request("сколько сейчас времени");
+        assert_eq!(without.messages[0].content, SYSTEM_PROMPT);
+
+        let with = agent_request("открой Excel и введи данные");
+        assert!(with.messages[0].content.contains("Плейбук"));
+        assert!(with.messages[0].content.contains("Excel"));
+        assert!(with.messages[0].content.starts_with(SYSTEM_PROMPT));
         assert!(started.elapsed() < LIMIT);
     }
 
@@ -639,6 +685,17 @@ mod tests {
         // Голосовой ответ должен быть заметно короче текстового: длина ответа
         // прямо превращается в секунды синтеза.
         assert!(request.max_tokens.unwrap_or(u32::MAX) <= 160);
+    }
+
+    /// Регрессия качества: без явного правила счёта Qwen3.5-9B на «17 × 23»
+    /// отвечает неверно («триста девяноста четыре»). Правило заставляет её
+    /// считать, а не угадывать; замер — `services/voice/probe_voice_prompt.py`.
+    #[test]
+    fn voice_rules_demand_exact_arithmetic() {
+        assert!(
+            VOICE_RULES.contains("посчитай в уме точно"),
+            "правило точного счёта пропало из голосовой инструкции"
+        );
     }
 
     #[test]

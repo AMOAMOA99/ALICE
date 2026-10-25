@@ -9,6 +9,7 @@
 //! * [`runtime`] — сборка частей, запрос и корректное завершение.
 
 pub mod agent;
+pub mod playbooks;
 pub mod runtime;
 
 pub use agent::{

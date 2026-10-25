@@ -48,6 +48,7 @@ export interface EvolutionSnapshot {
 
 export type Status =
   | "ready"
+  | "available"
   | "degraded"
   | "initializing"
   | "paused"
@@ -404,6 +405,35 @@ export interface WeatherState {
   city: string | null;
   temperatureC: number | null;
   condition: string | null;
+  note: string | null;
+}
+
+/** Проверка обновлений на GitHub. */
+export interface UpdateCheck {
+  /** `upToDate` — установлена свежая версия, `available` — есть новее. */
+  status: "upToDate" | "available" | "unavailable" | "error";
+  currentVersion: string;
+  latestVersion: string | null;
+  title: string | null;
+  notes: string | null;
+  publishedAt: string | null;
+  assetName: string | null;
+  assetSize: number | null;
+  assetSha256: string | null;
+  url: string | null;
+  /** Почему обновления недоступны — показывается пользователю. */
+  note: string | null;
+}
+
+/** Результат скачивания обновления. */
+export interface UpdateInstall {
+  /** `verified` — файл скачан и сверен с хешем релиза. */
+  status: "downloaded" | "verified" | "error";
+  version: string;
+  artifactPath: string | null;
+  sha256: string | null;
+  /** Что осталось сделать оператору. */
+  nextStep: string | null;
   note: string | null;
 }
 

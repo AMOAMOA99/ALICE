@@ -2,6 +2,7 @@ import type { AiMode, Status } from "./types";
 
 export const STATUS_LABEL: Record<Status, string> = {
   ready: "Готово",
+  available: "Доступно",
   degraded: "Ограничено",
   initializing: "Запуск",
   paused: "Пауза",
@@ -67,6 +68,7 @@ export function aiModeLabel(mode: AiMode | null | undefined): string {
 export function statusTone(status: Status): "ok" | "warn" | "err" | "idle" {
   switch (status) {
     case "ready":
+    case "available":
       return "ok";
     case "degraded":
     case "initializing":

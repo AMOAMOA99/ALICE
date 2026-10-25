@@ -255,6 +255,8 @@ Electron использует тот же `ui/dist` и те же данные
 | `ALICE_MODEL_DIR` | каталог модели для llama.cpp |
 | `ALICE_PYTHON` | Python для воркеров UIA/TTS (по умолчанию `python` из PATH) |
 | `ALICE_UIA_WORKER` | путь к `uia_worker.py` вместо встроенной копии |
+| `ALICE_GITHUB_TOKEN` | GitHub-токен для проверки обновлений (иначе `gh auth token`) |
+| `ALICE_LLM_SPEC_DRAFT` | `1` — включить speculative decoding (по умолчанию выключен) |
 | `RUST_LOG` | фильтр журнала (`info`, `debug`, `trace`, …) |
 | `LOCALAPPDATA` | подмена каталога данных для тестов/изоляции |
 

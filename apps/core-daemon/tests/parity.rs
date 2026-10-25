@@ -1,4 +1,4 @@
-//! Паритет команд: каждая из 46 команд доступна через процесс ядра.
+//! Паритет команд: каждая из 49 команд доступна через процесс ядра.
 //!
 //! Тест поднимает настоящий `alice-core-daemon` с изолированным `LOCALAPPDATA`
 //! и проверяет JSON-контракт: те же имена, те же аргументы `camelCase`, те же
@@ -130,10 +130,10 @@ fn array_len(value: &Value) -> usize {
 fn every_command_answers_over_json_rpc() {
     let mut daemon = Daemon::start();
 
-    // Служебный статус: ровно 47 команд.
+    // Служебный статус: ровно 49 команд.
     let status = daemon.ok("core_status", json!({}));
     assert_eq!(status["state"], "ready");
-    assert_eq!(array_len(&status["commands"]), 47);
+    assert_eq!(array_len(&status["commands"]), 49);
     assert_eq!(status["version"], env!("CARGO_PKG_VERSION"));
 
     // Снимки и журналы.
@@ -182,6 +182,20 @@ fn every_command_answers_over_json_rpc() {
     let weather = daemon.ok("weather", json!({}));
     assert_eq!(weather["status"], "unavailable");
     assert!(weather["note"].is_string());
+
+    // Обновления: проверка ходит в GitHub, поэтому честный ответ — либо
+    // «доступна новая версия», либо «обновление недоступно» с причиной.
+    // Молчаливого «обновлений нет» быть не должно.
+    let update = daemon.ok("update_check", json!({}));
+    assert!(!update["currentVersion"].as_str().unwrap_or_default().is_empty());
+    assert!(["upToDate", "available", "unavailable", "error"]
+        .contains(&update["status"].as_str().unwrap_or_default()));
+    if update["status"] == "unavailable" {
+        assert!(
+            update["note"].is_string(),
+            "недоступность обновлений должна объясняться"
+        );
+    }
 
     // Безопасная команда без моделей.
     assert!(daemon.ok("stop_speech", json!({})).is_null());

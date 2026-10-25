@@ -173,6 +173,13 @@ pub struct ChatRequest {
     pub stop: Vec<String>,
     /// Зерно генерации (детерминированность в тестах).
     pub seed: Option<u64>,
+    /// Включить ли reasoning (thinking) у моделей поколения 3.5+.
+    ///
+    /// `None` — не задавать (поведение сервера: обычно auto). `Some(false)` —
+    /// выключить: для голосового диалога reasoning означает секунды молчания
+    /// перед ответом, а для короткой фразы он не нужен. `Some(true)` — включить
+    /// явно, когда нужны рассуждения.
+    pub thinking: Option<bool>,
 }
 
 impl ChatRequest {
@@ -186,6 +193,7 @@ impl ChatRequest {
             max_tokens: None,
             stop: Vec::new(),
             seed: None,
+            thinking: None,
         }
     }
 
@@ -210,6 +218,12 @@ impl ChatRequest {
     /// Задать зерно генерации.
     pub fn with_seed(mut self, seed: u64) -> Self {
         self.seed = Some(seed);
+        self
+    }
+
+    /// Включить или выключить reasoning-режим.
+    pub fn with_thinking(mut self, thinking: bool) -> Self {
+        self.thinking = Some(thinking);
         self
     }
 

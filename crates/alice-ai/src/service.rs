@@ -192,7 +192,7 @@ impl AiRouter {
             ));
         }
 
-        let mut attempts: Vec<(String, bool)> = Vec::new();
+        let mut attempts: Vec<(String, bool, bool)> = Vec::new();
         let (context, tier, result) = run_chain(
             &chain,
             task_id,
@@ -200,7 +200,8 @@ impl AiRouter {
             &self.performed,
             |step, _reason| {
                 let outcome = step.provider.generate(request, cancel);
-                attempts.push((step.id.clone(), outcome.is_ok()));
+                let cancelled = matches!(&outcome, Err(AiError::Cancelled));
+                attempts.push((step.id.clone(), outcome.is_ok(), cancelled));
                 match outcome {
                     Ok(response) => OperationResult::success(response),
                     Err(error) => operation_result_for(&step.id, error),
@@ -209,7 +210,13 @@ impl AiRouter {
             || OperationResult::unavailable("ИИ недоступен", "ни один провайдер не смог ответить"),
         );
 
-        for (id, success) in &attempts {
+        for (id, success, cancelled) in &attempts {
+            // Отмена — не отказ: пользователь сам остановил ответ. Считать её
+            // отказом значит размыкать предохранитель за несколько нажатий
+            // «стоп» и потом честно, но неверно сообщать «ИИ недоступен».
+            if *cancelled {
+                continue;
+            }
             if let Some(breaker) = self.breakers.get_mut(id) {
                 if *success {
                     breaker.record_success();
@@ -222,8 +229,8 @@ impl AiRouter {
         if let Some(response) = result.data.clone() {
             let switched_from = attempts
                 .iter()
-                .filter(|(_, success)| !success)
-                .map(|(id, _)| id.clone())
+                .filter(|(_, success, _)| !success)
+                .map(|(id, _, _)| id.clone())
                 .collect();
             return Ok(ChatOutcome {
                 response,
@@ -475,9 +482,66 @@ mod tests {
         }
     }
 
+    /// Провайдер, который «отменяется» во время генерации.
+    struct CancellingProvider {
+        id: String,
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl AiProvider for CancellingProvider {
+        fn id(&self) -> &str {
+            &self.id
+        }
+
+        fn capabilities(&self) -> ProviderCapabilities {
+            ProviderCapabilities::text_only(4096)
+        }
+
+        fn probe(&self) -> Result<Availability> {
+            Ok(Availability::Ready {
+                latency: Duration::from_millis(1),
+            })
+        }
+
+        fn generate(&self, _request: &ChatRequest, _cancel: &CancelScope) -> Result<ChatResponse> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Err(AiError::Cancelled)
+        }
+    }
+
     #[test]
-    fn cancellation_is_not_retried_on_reserve() {
-        let calls = Arc::new(AtomicUsize::new(0));
+    fn repeated_cancellation_does_not_open_the_breaker() {
+        // Пользователь трижды подряд остановил ответ (порог отказа — тоже 3).
+        // Если считать отмену отказом, предохранитель разомкнётся и ИИ начнёт
+        // честно, но неверно сообщать «недоступен после отказов».
+        let primary_calls = Arc::new(AtomicUsize::new(0));
+        let reserve_calls = Arc::new(AtomicUsize::new(0));
+        let mut router = AiRouter::with_breaker_policy(3, Duration::from_secs(60));
+        router.add(RouterStep::primary(Arc::new(CancellingProvider {
+            id: "primary".into(),
+            calls: Arc::clone(&primary_calls),
+        })));
+        router.add(RouterStep::reserve(Arc::new(ScriptedProvider::new(
+            "reserve",
+            false,
+            Arc::clone(&reserve_calls),
+        ))));
+
+        for index in 0..5 {
+            let error = router
+                .chat(&request(), &CancelScope::new(), &format!("task-cancel-{index}"))
+                .expect_err("отмена");
+            assert!(matches!(error, AiError::Cancelled), "ожидалась отмена");
+        }
+
+        // Резерв не запускался ни разу: отмена не повод переключаться.
+        assert_eq!(reserve_calls.load(Ordering::SeqCst), 0);
+        // Основной провайдер вызывался все 5 раз: предохранитель не разомкнут.
+        assert_eq!(primary_calls.load(Ordering::SeqCst), 5);
+    }
+
+    #[test]
+    fn cancellation_is_not_retried_on_reserve() {        let calls = Arc::new(AtomicUsize::new(0));
         let mut router = AiRouter::new();
         router.add(RouterStep::primary(Arc::new(ScriptedProvider::new(
             "primary",

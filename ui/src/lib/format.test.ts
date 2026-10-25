@@ -17,7 +17,9 @@ describe("format", () => {
     "maps statuses to labels and tones",
     () => {
       expect(statusLabel("ready")).toBe("Готово");
+      expect(statusLabel("available")).toBe("Доступно");
       expect(statusTone("ready")).toBe("ok");
+      expect(statusTone("available")).toBe("ok");
       expect(statusTone("degraded")).toBe("warn");
       expect(statusTone("failed")).toBe("err");
       expect(statusTone("unavailable")).toBe("idle");

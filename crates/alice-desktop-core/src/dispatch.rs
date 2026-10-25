@@ -60,6 +60,8 @@ pub const COMMANDS: &[&str] = &[
     "learning_index_source",
     "media_now_playing",
     "weather",
+    "update_check",
+    "update_install",
 ];
 
 fn to_json<T: Serialize>(value: T) -> Result<Value, String> {
@@ -227,6 +229,21 @@ pub async fn dispatch(desktop: &Arc<Desktop>, command: &str, args: Value) -> Res
         )?),
         "media_now_playing" => to_json(media_now_playing()),
         "weather" => to_json(weather()),
+        "update_check" => {
+            // Проверка ходит в сеть и может занять время — уводим её с пула
+            // асинхронных задач, чтобы не блокировать приём команд.
+            let result = tokio::task::spawn_blocking(super::updates::check)
+                .await
+                .map_err(|error| format!("Проверка обновлений прервана: {error}"))?;
+            to_json(result)
+        }
+        "update_install" => {
+            let requested = opt::<String>(&args, "version")?;
+            let result = tokio::task::spawn_blocking(move || super::updates::install(requested))
+                .await
+                .map_err(|error| format!("Установка обновления прервана: {error}"))?;
+            to_json(result)
+        }
         other => Err(format!("Неизвестная команда ядра: {other}")),
     }
 }
@@ -239,7 +256,7 @@ mod tests {
     #[test]
     fn commands_match_the_interface_contract() {
         let unique: HashSet<&str> = COMMANDS.iter().copied().collect();
-        assert_eq!(COMMANDS.len(), 47, "контракт — 47 команд");
+        assert_eq!(COMMANDS.len(), 49, "контракт — 49 команд");
         assert_eq!(unique.len(), COMMANDS.len(), "имена не повторяются");
         for name in [
             "system_state",
@@ -250,6 +267,8 @@ mod tests {
             "evolution_snapshot",
             "media_now_playing",
             "weather",
+            "update_check",
+            "update_install",
         ] {
             assert!(COMMANDS.contains(&name), "нет команды {name}");
         }

@@ -5,7 +5,7 @@
 //! подходящей модели нет — это [`AiError::NoModel`] с перечнем причин, а не
 //! тихая деградация до модели, которая не умеет нужное.
 
-use crate::catalog::{ModelSpec, Rating};
+use crate::catalog::{ModelRole, ModelSpec, Rating};
 use crate::error::{AiError, Result};
 use alice_resources::{Profile, SystemSnapshot};
 
@@ -114,6 +114,12 @@ pub fn select(
     let mut rejected = Vec::new();
 
     for model in catalog {
+        // Draft-модели не отвечают пользователю: они лишь предсказывают
+        // токены, которые проверяет основная модель. В выбор диалога они
+        // не попадают.
+        if model.role != ModelRole::Dialogue {
+            continue;
+        }
         if requirements.needs_tools && model.tool_calls < Rating::Good {
             rejected.push(Rejection {
                 id: model.id.to_string(),
@@ -261,7 +267,57 @@ mod tests {
             Profile::Performance,
         )
         .expect("выбор");
-        assert_eq!(selection.chosen.id, "qwen2.5-7b-instruct-q4");
+        // Qwen3.5-9B (9 млрд) — крупнейшая диалоговая модель, что помещается
+        // в 12 ГиБ VRAM. Замерено 2026-10-25 на RTX 3060.
+        assert_eq!(selection.chosen.id, "qwen3.5-9b-instruct-q4");
+    }
+
+    #[test]
+    fn a_model_that_does_not_fit_anywhere_is_rejected() {
+        // 512 МБ VRAM и 512 МБ RAM: даже самая маленькая модель (0,5B:
+        // 600 МБ VRAM / 700 МБ RAM) не влезает никуда.
+        let error = select(
+            &builtin_catalog(),
+            &Requirements::default(),
+            &snapshot(Some(512 * 1024 * 1024), 512 * 1024 * 1024),
+            Profile::Performance,
+        )
+        .expect_err("некуда запускать");
+        match error {
+            AiError::NoModel(reason) => {
+                assert!(reason.contains("не помещается"));
+                assert!(reason.contains("qwen2.5-0.5b-instruct-q4"));
+            }
+            other => panic!("ожидался NoModel, получено {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_large_model_stays_selectable_when_only_ram_is_available() {
+        // 6 ГиB VRAM, но 32 ГиБ RAM: 9B не влезает в видеокарту, зато влезает
+        // в оперативную память — модель остаётся доступной (частично на CPU).
+        let selection = select(
+            &builtin_catalog(),
+            &Requirements::default(),
+            &snapshot(Some(6 * GIB), 32 * GIB),
+            Profile::Performance,
+        )
+        .expect("выбор");
+        assert_eq!(selection.chosen.id, "qwen3.5-9b-instruct-q4");
+    }
+
+    #[test]
+    fn draft_models_are_never_chosen_for_the_dialogue() {
+        // 12 ГиБ VRAM: и 9B, и draft-4B влезают. Выбирать должна 9B —
+        // draft-модель в диалог не выходит.
+        let selection = select(
+            &builtin_catalog(),
+            &Requirements::default(),
+            &snapshot(Some(12 * GIB), 32 * GIB),
+            Profile::Eco,
+        )
+        .expect("выбор");
+        assert_ne!(selection.chosen.id, "qwen3.5-4b-instruct-q4");
     }
 
     #[test]
@@ -290,15 +346,59 @@ mod tests {
             needs_vision: true,
             ..Requirements::default()
         };
+        // Локальный рантайм не подключает `mmproj`, поэтому ни одна модель
+        // каталога не умеет видеть. Требование обязано быть отклонено с
+        // честным перечислением причин, а не удовлетворено «как-нибудь».
         let error = select(
             &builtin_catalog(),
             &requirements,
             &snapshot(Some(12 * GIB), 32 * GIB),
             Profile::Eco,
         )
-        .expect_err("нет модели со зрением");
+        .expect_err("зрения нет ни у одной модели");
         match error {
-            AiError::NoModel(reason) => assert!(reason.contains("изображения")),
+            AiError::NoModel(reason) => {
+                assert!(reason.contains("изображения"), "непонятно: {reason}");
+                // Причина названа для каждой отклонённой модели, а не для одной.
+                assert!(reason.contains("qwen3.5-9b-instruct-q4"));
+                assert!(reason.contains("qwen3-4b-instruct-2507-q4"));
+            }
+            other => panic!("ожидался NoModel, получено {other:?}"),
+        }
+    }
+
+    /// Модель, заявляющая зрение, обязана уметь его и в рантайме.
+    ///
+    /// Это защита от «обещания возможности, которой нет»: пока `mmproj`
+    /// не подключён, в каталоге не должно быть моделей с `vision: true`.
+    #[test]
+    fn no_model_claims_vision_without_a_runtime_capability() {
+        for model in builtin_catalog() {
+            assert!(
+                !model.vision,
+                "{} заявляет зрение, но локальный запуск не подключает mmproj",
+                model.id
+            );
+        }
+    }
+
+    #[test]
+    fn a_requirement_nobody_satisfies_is_an_error() {
+        // В каталоге нет модели с контекстом 1 000 000 — это честная ошибка
+        // с перечислением причин, а не молчаливая деградация.
+        let requirements = Requirements {
+            min_context: 1_000_000,
+            ..Requirements::default()
+        };
+        let error = select(
+            &builtin_catalog(),
+            &requirements,
+            &snapshot(Some(12 * GIB), 32 * GIB),
+            Profile::Eco,
+        )
+        .expect_err("нет модели с таким контекстом");
+        match error {
+            AiError::NoModel(reason) => assert!(reason.contains("контекст")),
             other => panic!("ожидался NoModel, получено {other:?}"),
         }
     }

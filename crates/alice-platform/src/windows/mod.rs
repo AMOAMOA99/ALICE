@@ -19,7 +19,10 @@ mod tesseract;
 mod uia;
 mod win32;
 
-pub use input::{Win32ClipboardService, Win32InputService, Win32WindowControl};
+pub use input::{
+    key_event, pressed_keys, release_all, type_text, Win32ClipboardService, Win32InputService,
+    Win32WindowControl,
+};
 pub use qwen_tts::QwenSpeechService;
 pub use screen::Win32ScreenService;
 pub use silero::SileroSpeechService;
@@ -27,8 +30,8 @@ pub use speech::{PiperSpeechService, SapiSpeechService, WinRtSpeechService};
 pub use tesseract::TesseractOcrService;
 pub use uia::PythonUiAutomation;
 pub use win32::{
-    dpi_awareness, ensure_dpi_awareness, local_date_label, local_time_label, virtual_screen,
-    DpiAwareness, RawWindow,
+    dpi_awareness, ensure_dpi_awareness, enumerate_windows, local_date_label, local_time_label,
+    virtual_screen, DpiAwareness, RawWindow,
 };
 
 use std::path::Path;

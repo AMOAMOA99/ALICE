@@ -30,6 +30,8 @@ import type {
   PerformanceMetrics,
   DefenderStatus,
   WeatherState,
+  UpdateCheck,
+  UpdateInstall,
 } from "./types";
 
 // Одна оболочка после гейта X (ADR-0023/0021): Electron — window.alice из
@@ -192,4 +194,9 @@ export const bridge = {
   mediaNowPlaying: (): Promise<MediaNowPlaying | null> =>
     call<MediaNowPlaying | null>("media_now_playing"),
   weather: (): Promise<WeatherState> => call<WeatherState>("weather"),
+  /** Проверить наличие новой версии на GitHub. */
+  updateCheck: (): Promise<UpdateCheck> => call<UpdateCheck>("update_check"),
+  /** Скачать и проверить артефакт обновления. */
+  updateInstall: (version?: string): Promise<UpdateInstall> =>
+    call<UpdateInstall>("update_install", version ? { version } : {}),
 };

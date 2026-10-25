@@ -173,6 +173,15 @@ impl OpenAiCompatProvider {
         if let Some(seed) = request.seed {
             body.insert("seed".into(), json!(seed));
         }
+        // Reasoning-режим моделей поколения 3.5+: llama-server принимает его
+        // через chat_template_kwargs. Для голоса выключаем явно: thinking даёт
+        // секунды молчания перед ответом, а ответ и так короткий.
+        if let Some(thinking) = request.thinking {
+            body.insert(
+                "chat_template_kwargs".into(),
+                json!({ "enable_thinking": thinking }),
+            );
+        }
         Value::Object(body)
     }
 
