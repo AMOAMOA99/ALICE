@@ -581,7 +581,7 @@ npm --prefix ui run build
 npm --prefix ui run test
 ```
 
-- Полный `cargo test --workspace` — 946 passed, 0 failed (2026-10-25); запускать
+- Полный `cargo test --workspace` — 947 passed, 0 failed (2026-10-25); запускать
   одиночно, без параллельных `cargo` на том же `target`.
 - Бенчмарк FTS5 и нагрузочный тест `EventStore` помечены `#[ignore]`.
 - `alice-platform network::tests::unreachable_address_is_not_reported_as_connected`

@@ -89,7 +89,7 @@ npm --prefix apps/electron run smoke   # дымовой прогон без по
 провалом. Полные инструкции запуска, сборки и восстановления — `docs/IMPLEMENTATION.md` §4.2.
 
 Полный набор тестов — `cargo test --workspace --locked`; фактический прогон:
-**946 passed, 0 failed** (70 прогонов `ok`, см. `docs/STATUS.md`).
+**947 passed, 0 failed** (70 прогонов `ok`, см. `docs/STATUS.md`).
 Паритет команд — `cargo test -p alice-core-daemon --test parity`
 (поднимает настоящий daemon с изолированным `LOCALAPPDATA`).
 Точечные прогоны:

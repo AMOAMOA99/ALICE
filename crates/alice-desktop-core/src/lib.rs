@@ -1156,6 +1156,11 @@ async fn send_command(
                 ),
                 "info",
             );
+            // Обучение на опыте: выполненные действия становятся паттернами.
+            // Best-effort — ошибка записи не роняет ответ пользователю.
+            if !answer.actions.is_empty() {
+                let _ = record_experience_for_actions(&desktop, &answer.actions);
+            }
             Ok(CommandResult {
                 ok: true,
                 text: answer.text,
@@ -2904,12 +2909,77 @@ pub fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
+/// Зафиксировать выполненные действия как паттерны опыта.
+///
+/// Каждая успешная последовательность инструментов записывается в
+/// `learning_experience` (kind = `task_sequence`, ключ — имена инструментов),
+/// а каждое отдельное действие — как `tool` (ключ — имя инструмента).
+/// Это best-effort: ошибка открытия памяти или записи игнорируется, чтобы
+/// не влиять на ответ диалога.
+fn record_experience_for_actions(desktop: &Desktop, actions: &[String]) -> Result<(), String> {
+    let db = alice_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    for (kind, key, summary) in experience_patterns_from_actions(actions) {
+        let _ = db.record_experience(&kind, &key, &summary);
+    }
+    Ok(())
+}
+
+/// Нормализовать выполненные действия в паттерны опыта.
+///
+/// Возвращает список `(kind, key, summary)`: одна запись `task_sequence` для
+/// последовательности из ≥ 2 инструментов и по одной `tool` на каждый
+/// уникальный инструмент. Чистая функция без побочных эффектов — легко
+/// тестируется.
+fn experience_patterns_from_actions(actions: &[String]) -> Vec<(String, String, String)> {
+    let mut tools: Vec<&str> = actions
+        .iter()
+        .map(|action| action.split(':').next().unwrap_or_default().trim())
+        .filter(|name| !name.is_empty())
+        .collect();
+    tools.sort_unstable();
+    tools.dedup();
+    let mut patterns = Vec::new();
+    if tools.len() >= 2 {
+        let key = tools.join(">");
+        patterns.push(("task_sequence".to_string(), key.clone(), key));
+    }
+    for tool in tools {
+        patterns.push(("tool".to_string(), tool.to_string(), tool.to_string()));
+    }
+    patterns
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::time::Duration;
 
     const TEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+    /// Регрессия: успешно выполненные действия нормализуются в паттерны
+    /// опыта (последовательность + инструменты), а пустой список пуст.
+    #[test]
+    fn actions_are_normalized_into_experience_patterns() {
+        assert!(experience_patterns_from_actions(&[]).is_empty());
+
+        let patterns = experience_patterns_from_actions(&[
+            "window.focus: ok".to_string(),
+            "ui.type: ok".to_string(),
+            "window.focus: ok".to_string(),
+        ]);
+        assert_eq!(
+            patterns.len(),
+            3,
+            "последовательность + 2 уникальных инструмента"
+        );
+        assert!(patterns.iter().any(|(kind, _, _)| kind == "task_sequence"));
+        assert!(patterns
+            .iter()
+            .any(|(kind, key, _)| kind == "tool" && key == "ui.type"));
+        assert!(patterns
+            .iter()
+            .any(|(kind, key, _)| kind == "tool" && key == "window.focus"));
+    }
 
     fn wav(samples: &[i16]) -> Vec<u8> {
         let data_len = samples.len() * 2;
