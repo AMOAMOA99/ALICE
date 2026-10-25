@@ -82,7 +82,7 @@ autonomy, memory, resources, tools, core}`; обратных зависимос�
 | Голос | `synthesize_speech`, `transcribe_audio`, `stop_speech`, `warm_voice`, `voice_settings`, `set_voice_setting` |
 | Память | `memory_entries`, `memory_similar`, `memory_remember`, `memory_forget`, `memory_set_entry_disabled`, `memory_set_domain`, `memory_import_json`, `memory_prune`, `memory_export_json`, `memory_duplicates` |
 | Sentinel | `sentinel_history`, `sentinel_integrity`, `sentinel_defender`, `sentinel_policy` |
-| Обучение | `learning_skills`, `learning_experiments`, `learning_candidates`, `learning_dataset`, `learning_skill_transition`, `learning_skill_rollback`, `learning_rules`, `learning_evaluate_rule`, `learning_record_experiment`, `learning_sources`, `learning_source_add`, `learning_source_remove`, `learning_source_set_status`, `learning_index_source` |
+| Обучение | `learning_skills`, `learning_experiments`, `learning_candidates`, `learning_dataset`, `learning_skill_transition`, `learning_skill_rollback`, `learning_rules`, `learning_evaluate_rule`, `learning_record_experiment`, `learning_sources`, `learning_source_add`, `learning_source_remove`, `learning_source_set_status`, `learning_index_source`, `learning_search` |
 | Метрики | `performance_metrics` |
 | Медиа/погода | `media_now_playing`, `weather` |
 | Безопасность | `permission_history`, `permission_clear`, `guard_metrics`, `guard_classify` |
@@ -126,7 +126,7 @@ autonomy, memory, resources, tools, core}`; обратных зависимос�
   `nodeIntegration=false`, `webviewTag=false`, меню убрано;
 - `ui/dist` раздаётся по схеме `alice://app/`; CSP ставится заголовком на каждый
   ответ, `file://` не используется;
-- IPC: `alice:invoke` проверяет имя команды по белому списку (44) и отклоняет
+- IPC: `alice:invoke` проверяет имя команды по белому списку (50) и отклоняет
   неизвестную; ответ — `{ok:true,value}` / `{ok:false,error}`, поэтому renderer
   получает чистый текст ошибки;
 - навигация и новые окна запрещены, браузерные разрешения (микрофон, камера,
@@ -168,7 +168,7 @@ autonomy, memory, resources, tools, core}`; обратных зависимос�
 | `events` — Журнал | `events` |
 | `memory` — Память | `memory_entries`, `memory_similar`, `memory_remember`, `memory_forget`, `memory_set_entry_disabled`, `memory_set_domain`, `memory_export_json`, `memory_import_json`, `memory_prune`, `memory_duplicates` |
 | `voice` — Голос | `voice_settings`, `set_voice_setting`, `synthesize_speech`, `stop_speech` |
-| `learning` — Обучение | `learning_skills`, `learning_experiments`, `learning_candidates`, `learning_rules`, `learning_dataset`, `learning_skill_transition`, `learning_skill_rollback`, `learning_evaluate_rule`, `learning_sources`, `learning_source_add`, `learning_source_remove`, `learning_source_set_status`, `learning_index_source` |
+| `learning` — Обучение | `learning_skills`, `learning_experiments`, `learning_candidates`, `learning_rules`, `learning_dataset`, `learning_skill_transition`, `learning_skill_rollback`, `learning_evaluate_rule`, `learning_sources`, `learning_source_add`, `learning_source_remove`, `learning_source_set_status`, `learning_index_source`, `learning_search` |
 | `vision` — Зрение | `system_state.vision` |
 | `models` — Модели | `system_state.ai` |
 | `integrations` — Интеграции | `system_state.integrations` |
@@ -441,7 +441,7 @@ OBSERVE → INTERPRET → PLAN → VALIDATE → EXECUTE → VERIFY → (RECOVER)
 ### 7.1. Хранилище
 
 - SQLite, `bundled`, WAL, `synchronous=NORMAL`, `busy_timeout` 5 с.
-- Миграции версионируются; текущая схема — v6.
+- Миграции версионируются; текущая схема — v7.
 - `PRAGMA integrity_check` при открытии.
 - Бэкапы `VACUUM INTO`, `MAX_BACKUPS=5`.
 
@@ -488,6 +488,10 @@ OBSERVE → INTERPRET → PLAN → VALIDATE → EXECUTE → VERIFY → (RECOVER)
   не-`local_file` типы отклоняются. `registered` очищает индекс, `indexed` без
   фрагментов отклоняется. Сеть, планировщик простоя, датасеты и обучение ещё
   не подключены — раздел остаётся «частично».
+- Поиск по индексу (схема v7): `search_chunks(query, limit)` — подстрочный
+  регистронезависимый поиск по фрагментам `learning_chunks` (пустой запрос и
+  лимит > 50 отсекаются); команда `learning_search`; метод `bridge.learningSearch`
+  и поле поиска в панели «Источники данных» (`LearningPage`).
 
 ## 8. Sentinel
 
@@ -569,7 +573,8 @@ npm --prefix ui run build
 npm --prefix ui run test
 ```
 
-- Полный `cargo test --workspace` **не запускать без согласования**.
+- Полный `cargo test --workspace` — 942 passed, 0 failed (2026-10-25); запускать
+  одиночно, без параллельных `cargo` на том же `target`.
 - Бенчмарк FTS5 и нагрузочный тест `EventStore` помечены `#[ignore]`.
 - `alice-platform network::tests::unreachable_address_is_not_reported_as_connected`
   недетерминирован из-за прокси/VPN и помечен `#[ignore]`.

@@ -19,10 +19,10 @@
 ## Что умеет
 
 - **Локальная модель**: `llama-server` + GGUF, по умолчанию
-  Qwen3-4B-Instruct-2507 (Q4_K_M, 32k контекста). В каталоге также Qwen3-1.7B
-  и Qwen2.5 0.5B/1.5B/3B/7B; модель выбирается под доступную память.
-  Qwen3.5-9B в поставку не входит: проверенная модель — 4B; переход и
-  бенчмарк — ADR-0020 (гейт D2).
+  Qwen3.5-9B Q4_K_M (CUDA, основная диалоговая; проверена по качеству,
+  ADR-0020). Qwen3-4B остаётся как draft для speculative decoding (выключен по
+  умолчанию). В каталоге также Qwen3-1.7B и Qwen2.5 0.5B/1.5B/3B/7B; модель
+  выбирается под доступную память.
 - **Command Center**: Electron + React 19 + TypeScript. Страницы «Командный
   центр», «Диалог», «Память», «Обучение», «Голос», «Настройки»; данные из
   реальных API, недоступное помечено честно.
@@ -89,7 +89,7 @@ npm --prefix apps/electron run smoke   # дымовой прогон без по
 провалом. Полные инструкции запуска, сборки и восстановления — `docs/IMPLEMENTATION.md` §4.2.
 
 Полный набор тестов — `cargo test --workspace --locked`; фактический прогон:
-**863 passed, 0 failed, 5 ignored**, `EXIT=0` (см. `docs/STATUS.md`).
+**942 passed, 0 failed** (70 прогонов `ok`, см. `docs/STATUS.md`).
 Паритет команд — `cargo test -p alice-core-daemon --test parity`
 (поднимает настоящий daemon с изолированным `LOCALAPPDATA`).
 Точечные прогоны:
@@ -109,7 +109,7 @@ powershell -ExecutionPolicy Bypass -File scripts\fetch_runtime.ps1
 powershell -ExecutionPolicy Bypass -File scripts\fetch_runtime.ps1 -Check
 ```
 
-Скрипт умеет выбрать модель: `-Model qwen3-4b | qwen3-1.7b | qwen2.5-1.5b`,
+Скрипт умеет выбрать модель: `-Model qwen3.5-9b | qwen3.5-4b | qwen3-4b | qwen3-1.7b | qwen2.5-1.5b`,
 а также русскую модель Vosk:
 `-VoskModel small-ru-0.22 | ru-0.22 | ru-0.42`.
 
@@ -141,9 +141,9 @@ powershell -ExecutionPolicy Bypass -File scripts\verify_install.ps1
 | Что | Объём |
 |---|---|
 | Приложение (Electron) | ~10–20 МБ |
-| Модель Qwen3-4B Q4_K_M | 2,4 ГБ |
+| Модель Qwen3.5-9B Q4_K_M | ≈ 6,5 ГБ VRAM |
 | Vosk + русская модель | 210 МБ |
-| llama.cpp (CPU + Vulkan) | 135 МБ |
+| llama.cpp (CUDA; Vulkan — запасной) | 135 МБ |
 | Tesseract + tessdata | 18 МБ |
 | Qwen3-TTS Base | ≈ 4,5 ГБ |
 | Python + CUDA PyTorch | зависит от сборки |
@@ -151,9 +151,10 @@ powershell -ExecutionPolicy Bypass -File scripts\verify_install.ps1
 Итоговый размер runtime зависит от установленной CUDA-сборки PyTorch; точное
 число не заявляется. Модели скачиваются отдельно и в установщик не входят.
 
-RAM: 8 ГБ минимум, 16 ГБ рекомендуется. GPU не обязателен для LLM (Vulkan/CPU),
-но для TTS нужна CUDA-совместимая карта; измеренный пик Qwen3-TTS — 4,66–4,76 ГБ
-VRAM при бюджете 8 ГБ.
+RAM: 8 ГБ минимум, 16 ГБ рекомендуется. Для LLM основной бэкенд — CUDA
+(llama.cpp); Vulkan используется как запасной на машинах без CUDA, CPU — при
+`-ngl 0`. Для TTS нужна CUDA-совместимая карта; измеренный пик Qwen3-TTS —
+4,66–4,76 ГБ VRAM при бюджете 8 ГБ.
 
 ## Структура
 
@@ -180,14 +181,11 @@ docs/              MASTER_PLAN, PROJECT, IMPLEMENTATION, STATUS, DECISIONS
 - Остановка TTS убивает CUDA-воркер; следующая фраза снова загружает модель.
 - Нейроэмбеддинги не подключены — только hashing-поиск.
 - Sentinel не читает журнал Windows/ETW; Defender только отображается.
-- Координаты при масштабе экрана ≠ 100 % и точность grounding живьём не
-  проверены.
-- Linux и многочасовой соак не выполнялись; полный workspace-прогон был
-  промежуточным. Финальные проверки и стресс-тесты — после всех этапов обоих
-  контуров и заморозки кода (ADR-0022).
-- Electron не начат: это отдельный гейт после функциональных этапов 1–12.
-  После успешной финальной приёмки Tauri- и egui-интерфейсы и их код удаляются
-  полностью, без резерва (ADR-0021/0022).
+- Linux и многочасовой соак не выполнялись; финальные проверки и стресс-тесты —
+  после заморозки кода (ADR-0022).
+- Electron-оболочка реализована (этап 13); остаётся упаковка установщика
+  Electron + daemon (этап 14, нужен Inno Setup 6) и визуальная приёмка UI по
+  эталонному скриншоту и DPI (этап 18).
 
 Подробности и точные цифры — в `docs/STATUS.md`; планы — в `docs/PLAN.md`.
 

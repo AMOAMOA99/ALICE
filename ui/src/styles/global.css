@@ -3984,3 +3984,41 @@ html[data-motion="off"] *::after {
     grid-template-columns: 1fr;
   }
 }
+
+.source-search {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.source-search input {
+  flex: 1;
+  padding: 7px 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: rgba(12, 12, 20, 0.9);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.chunk-results {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 0;
+  list-style: none;
+}
+
+.chunk-results li {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: rgba(12, 12, 20, 0.55);
+}
+
+.chunk-results p {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--text);
+}

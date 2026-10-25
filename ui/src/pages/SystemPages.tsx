@@ -20,6 +20,7 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
+  Search,
   Settings,
   ShieldCheck,
   Sparkles,
@@ -56,6 +57,7 @@ import type {
   EvolutionSnapshot,
   UpdateCheck,
   UpdateInstall,
+  LearningChunk,
 } from "../lib/types";
 import { Panel, StatusPill } from "../components/Panel";
 import { UnavailablePage } from "../components/UnavailableCard";
@@ -2334,6 +2336,30 @@ function SourcesPanel({ onChanged }: { onChanged: () => void }) {
     license: "",
     trust: "fact" as LearningSource["trust"],
   });
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchResults, setSearchResults] = useState<LearningChunk[] | null>(null);
+  const [searchBusy, setSearchBusy] = useState(false);
+
+  const runSearch = async (event: FormEvent) => {
+    event.preventDefault();
+    const q = searchQuery.trim();
+    if (!q) {
+      return;
+    }
+    if (!hasCore()) {
+      setError("Оболочка Electron не запущена: поиск по источникам недоступен.");
+      return;
+    }
+    setSearchBusy(true);
+    setError(null);
+    try {
+      setSearchResults(await bridge.learningSearch(q));
+    } catch (cause) {
+      setError(messageOf(cause));
+    } finally {
+      setSearchBusy(false);
+    }
+  };
 
   const load = useCallback(() => {
     if (!hasCore()) {
@@ -2588,6 +2614,37 @@ function SourcesPanel({ onChanged }: { onChanged: () => void }) {
           </table>
         </div>
       )}
+      <form className="source-search" onSubmit={(event) => void runSearch(event)}>
+        <input
+          type="text"
+          placeholder="Поиск по проиндексированным источникам…"
+          value={searchQuery}
+          onChange={(event) => setSearchQuery(event.target.value)}
+        />
+        <button
+          type="submit"
+          className="button button--primary"
+          disabled={searchBusy || !searchQuery.trim()}
+        >
+          <Search size={13} /> {searchBusy ? "Поиск…" : "Найти"}
+        </button>
+      </form>
+      {searchResults !== null ? (
+        searchResults.length === 0 ? (
+          <p className="note">Ничего не найдено по запросу «{searchQuery.trim()}».</p>
+        ) : (
+          <ul className="chunk-results">
+            {searchResults.map((chunk) => (
+              <li key={`${chunk.sourceId}-${chunk.ordinal}`}>
+                <span className="mono muted">
+                  источник #{chunk.sourceId} · фрагмент #{chunk.ordinal + 1}
+                </span>
+                <p>{chunk.text}</p>
+              </li>
+            ))}
+          </ul>
+        )
+      ) : null}
     </Panel>
   );
 }
