@@ -1603,13 +1603,6 @@ const DATASET_SOURCES = [
   },
 ];
 
-const PLANNED_SKILLS = [
-  "Выбор инструмента по контексту задачи",
-  "Повторение безопасных рутинных действий",
-  "Работа с файлами проекта без подсказок",
-  "Уточняющий вопрос вместо догадки",
-];
-
 const STAGES = [
   {
     title: "Сбор опыта",
@@ -2085,22 +2078,6 @@ export function LearningPage({ state }: { state: SystemState | null }) {
           </ol>
         </Panel>
 
-        <Panel title="Планируемые навыки" icon={<Sparkles size={16} />}>
-          <ul className="learning-skills">
-            {PLANNED_SKILLS.map((skill) => (
-              <li key={skill}>
-                <CircleDashed size={14} aria-hidden="true" />
-                <span>{skill}</span>
-                <span className="learning-skills__state">0 %</span>
-              </li>
-            ))}
-          </ul>
-          <p className="note">
-            Проценты не нарисованы заранее: каждое значение будет считаться по
-            пройденным проверкам, а не по времени работы.
-          </p>
-        </Panel>
-
         <Panel
           title="Навыки ядра"
           icon={<Sparkles size={16} />}
@@ -2313,32 +2290,6 @@ export function LearningPage({ state }: { state: SystemState | null }) {
           </p>
         </Panel>
 
-        <Panel title="Безопасность" icon={<ShieldCheck size={16} />}>
-          <ul className="facts">
-            <li>
-              <span>Веса модели</span>
-              <strong>не меняются</strong>
-            </li>
-            <li>
-              <span>Сеть</span>
-              <strong>не используется</strong>
-            </li>
-            <li>
-              <span>Изменения</span>
-              <strong>только с откатом</strong>
-            </li>
-            <li>
-              <span>Запуск</span>
-              <strong>подтверждает человек</strong>
-            </li>
-          </ul>
-          <p className="note">
-            Автономность не означает бесконтрольность: обучение не сможет
-            обойти ToolBridge, отключить журнал или изменить собственные
-            разрешения.
-          </p>
-        </Panel>
-
         <Panel title="Журнал обучения" icon={<Lock size={16} />}>
           <div className="empty empty--page">
             <Lock size={24} />
@@ -2353,37 +2304,6 @@ export function LearningPage({ state }: { state: SystemState | null }) {
           </p>
         </Panel>
       </div>
-
-      <Panel title="Границы раздела" icon={<Brain size={16} />}>
-        <div className="info-grid">
-          <div className="info">
-            <span className="info__label">Что уже есть</span>
-            <strong>Память, журнал, реестр источников</strong>
-            <p>
-              Домены памяти и события ядра доступны только для чтения; реестр
-              хранит происхождение, лицензию и статус источников. Этого
-              достаточно для наблюдения, но не для обучения.
-            </p>
-          </div>
-          <div className="info">
-            <span className="info__label">Чего нет</span>
-            <strong>Планировщик, датасет, откат</strong>
-            <p>
-              Индексация ручная и только для локальных файлов; автономного сбора,
-              оценки и отката пока нет. Без них любой прогон был бы необратимым
-              изменением поведения без доказательства пользы.
-            </p>
-          </div>
-          <div className="info">
-            <span className="info__label">Когда включится</span>
-            <strong>Шаги этапа 19</strong>
-            <p>
-              После появления индексатора, планировщика и решения по политике
-              данных. До этого обучение остаётся Unavailable.
-            </p>
-          </div>
-        </div>
-      </Panel>
     </div>
   );
 }
