@@ -30,17 +30,16 @@ fn main() {
     println!("качаю: {} ({} байт)", asset.name, asset.size);
 
     let directory = std::env::temp_dir().join(format!("alice-update-probe-{}", std::process::id()));
-    let result = update_source::download_verified(
-        &source,
-        &asset,
-        asset.sha256.as_deref(),
-        &directory,
-    );
+    let result =
+        update_source::download_verified(&source, &asset, asset.sha256.as_deref(), &directory);
     match result {
         Ok(path) => {
             let actual = update_source::sha256_file(&path).expect("хеш");
             println!("скачано: {}", path.display());
-            println!("размер на диске: {} байт", std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0));
+            println!(
+                "размер на диске: {} байт",
+                std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0)
+            );
             println!("sha256: {actual}");
             match asset.sha256.as_deref() {
                 Some(expected) => {

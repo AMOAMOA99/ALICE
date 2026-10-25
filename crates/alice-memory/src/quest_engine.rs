@@ -38,7 +38,12 @@ impl DiagnosticEvent {
     pub fn new(kind: DiagnosticKind, message: impl Into<String>, urgency: f64) -> Self {
         let message = message.into();
         let fingerprint = format!("{}:{message}", kind_fingerprint(kind));
-        Self { kind, message, urgency, fingerprint }
+        Self {
+            kind,
+            message,
+            urgency,
+            fingerprint,
+        }
     }
 }
 
@@ -65,7 +70,11 @@ pub struct QuestEngine {
 
 impl QuestEngine {
     pub fn new(max_quests: usize) -> Self {
-        Self { quests: Vec::new(), seen: BTreeSet::new(), max_quests }
+        Self {
+            quests: Vec::new(),
+            seen: BTreeSet::new(),
+            max_quests,
+        }
     }
 
     /// Предложить квест по диагностическому событию. Возвращает `true`, если
@@ -92,7 +101,10 @@ impl QuestEngine {
 
     /// Активных квестов.
     pub fn active_count(&self) -> usize {
-        self.quests.iter().filter(|q| q.status == QuestStatus::Active).count()
+        self.quests
+            .iter()
+            .filter(|q| q.status == QuestStatus::Active)
+            .count()
     }
 
     /// Приоритизация: отсортировать незавершённые по убыванию срочности.
@@ -101,7 +113,11 @@ impl QuestEngine {
             .iter()
             .filter(|e| !self.seen.contains(&e.fingerprint))
             .collect();
-        items.sort_by(|a, b| b.urgency.partial_cmp(&a.urgency).unwrap_or(std::cmp::Ordering::Equal));
+        items.sort_by(|a, b| {
+            b.urgency
+                .partial_cmp(&a.urgency)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         items
     }
 }

@@ -816,7 +816,8 @@ mod tests {
     }
 
     #[test]
-    fn budget_declares_approximate_memory_and_validates() {        let spec = find("qwen2.5-1.5b-instruct-q4").expect("модель");
+    fn budget_declares_approximate_memory_and_validates() {
+        let spec = find("qwen2.5-1.5b-instruct-q4").expect("модель");
         // С GPU: модель помещается в VRAM, RAM нужна только runtime.
         let gpu = snapshot(Some(12 * 1024 * 1024 * 1024), 32 * 1024 * 1024 * 1024);
         let with_gpu = budget_for(&spec, &gpu);

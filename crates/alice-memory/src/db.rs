@@ -523,9 +523,7 @@ impl MemoryDb {
     }
 
     /// Загрузить все проверки показателей (по времени).
-    pub fn profile_samples(
-        &self,
-    ) -> Result<Vec<(String, f64, String, u64, f64, u64)>, DbError> {
+    pub fn profile_samples(&self) -> Result<Vec<(String, f64, String, u64, f64, u64)>, DbError> {
         let conn = self.lock();
         let mut stmt = conn.prepare(
             "SELECT dimension, value, method, trials, uncertainty, at_ms
@@ -568,16 +566,19 @@ impl MemoryDb {
                successful_trials = excluded.successful_trials,
                total_trials = excluded.total_trials,
                updated_at_ms = excluded.updated_at_ms",
-            rusqlite::params![skill_id, deps, successful_trials as i64, total_trials as i64, now_millis()],
+            rusqlite::params![
+                skill_id,
+                deps,
+                successful_trials as i64,
+                total_trials as i64,
+                now_millis()
+            ],
         )?;
         Ok(())
     }
 
     /// Загрузить узел навыка.
-    pub fn skill_node(
-        &self,
-        skill_id: &str,
-    ) -> Result<Option<(Vec<String>, u64, u64)>, DbError> {
+    pub fn skill_node(&self, skill_id: &str) -> Result<Option<(Vec<String>, u64, u64)>, DbError> {
         let conn = self.lock();
         let row = conn
             .query_row(

@@ -80,7 +80,8 @@ pub struct Update {
 impl Update {
     /// Каталог «предыдущей» версии для отката.
     pub fn previous_dir(&self) -> PathBuf {
-        self.active_dir.with_file_name(format!(".prev-{}", self.version))
+        self.active_dir
+            .with_file_name(format!(".prev-{}", self.version))
     }
 }
 
@@ -111,7 +112,11 @@ pub struct Updater<O> {
 
 impl<O: UpdaterOps> Updater<O> {
     pub fn new(ops: O) -> Self {
-        Self { ops, phase: Phase::Check, last_error: None }
+        Self {
+            ops,
+            phase: Phase::Check,
+            last_error: None,
+        }
     }
 
     /// Выполнить один шаг. Возвращает `false`, если жизненный цикл завершён.
@@ -163,7 +168,10 @@ impl<O: UpdaterOps> Updater<O> {
                     Ok(true)
                 }
             },
-            StepResult::Fail => Err(self.last_error.clone().unwrap_or_else(|| "шаг не удался".into())),
+            StepResult::Fail => Err(self
+                .last_error
+                .clone()
+                .unwrap_or_else(|| "шаг не удался".into())),
         }
     }
 
@@ -273,7 +281,16 @@ mod tests {
     #[test]
     fn steps_are_ordered() {
         let mut phase = Phase::Check;
-        let order = ["check", "resolve", "download", "verify", "stage", "migrate", "activate", "health_check"];
+        let order = [
+            "check",
+            "resolve",
+            "download",
+            "verify",
+            "stage",
+            "migrate",
+            "activate",
+            "health_check",
+        ];
         let mut idx = 0;
         while let Some(next) = phase.next() {
             assert_eq!(next.as_str(), order[idx + 1]);

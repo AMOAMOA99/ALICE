@@ -541,9 +541,8 @@ fn start_asr(config: &alice_voice::VoskConfig) -> Result<alice_voice::VoskEngine
                 Some(dir) => {
                     let mut fallback = config.clone();
                     fallback.model_dir = dir;
-                    alice_voice::VoskEngine::start(&fallback).map_err(|_| {
-                        format!("Vosk не запустился: {error}")
-                    })
+                    alice_voice::VoskEngine::start(&fallback)
+                        .map_err(|_| format!("Vosk не запустился: {error}"))
                 }
                 None => Err(format!("Vosk не запустился: {error}")),
             }

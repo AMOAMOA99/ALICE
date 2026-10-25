@@ -228,7 +228,10 @@ pub fn playbook_context(text: &str) -> String {
     for playbook in matched {
         parts.push(playbook.render());
     }
-    format!("Дополнительные инструкции по приложениям:\n\n{}", parts.join("\n\n"))
+    format!(
+        "Дополнительные инструкции по приложениям:\n\n{}",
+        parts.join("\n\n")
+    )
 }
 
 /// Есть ли хоть один плейбук под этот текст.

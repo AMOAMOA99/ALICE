@@ -336,9 +336,9 @@ impl UpdateSource {
                 "GitHub ответил {code}: {}",
                 response.status_text()
             ))),
-            Err(ureq::Error::Transport(error)) => {
-                Err(UpdateError::Unavailable(format!("сеть недоступна: {error}")))
-            }
+            Err(ureq::Error::Transport(error)) => Err(UpdateError::Unavailable(format!(
+                "сеть недоступна: {error}"
+            ))),
         }
     }
 }
@@ -420,8 +420,8 @@ pub fn download_verified(
 /// SHA-256 файла в виде шестнадцатеричной строки.
 pub fn sha256_file(path: &Path) -> Result<String> {
     use sha2::{Digest, Sha256};
-    let bytes = std::fs::read(path)
-        .map_err(|error| UpdateError::Io(format!("чтение файла: {error}")))?;
+    let bytes =
+        std::fs::read(path).map_err(|error| UpdateError::Io(format!("чтение файла: {error}")))?;
     let mut hasher = Sha256::new();
     hasher.update(&bytes);
     Ok(hasher

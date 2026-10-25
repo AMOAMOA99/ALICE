@@ -137,10 +137,15 @@ fn main() {
 
     // Тот же набор разрешений, что выдаёт агент (`agent::granted_permissions`).
     let mut bridge = ToolBridge::new(
-        ["app.launch", "net.open", "filesystem.read", "filesystem.write"]
-            .into_iter()
-            .map(str::to_string)
-            .chain(VISION_PERMISSIONS.into_iter().map(str::to_string)),
+        [
+            "app.launch",
+            "net.open",
+            "filesystem.read",
+            "filesystem.write",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .chain(VISION_PERMISSIONS.into_iter().map(str::to_string)),
     );
     // Ровно тот же авто-подтверждатель, что стоит у агента: иначе тест мерил
     // бы не поведение продукта, а отсутствие окна подтверждения.
@@ -150,10 +155,14 @@ fn main() {
         std::env::temp_dir(),
         None,
     ) {
-        bridge.register(tool).expect("регистрация базового инструмента");
+        bridge
+            .register(tool)
+            .expect("регистрация базового инструмента");
     }
     for tool in alice_autonomy::vision_contracted_tools() {
-        bridge.register(tool).expect("регистрация инструмента зрения");
+        bridge
+            .register(tool)
+            .expect("регистрация инструмента зрения");
     }
 
     let specs = bridge.specs();
@@ -176,9 +185,14 @@ fn main() {
     let (mut ok, mut fail, mut skipped) = (0usize, 0usize, 0usize);
     for spec in &specs {
         let mut args = args_for(spec, &notes_path, front.as_deref());
-        let mut skip_reason = is_dangerous(&spec.name)
-            .then_some("опасное действие — не запускается автоматически");
-        if !live && matches!(spec.name.as_str(), "app.open" | "url.open" | "process.start") {
+        let mut skip_reason =
+            is_dangerous(&spec.name).then_some("опасное действие — не запускается автоматически");
+        if !live
+            && matches!(
+                spec.name.as_str(),
+                "app.open" | "url.open" | "process.start"
+            )
+        {
             skip_reason = Some("нужен --live (откроет окно/браузер)");
         }
         if let Some(reason) = skip_reason {
@@ -239,7 +253,10 @@ fn run_tool(
     if matches!(status.as_str(), "Ok" | "Partial") {
         Some(outcome.content)
     } else {
-        println!("    ! {name}: {status} — {}", outcome.content.chars().take(70).collect::<String>());
+        println!(
+            "    ! {name}: {status} — {}",
+            outcome.content.chars().take(70).collect::<String>()
+        );
         None
     }
 }
@@ -270,20 +287,50 @@ fn scenarios(bridge: &ToolBridge, runtime: &tokio::runtime::Runtime) {
 
     // 1. «Открой блокнот и напечатай текст».
     println!("[1] открой блокнот → напечатай текст → проверь окно");
-    let opened = run_tool(bridge, runtime, "app.open", serde_json::json!({"app": "notepad"}));
+    let opened = run_tool(
+        bridge,
+        runtime,
+        "app.open",
+        serde_json::json!({"app": "notepad"}),
+    );
     let seen = wait_for_window(bridge, runtime, "Блокнот", 8);
-    println!("    app.open: {}; окно «Блокнот»: {}", opened.is_some(), seen);
+    println!(
+        "    app.open: {}; окно «Блокнот»: {}",
+        opened.is_some(),
+        seen
+    );
     if seen {
-        let typed = run_tool(bridge, runtime, "ui.type", serde_json::json!({"text": "ALICE stress"}));
+        let typed = run_tool(
+            bridge,
+            runtime,
+            "ui.type",
+            serde_json::json!({"text": "ALICE stress"}),
+        );
         println!("    ui.type: {}", typed.is_some());
     }
-    println!("    итог: {}", if opened.is_some() && seen { "PASS" } else { "FAIL" });
+    println!(
+        "    итог: {}",
+        if opened.is_some() && seen {
+            "PASS"
+        } else {
+            "FAIL"
+        }
+    );
 
     // 2. «Открой сайт».
     println!("[2] открой сайт → дождись окна браузера");
-    let opened = run_tool(bridge, runtime, "url.open", serde_json::json!({"url": "example.com"}));
+    let opened = run_tool(
+        bridge,
+        runtime,
+        "url.open",
+        serde_json::json!({"url": "example.com"}),
+    );
     let seen = wait_for_window(bridge, runtime, "example", 12);
-    println!("    url.open: {}; окно с «example»: {}", opened.is_some(), seen);
+    println!(
+        "    url.open: {}; окно с «example»: {}",
+        opened.is_some(),
+        seen
+    );
     println!("    итог: {}", if seen { "PASS" } else { "FAIL" });
 
     // 3. «Посмотри на экран и найди, что на нём написано».
@@ -292,14 +339,31 @@ fn scenarios(bridge: &ToolBridge, runtime: &tokio::runtime::Runtime) {
     let shot = run_tool(bridge, runtime, "screen.see", serde_json::json!({}));
     println!("    screen.see: {}", shot.is_some());
     if let Some(title) = front {
-        let found = run_tool(bridge, runtime, "ui.find", serde_json::json!({ "text": title }));
-        println!("    ui.find «{title}»: {}", if found.is_some() { "найдено" } else { "не найдено" });
+        let found = run_tool(
+            bridge,
+            runtime,
+            "ui.find",
+            serde_json::json!({ "text": title }),
+        );
+        println!(
+            "    ui.find «{title}»: {}",
+            if found.is_some() {
+                "найдено"
+            } else {
+                "не найдено"
+            }
+        );
     }
 
     // 4. «Переключись на окно».
     println!("[4] window.list → window.focus на окно впереди");
     if let Some(title) = front_window_title(bridge, runtime) {
-        let focused = run_tool(bridge, runtime, "window.focus", serde_json::json!({ "title": title }));
+        let focused = run_tool(
+            bridge,
+            runtime,
+            "window.focus",
+            serde_json::json!({ "title": title }),
+        );
         println!("    window.focus «{title}»: {}", focused.is_some());
     }
 }

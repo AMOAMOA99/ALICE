@@ -13,7 +13,10 @@ pub struct ActionStep {
 
 impl ActionStep {
     pub fn new(tool: impl Into<String>, signature: impl Into<String>) -> Self {
-        Self { tool: tool.into(), signature: signature.into() }
+        Self {
+            tool: tool.into(),
+            signature: signature.into(),
+        }
     }
 }
 
@@ -63,7 +66,10 @@ impl Default for Composer {
 
 impl Composer {
     pub fn new(params: CompositionParams) -> Self {
-        Self { params, counts: BTreeMap::new() }
+        Self {
+            params,
+            counts: BTreeMap::new(),
+        }
     }
 
     /// Зафиксировать успешно завершённую последовательность.
@@ -89,7 +95,11 @@ impl Composer {
                 occurrences: *count,
             })
             .collect();
-        out.sort_by(|a, b| b.occurrences.cmp(&a.occurrences).then_with(|| a.id.cmp(&b.id)));
+        out.sort_by(|a, b| {
+            b.occurrences
+                .cmp(&a.occurrences)
+                .then_with(|| a.id.cmp(&b.id))
+        });
         out
     }
 

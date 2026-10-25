@@ -187,7 +187,10 @@ fn every_command_answers_over_json_rpc() {
     // «доступна новая версия», либо «обновление недоступно» с причиной.
     // Молчаливого «обновлений нет» быть не должно.
     let update = daemon.ok("update_check", json!({}));
-    assert!(!update["currentVersion"].as_str().unwrap_or_default().is_empty());
+    assert!(!update["currentVersion"]
+        .as_str()
+        .unwrap_or_default()
+        .is_empty());
     assert!(["upToDate", "available", "unavailable", "error"]
         .contains(&update["status"].as_str().unwrap_or_default()));
     if update["status"] == "unavailable" {

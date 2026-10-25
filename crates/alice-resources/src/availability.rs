@@ -70,7 +70,12 @@ impl AvailabilityMonitor {
     }
 
     /// Зафиксировать состояние направления.
-    pub fn record(&mut self, aspect: AvailabilityAspect, status: AvailabilityStatus, note: impl Into<String>) {
+    pub fn record(
+        &mut self,
+        aspect: AvailabilityAspect,
+        status: AvailabilityStatus,
+        note: impl Into<String>,
+    ) {
         self.samples.push(AvailabilitySample {
             aspect,
             status,
@@ -93,7 +98,8 @@ impl AvailabilityMonitor {
     pub fn all_ok(&self) -> bool {
         let seen: Vec<AvailabilityAspect> = self.samples.iter().map(|s| s.aspect).collect();
         // Проверяем только те направления, про которые есть наблюдения.
-        seen.iter().all(|a| self.status(*a) == AvailabilityStatus::Ok)
+        seen.iter()
+            .all(|a| self.status(*a) == AvailabilityStatus::Ok)
     }
 
     /// Общий статус: Ok, если всё хорошо; Degraded, если есть лишь degraded;
@@ -135,14 +141,24 @@ mod tests {
     fn unknown_aspect_is_unavailable() {
         let m = AvailabilityMonitor::new();
         assert_eq!(m.overall(), AvailabilityStatus::Unavailable);
-        assert_eq!(m.status(AvailabilityAspect::Voice), AvailabilityStatus::Unavailable);
+        assert_eq!(
+            m.status(AvailabilityAspect::Voice),
+            AvailabilityStatus::Unavailable
+        );
     }
 
     #[test]
     fn recency_wins() {
         let mut m = AvailabilityMonitor::new();
-        m.record(AvailabilityAspect::Voice, AvailabilityStatus::Degraded, "прогрев");
-        assert_eq!(m.status(AvailabilityAspect::Voice), AvailabilityStatus::Degraded);
+        m.record(
+            AvailabilityAspect::Voice,
+            AvailabilityStatus::Degraded,
+            "прогрев",
+        );
+        assert_eq!(
+            m.status(AvailabilityAspect::Voice),
+            AvailabilityStatus::Degraded
+        );
         m.record(AvailabilityAspect::Voice, AvailabilityStatus::Ok, "готов");
         assert_eq!(m.status(AvailabilityAspect::Voice), AvailabilityStatus::Ok);
     }
@@ -151,7 +167,11 @@ mod tests {
     fn one_unavailable_poisons_overall() {
         let mut m = AvailabilityMonitor::new();
         m.record(AvailabilityAspect::CoreAlive, AvailabilityStatus::Ok, "");
-        m.record(AvailabilityAspect::Network, AvailabilityStatus::Unavailable, "нет сети");
+        m.record(
+            AvailabilityAspect::Network,
+            AvailabilityStatus::Unavailable,
+            "нет сети",
+        );
         assert_eq!(m.overall(), AvailabilityStatus::Unavailable);
     }
 
@@ -159,7 +179,11 @@ mod tests {
     fn degraded_only_gives_degraded() {
         let mut m = AvailabilityMonitor::new();
         m.record(AvailabilityAspect::CoreAlive, AvailabilityStatus::Ok, "");
-        m.record(AvailabilityAspect::Voice, AvailabilityStatus::Degraded, "голос греется");
+        m.record(
+            AvailabilityAspect::Voice,
+            AvailabilityStatus::Degraded,
+            "голос греется",
+        );
         assert_eq!(m.overall(), AvailabilityStatus::Degraded);
     }
 

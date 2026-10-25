@@ -108,7 +108,11 @@ pub fn read_gguf_info(path: &Path) -> Result<GgufInfo, GgufError> {
         let _ = read_u32(&mut reader)?; // тип
         let _ = read_u64(&mut reader)?; // смещение
         if let Some(rest) = name.strip_prefix("blk.") {
-            if let Some(index) = rest.split('.').next().and_then(|part| part.parse::<i64>().ok()) {
+            if let Some(index) = rest
+                .split('.')
+                .next()
+                .and_then(|part| part.parse::<i64>().ok())
+            {
                 max_block = max_block.max(index);
             }
         }
@@ -120,24 +124,31 @@ pub fn read_gguf_info(path: &Path) -> Result<GgufInfo, GgufError> {
     };
 
     // Размер словаря: у разных сборок ключ называется по-разному.
-    let vocab_size = ["tokenizer.ggml.tokens.length", "tokenizer.ggml.tokens.count"]
-        .iter()
-        .find_map(|key| match metadata.get(*key) {
-            Some(MetaValue::U32(value)) => Some(*value),
-            Some(MetaValue::U64(value)) => Some(*value as u32),
+    let vocab_size = [
+        "tokenizer.ggml.tokens.length",
+        "tokenizer.ggml.tokens.count",
+    ]
+    .iter()
+    .find_map(|key| match metadata.get(*key) {
+        Some(MetaValue::U32(value)) => Some(*value),
+        Some(MetaValue::U64(value)) => Some(*value as u32),
+        _ => None,
+    })
+    .or_else(|| {
+        // Запасной путь: посчитать имена токенов в метаданных.
+        match metadata.get("tokenizer.ggml.tokens") {
+            Some(MetaValue::Array(items)) => Some(items.len() as u32),
             _ => None,
-        })
-        .or_else(|| {
-            // Запасной путь: посчитать имена токенов в метаданных.
-            match metadata.get("tokenizer.ggml.tokens") {
-                Some(MetaValue::Array(items)) => Some(items.len() as u32),
-                _ => None,
-            }
-        });
+        }
+    });
 
     Ok(GgufInfo {
         architecture,
-        block_count: if max_block >= 0 { max_block as u32 + 1 } else { 0 },
+        block_count: if max_block >= 0 {
+            max_block as u32 + 1
+        } else {
+            0
+        },
         vocab_size,
         metadata_pairs: metadata_count,
     })

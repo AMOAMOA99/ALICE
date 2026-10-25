@@ -186,16 +186,21 @@ pub fn install(version: Option<String>) -> UpdateInstall {
         Ok(path) => {
             let sha256 = update_source::sha256_file(&path).ok();
             UpdateInstall {
-                status: if asset.sha256.is_some() { "verified" } else { "downloaded" },
+                status: if asset.sha256.is_some() {
+                    "verified"
+                } else {
+                    "downloaded"
+                },
                 version: release.version.clone(),
                 artifact_path: Some(path.display().to_string()),
                 sha256,
                 next_step: Some(
                     "Запустите скачанный установщик и перезапустите ALICE.".to_string(),
                 ),
-                note: asset.sha256.as_ref().map(|_| {
-                    "Контрольная сумма совпала с данными релиза на GitHub.".to_string()
-                }),
+                note: asset
+                    .sha256
+                    .as_ref()
+                    .map(|_| "Контрольная сумма совпала с данными релиза на GitHub.".to_string()),
             }
         }
         Err(error) => UpdateInstall {

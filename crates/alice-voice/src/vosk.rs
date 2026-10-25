@@ -74,7 +74,8 @@ impl VoskConfig {
     ///
     /// Переменные окружения: `ALICE_PYTHON`, `ALICE_VOSK_LIB`,
     /// `ALICE_VOSK_MODEL`, `ALICE_ASR_WORKER`, `ALICE_DATA_DIR`.
-    pub fn discover() -> Result<Self> {        let root = vosk_root();
+    pub fn discover() -> Result<Self> {
+        let root = vosk_root();
         let library_dir = std::env::var_os("ALICE_VOSK_LIB")
             .map(PathBuf::from)
             .unwrap_or_else(|| default_library_dir(&root));
@@ -421,7 +422,6 @@ impl VoskEngine {
     }
 }
 
-
 impl SpeechEngine for VoskEngine {
     fn describe(&self) -> String {
         format!("vosk:{}", self.model)
@@ -456,7 +456,10 @@ impl SpeechEngine for VoskEngine {
                 }
             }
         }
-        if !events.iter().any(|event| matches!(event, AsrEvent::Final(_))) {
+        if !events
+            .iter()
+            .any(|event| matches!(event, AsrEvent::Final(_)))
+        {
             events.push(AsrEvent::Final(String::new()));
         }
         Ok(events)

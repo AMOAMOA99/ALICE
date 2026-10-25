@@ -529,7 +529,11 @@ mod tests {
 
         for index in 0..5 {
             let error = router
-                .chat(&request(), &CancelScope::new(), &format!("task-cancel-{index}"))
+                .chat(
+                    &request(),
+                    &CancelScope::new(),
+                    &format!("task-cancel-{index}"),
+                )
                 .expect_err("отмена");
             assert!(matches!(error, AiError::Cancelled), "ожидалась отмена");
         }
@@ -541,7 +545,8 @@ mod tests {
     }
 
     #[test]
-    fn cancellation_is_not_retried_on_reserve() {        let calls = Arc::new(AtomicUsize::new(0));
+    fn cancellation_is_not_retried_on_reserve() {
+        let calls = Arc::new(AtomicUsize::new(0));
         let mut router = AiRouter::new();
         router.add(RouterStep::primary(Arc::new(ScriptedProvider::new(
             "primary",

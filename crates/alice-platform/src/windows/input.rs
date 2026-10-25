@@ -536,35 +536,43 @@ mod tests {
     /// текста. Освобождать можно только те клавиши, которые нажал сам ALICE.
     #[test]
     fn release_all_touches_only_keys_pressed_by_alice() {
-        bounded("освобождение своих клавиш", Duration::from_secs(5), || {
-            let service = Win32InputService;
-            service.release_all().expect("сброс перед опытом");
-            assert!(
-                pressed_keys().is_empty(),
-                "после освобождения не должно остаться нажатых клавиш"
-            );
-            // Клавиша, которую ALICE не нажимал, не должна попасть в список.
-            assert!(
-                !pressed_keys().contains(&0xBE),
-                "точка не нажималась ALICE, но попала в список"
-            );
-        });
+        bounded(
+            "освобождение своих клавиш",
+            Duration::from_secs(5),
+            || {
+                let service = Win32InputService;
+                service.release_all().expect("сброс перед опытом");
+                assert!(
+                    pressed_keys().is_empty(),
+                    "после освобождения не должно остаться нажатых клавиш"
+                );
+                // Клавиша, которую ALICE не нажимал, не должна попасть в список.
+                assert!(
+                    !pressed_keys().contains(&0xBE),
+                    "точка не нажималась ALICE, но попала в список"
+                );
+            },
+        );
     }
 
     /// Регрессия: нажатая ALICE клавиша отпускается и учитывается.
     #[test]
     fn pressed_keys_are_tracked_and_released() {
-        bounded("учёт нажатых клавиш", Duration::from_secs(5), || {
-            let service = Win32InputService;
-            service.release_all().expect("сброс перед опытом");
-            key_event(0x41, false).expect("A вниз");
-            assert!(pressed_keys().contains(&0x41), "A должна быть учтена");
-            key_event(0x41, true).expect("A вверх");
-            assert!(
-                !pressed_keys().contains(&0x41),
-                "после отпускания A не должна учитываться"
-            );
-        });
+        bounded(
+            "учёт нажатых клавиш",
+            Duration::from_secs(5),
+            || {
+                let service = Win32InputService;
+                service.release_all().expect("сброс перед опытом");
+                key_event(0x41, false).expect("A вниз");
+                assert!(pressed_keys().contains(&0x41), "A должна быть учтена");
+                key_event(0x41, true).expect("A вверх");
+                assert!(
+                    !pressed_keys().contains(&0x41),
+                    "после отпускания A не должна учитываться"
+                );
+            },
+        );
     }
 
     #[test]

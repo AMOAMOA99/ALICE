@@ -17,11 +17,19 @@ pub struct TestSuite {
 
 impl TestSuite {
     pub fn open(id: impl Into<String>, cases: Vec<ControlCase>) -> Self {
-        Self { id: id.into(), hidden: false, cases }
+        Self {
+            id: id.into(),
+            hidden: false,
+            cases,
+        }
     }
 
     pub fn hidden(id: impl Into<String>, cases: Vec<ControlCase>) -> Self {
-        Self { id: id.into(), hidden: true, cases }
+        Self {
+            id: id.into(),
+            hidden: true,
+            cases,
+        }
     }
 }
 

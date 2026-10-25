@@ -4,7 +4,7 @@
 //! автоматически новых привилегий — только группирует компетенции.
 
 use crate::evolution::Mastery;
-use crate::evolution::{SkillGraph};
+use crate::evolution::SkillGraph;
 
 /// Статус специализации.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,7 +96,10 @@ impl Default for SpecializationRegistry {
 
 impl SpecializationRegistry {
     pub fn new(params: SpecializationParams) -> Self {
-        Self { items: Vec::new(), params }
+        Self {
+            items: Vec::new(),
+            params,
+        }
     }
 
     pub fn add(&mut self, spec: Specialization) -> Result<(), String> {
@@ -132,7 +135,10 @@ impl SpecializationRegistry {
 
     /// Активные специализации.
     pub fn active(&self) -> Vec<&Specialization> {
-        self.items.iter().filter(|s| s.status == SpecializationStatus::Active).collect()
+        self.items
+            .iter()
+            .filter(|s| s.status == SpecializationStatus::Active)
+            .collect()
     }
 }
 
@@ -164,7 +170,8 @@ mod tests {
     #[test]
     fn activates_when_all_skills_acquired() {
         let graph = trained_graph(&["a", "b"]);
-        let mut spec = Specialization::propose("s", "S", "p", vec!["a".to_string(), "b".to_string()]);
+        let mut spec =
+            Specialization::propose("s", "S", "p", vec!["a".to_string(), "b".to_string()]);
         spec.activate(&graph).unwrap();
         assert_eq!(spec.status, SpecializationStatus::Active);
     }
@@ -182,7 +189,9 @@ mod tests {
     #[test]
     fn retire_marks_inactive() {
         let mut registry = SpecializationRegistry::default();
-        registry.add(Specialization::propose("s", "S", "p", vec![])).unwrap();
+        registry
+            .add(Specialization::propose("s", "S", "p", vec![]))
+            .unwrap();
         registry.retire("s").unwrap();
         assert!(registry.active().is_empty());
     }

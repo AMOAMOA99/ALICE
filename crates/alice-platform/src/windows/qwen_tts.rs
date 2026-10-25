@@ -809,7 +809,9 @@ fn worker_path() -> PathBuf {
     // чтобы обновление исходника подхватывалось без чисток temp.
     let fast_path = directory.join("qwen3tts_fast.py");
     let fast_current = std::fs::read_to_string(&fast_path).ok();
-    if fast_current.as_deref() != Some(FAST_SCRIPT) && std::fs::write(&fast_path, FAST_SCRIPT).is_err() {
+    if fast_current.as_deref() != Some(FAST_SCRIPT)
+        && std::fs::write(&fast_path, FAST_SCRIPT).is_err()
+    {
         return PathBuf::from("");
     }
     let path = directory.join("qwen_worker.py");

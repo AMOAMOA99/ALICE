@@ -44,7 +44,10 @@ pub struct EvolutionSnapshot {
 impl EvolutionSnapshot {
     /// Число освоенных навыков.
     pub fn acquired_skills(&self) -> usize {
-        self.skills.iter().filter(|s| s.mastery >= Mastery::Practiced).count()
+        self.skills
+            .iter()
+            .filter(|s| s.mastery >= Mastery::Practiced)
+            .count()
     }
 }
 
@@ -76,7 +79,11 @@ pub fn snapshot(db: &MemoryDb) -> Result<EvolutionSnapshot, DbError> {
             history.sort_by(|a, b| a.1.cmp(&b.1));
             let value = history.last().map(|(v, _)| *v);
             let trials = history.iter().map(|(_, t)| *t).sum();
-            DimensionView { dimension, value, trials }
+            DimensionView {
+                dimension,
+                value,
+                trials,
+            }
         })
         .collect();
     let overall = if dimensions.is_empty() {
@@ -160,8 +167,8 @@ fn load_skill_ids(
     })?;
     for row in rows {
         let (id, deps_json, ok, total) = row?;
-        let deps: Vec<String> = serde_json::from_str(&deps_json)
-            .map_err(|e| DbError::Logic(format!("json: {e}")))?;
+        let deps: Vec<String> =
+            serde_json::from_str(&deps_json).map_err(|e| DbError::Logic(format!("json: {e}")))?;
         raw.push((id, deps, ok, total));
     }
     Ok(())
@@ -185,10 +192,15 @@ fn load_quests(
     })?;
     for row in rows {
         let (id, goal, skills_json, status) = row?;
-        let required: Vec<String> = serde_json::from_str(&skills_json)
-            .map_err(|e| DbError::Logic(format!("json: {e}")))?;
+        let required: Vec<String> =
+            serde_json::from_str(&skills_json).map_err(|e| DbError::Logic(format!("json: {e}")))?;
         let missing_skills = graph.missing_for(&required);
-        quests.push(QuestView { id, goal, status, missing_skills });
+        quests.push(QuestView {
+            id,
+            goal,
+            status,
+            missing_skills,
+        });
     }
     Ok(())
 }
@@ -211,8 +223,10 @@ mod tests {
     #[test]
     fn snapshot_reads_seeded_profile_and_skills() {
         let db = MemoryDb::open_in_memory().unwrap();
-        db.record_profile_sample("reliability", 0.8, "тест", 4, 0.1).unwrap();
-        db.record_profile_sample("efficiency", 0.6, "тест", 2, 0.2).unwrap();
+        db.record_profile_sample("reliability", 0.8, "тест", 4, 0.1)
+            .unwrap();
+        db.record_profile_sample("efficiency", 0.6, "тест", 2, 0.2)
+            .unwrap();
         db.upsert_skill_node("a", &[], 6, 6).unwrap();
         db.upsert_skill_node("b", &["a".to_string()], 5, 6).unwrap();
         db.save_quest("q", "цель", &["b".to_string()], &[], &[], "active")

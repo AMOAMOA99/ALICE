@@ -57,11 +57,11 @@ pub mod platform;
 pub mod remote;
 pub mod screen;
 pub mod speech;
-pub mod update_source;
-pub mod updater;
 pub mod sysinfo_adapters;
 pub mod traits;
 pub mod uia;
+pub mod update_source;
+pub mod updater;
 
 #[cfg(target_os = "linux")]
 pub mod linux;

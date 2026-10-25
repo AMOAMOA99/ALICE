@@ -286,7 +286,11 @@ fn is_system_combination(codes: &[u16]) -> Option<&'static str> {
     if !codes.contains(&VK_WIN) || codes.len() < 2 {
         return None;
     }
-    let without_win: Vec<u16> = codes.iter().copied().filter(|code| *code != VK_WIN).collect();
+    let without_win: Vec<u16> = codes
+        .iter()
+        .copied()
+        .filter(|code| *code != VK_WIN)
+        .collect();
     for (name, reason) in SYSTEM_COMBINATIONS {
         let forbidden = match name {
             "точка" => 0xBE,
@@ -311,9 +315,8 @@ fn split_chord_text(text: &str) -> Vec<String> {
     let mut current = String::new();
     let mut previous: Option<char> = None;
     for symbol in text.chars() {
-        let is_separator = symbol.is_whitespace()
-            || symbol == ','
-            || (symbol == ';' && previous != Some('+'));
+        let is_separator =
+            symbol.is_whitespace() || symbol == ',' || (symbol == ';' && previous != Some('+'));
         if is_separator {
             if !current.trim().is_empty() {
                 parts.push(current.trim().to_string());
@@ -388,10 +391,7 @@ fn press_chords(platform: &Platform, chords: &[Vec<u16>]) -> Result<(), String> 
         // Отпускаем то, что успели нажать, в обратном порядке: модификатор
         // уходит последним, чтобы не собрать из клавиш системную комбинацию.
         for code in pressed.iter().rev() {
-            if let Err(error) = platform
-                .input()
-                .perform(&InputAction::KeyUp { key: *code })
-            {
+            if let Err(error) = platform.input().perform(&InputAction::KeyUp { key: *code }) {
                 failure.get_or_insert_with(|| error.to_string());
             }
         }
@@ -1247,9 +1247,16 @@ mod tests {
     #[test]
     fn system_combinations_with_the_windows_key_are_refused() {
         let started = Instant::now();
-        for forbidden in ["win+.", "win+точка", "win+;", "win+space", "win+пробел", "win+e"] {
-            let error = parse_chords(forbidden)
-                .expect_err("системная комбинация должна быть отвергнута");
+        for forbidden in [
+            "win+.",
+            "win+точка",
+            "win+;",
+            "win+space",
+            "win+пробел",
+            "win+e",
+        ] {
+            let error =
+                parse_chords(forbidden).expect_err("системная комбинация должна быть отвергнута");
             assert!(
                 error.contains("запрещена"),
                 "{forbidden}: ожидался отказ с объяснением, получено {error}"

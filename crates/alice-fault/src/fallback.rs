@@ -246,14 +246,15 @@ mod tests {
             &performed,
             |s, _k| {
                 calls.push(s.name.clone());
-                OperationResult::<String>::cancelled(format!(
-                    "{}: отменено пользователем",
-                    s.name
-                ))
+                OperationResult::<String>::cancelled(format!("{}: отменено пользователем", s.name))
             },
             || OperationResult::unavailable("недоступно", "все звенья"),
         );
-        assert_eq!(calls, vec!["primary".to_string()], "резерв не должен вызываться");
+        assert_eq!(
+            calls,
+            vec!["primary".to_string()],
+            "резерв не должен вызываться"
+        );
         assert_eq!(tier, Tier::Primary);
         assert_eq!(
             result.status,
@@ -263,7 +264,8 @@ mod tests {
     }
 
     #[test]
-    fn chain_falls_back_and_reports_tier_change() {        let performed = PerformedRegistry::new();
+    fn chain_falls_back_and_reports_tier_change() {
+        let performed = PerformedRegistry::new();
         let mut last = String::new();
         let (ctx, tier, result) = run_chain(
             &chain(),

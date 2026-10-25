@@ -76,7 +76,10 @@ impl EvolutionProfile {
 
     /// Актуальное значение направления (последняя проверка), если есть.
     pub fn value(&self, dimension: Dimension) -> Option<f64> {
-        self.dimensions.get(&dimension).and_then(|h| h.last()).map(|s| s.value)
+        self.dimensions
+            .get(&dimension)
+            .and_then(|h| h.last())
+            .map(|s| s.value)
     }
 
     /// Число испытаний по направлению.

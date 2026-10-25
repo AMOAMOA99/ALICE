@@ -125,7 +125,11 @@ impl Orchestrator {
 
     /// Принять или отклонить цель по соотношению польза/стоимость и бюджету.
     pub fn decide(&mut self, goal: &GoalCandidate) -> Decision {
-        let ratio = if goal.cost <= 0.0 { f64::MAX } else { goal.benefit / goal.cost };
+        let ratio = if goal.cost <= 0.0 {
+            f64::MAX
+        } else {
+            goal.benefit / goal.cost
+        };
         if ratio >= 1.0 && self.budget >= 1 {
             self.budget -= 1;
             self.decisions.push(DecisionRecord {
@@ -174,7 +178,10 @@ impl Orchestrator {
 
     /// История решений.
     pub fn decision_count(&self, decision: Decision) -> usize {
-        self.decisions.iter().filter(|r| r.decision == decision).count()
+        self.decisions
+            .iter()
+            .filter(|r| r.decision == decision)
+            .count()
     }
 }
 
@@ -189,7 +196,11 @@ mod tests {
         let mut orch = Orchestrator::new(10);
         orch.graph.register(SkillNode::new("a")).unwrap();
         for _ in 0..5 {
-            orch.observe(TaskObservation { skill: "a".into(), success: true, latency_ms: 10 });
+            orch.observe(TaskObservation {
+                skill: "a".into(),
+                success: true,
+                latency_ms: 10,
+            });
         }
         assert_eq!(orch.graph.get("a").unwrap().mastery(), Mastery::Practiced);
     }
@@ -199,7 +210,11 @@ mod tests {
         let mut orch = Orchestrator::new(10);
         orch.graph.register(SkillNode::new("x")).unwrap();
         for _ in 0..3 {
-            orch.observe(TaskObservation { skill: "x".into(), success: false, latency_ms: 10 });
+            orch.observe(TaskObservation {
+                skill: "x".into(),
+                success: false,
+                latency_ms: 10,
+            });
         }
         let goals = orch.propose_goals();
         assert!(goals.iter().any(|g| g.title.contains("надёжность")));
@@ -222,7 +237,12 @@ mod tests {
     #[test]
     fn goal_rejected_without_budget() {
         let mut orch = Orchestrator::new(0);
-        let goal = GoalCandidate { title: "g".into(), benefit: 1.0, cost: 0.1, requires: vec![] };
+        let goal = GoalCandidate {
+            title: "g".into(),
+            benefit: 1.0,
+            cost: 0.1,
+            requires: vec![],
+        };
         assert_eq!(orch.decide(&goal), Decision::Rejected);
     }
 

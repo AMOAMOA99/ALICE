@@ -120,17 +120,28 @@ mod tests {
 
     fn registry() -> ModelRegistry {
         let mut r = ModelRegistry::default();
-        r.register(ModelProfile::new("fast", ModelRole::Fast)).unwrap();
-        r.register(ModelProfile::new("heavy", ModelRole::Heavy)).unwrap();
+        r.register(ModelProfile::new("fast", ModelRole::Fast))
+            .unwrap();
+        r.register(ModelProfile::new("heavy", ModelRole::Heavy))
+            .unwrap();
         r
     }
 
     #[test]
     fn trivial_prefers_fast_with_measured_reliability() {
         let mut r = registry();
-        r.models.get_mut("fast").unwrap().record(TaskClass::Trivial, true);
-        r.models.get_mut("fast").unwrap().record(TaskClass::Trivial, true);
-        r.models.get_mut("heavy").unwrap().record(TaskClass::Trivial, true);
+        r.models
+            .get_mut("fast")
+            .unwrap()
+            .record(TaskClass::Trivial, true);
+        r.models
+            .get_mut("fast")
+            .unwrap()
+            .record(TaskClass::Trivial, true);
+        r.models
+            .get_mut("heavy")
+            .unwrap()
+            .record(TaskClass::Trivial, true);
         assert_eq!(r.choose(TaskClass::Trivial, 0.8).as_deref(), Some("fast"));
     }
 
@@ -144,9 +155,18 @@ mod tests {
     fn unreliable_fast_is_not_chosen_for_trivial() {
         let mut r = registry();
         // fast дважды провалился на простом — лёгкая не подходит.
-        r.models.get_mut("fast").unwrap().record(TaskClass::Trivial, false);
-        r.models.get_mut("fast").unwrap().record(TaskClass::Trivial, false);
-        r.models.get_mut("heavy").unwrap().record(TaskClass::Trivial, true);
+        r.models
+            .get_mut("fast")
+            .unwrap()
+            .record(TaskClass::Trivial, false);
+        r.models
+            .get_mut("fast")
+            .unwrap()
+            .record(TaskClass::Trivial, false);
+        r.models
+            .get_mut("heavy")
+            .unwrap()
+            .record(TaskClass::Trivial, true);
         assert_eq!(r.choose(TaskClass::Trivial, 0.8).as_deref(), Some("heavy"));
     }
 
@@ -161,8 +181,10 @@ mod tests {
     #[test]
     fn action_maps_to_workhorse_route() {
         let mut r = ModelRegistry::default();
-        r.register(ModelProfile::new("w", ModelRole::Workhorse)).unwrap();
-        r.register(ModelProfile::new("fast", ModelRole::Fast)).unwrap();
+        r.register(ModelProfile::new("w", ModelRole::Workhorse))
+            .unwrap();
+        r.register(ModelProfile::new("fast", ModelRole::Fast))
+            .unwrap();
         assert_eq!(r.choose(TaskClass::Action, 0.6).as_deref(), Some("w"));
     }
 }

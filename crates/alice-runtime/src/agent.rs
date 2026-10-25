@@ -126,8 +126,7 @@ pub fn build_tool_bridge_with(
 ) -> Result<alice_ai::tools::ToolBridge, String> {
     let mut bridge = alice_ai::tools::ToolBridge::new(granted_permissions());
     let confirmer = confirmer.or_else(|| {
-        Some(Arc::new(alice_ai::tools::GrantedAutoApprove)
-            as Arc<dyn alice_ai::tools::Confirmer>)
+        Some(Arc::new(alice_ai::tools::GrantedAutoApprove) as Arc<dyn alice_ai::tools::Confirmer>)
     });
     if let Some(confirmer) = confirmer {
         bridge = bridge.with_confirmer(confirmer);
@@ -218,15 +217,12 @@ pub fn voice_request(text: &str, time: Option<&str>, date: Option<&str>) -> Chat
     if !context.is_empty() {
         system.push_str(&format!("\n\n{context}"));
     }
-    ChatRequest::new(
-        "local",
-        vec![Message::system(system), Message::user(text)],
-    )
-    .with_max_tokens(160)
-    // Reasoning у моделей поколения 3.5+ выключаем: в голосовом диалоге это
-    // секунды молчания перед ответом, а «привет, сколько времени» рассуждений
-    // не требует. Для текстовых задач режим остаётся как есть.
-    .with_thinking(false)
+    ChatRequest::new("local", vec![Message::system(system), Message::user(text)])
+        .with_max_tokens(160)
+        // Reasoning у моделей поколения 3.5+ выключаем: в голосовом диалоге это
+        // секунды молчания перед ответом, а «привет, сколько времени» рассуждений
+        // не требует. Для текстовых задач режим остаётся как есть.
+        .with_thinking(false)
 }
 
 /// Выполнить просьбу на подготовленной модели: инструменты вызываются до
@@ -307,8 +303,16 @@ fn run_request(
     if let Some(target) = open_target(&asked) {
         let is_url = target.starts_with("http://") || target.starts_with("https://");
         if is_url {
-            if let Some(text) = exec(&bridge, &runtime, "url.open", serde_json::json!({ "url": target })) {
-                return Ok((format!("Открыла {target}."), vec![format!("url.open: {text}")]));
+            if let Some(text) = exec(
+                &bridge,
+                &runtime,
+                "url.open",
+                serde_json::json!({ "url": target }),
+            ) {
+                return Ok((
+                    format!("Открыла {target}."),
+                    vec![format!("url.open: {text}")],
+                ));
             }
         } else if !local_app_word(&target) {
             if let Some(actions) = open_via_search(&bridge, &runtime, &target) {
@@ -509,7 +513,12 @@ fn open_via_search(
     )?;
     actions.push("ui.find: цель найдена зрением".to_string());
     let (x, y) = parse_centre(&found)?;
-    exec(bridge, runtime, "ui.click", serde_json::json!({ "x": x, "y": y }))?;
+    exec(
+        bridge,
+        runtime,
+        "ui.click",
+        serde_json::json!({ "x": x, "y": y }),
+    )?;
     actions.push(format!("ui.click по ({x}, {y})"));
 
     // Подтверждение: заголовок окна изменился или экран показывает новый текст.
@@ -525,7 +534,8 @@ fn open_via_search(
 }
 
 /// Похоже ли сообщение на просьбу выполнить действие, а не на вопрос.
-fn action_request(text: &str) -> bool {    let lower = text.to_lowercase();
+fn action_request(text: &str) -> bool {
+    let lower = text.to_lowercase();
     const VERBS: [&str; 14] = [
         "открой",
         "открыть",

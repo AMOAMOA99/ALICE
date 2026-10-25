@@ -58,7 +58,10 @@ pub struct EtwConfig {
 
 impl Default for EtwConfig {
     fn default() -> Self {
-        Self { batch: 50, poll: Duration::from_secs(5) }
+        Self {
+            batch: 50,
+            poll: Duration::from_secs(5),
+        }
     }
 }
 
@@ -84,7 +87,10 @@ pub struct EtwTap {
 impl EtwTap {
     /// Новый адаптер с конфигурацией.
     pub fn new(config: EtwConfig) -> Self {
-        Self { config, last_error: None }
+        Self {
+            config,
+            last_error: None,
+        }
     }
 
     /// Последняя ошибка (если была).
@@ -111,7 +117,10 @@ impl EtwTap {
                     // Примитивный разбор: считаем «Event ID» строки.
                     let count = lines
                         .iter()
-                        .filter(|l| l.trim().to_uppercase().contains("EVENT ID") || l.trim().contains("Event ID"))
+                        .filter(|l| {
+                            l.trim().to_uppercase().contains("EVENT ID")
+                                || l.trim().contains("Event ID")
+                        })
                         .count();
                     PollStatus::Events(count)
                 }
@@ -150,7 +159,9 @@ pub fn to_alice_event(os: &OsEvent) -> crate::Event {
         source: format!("etw:{}:{}", os.log.as_str(), os.provider),
         schema_version: crate::EVENT_SCHEMA_VERSION,
         task_id: None,
-        payload: Some(serde_json::json!({ "event_id": os.event_id, "message": os.message }).to_string()),
+        payload: Some(
+            serde_json::json!({ "event_id": os.event_id, "message": os.message }).to_string(),
+        ),
     }
 }
 
@@ -198,7 +209,10 @@ mod tests {
         // Idle/Events. Не утверждаем конкретный статус, но проверяем, что
         // статус — один из трёх допустимых.
         let status = tap.poll(EtwLog::Security);
-        assert!(matches!(status, PollStatus::Idle | PollStatus::Events(_) | PollStatus::Unavailable(_)));
+        assert!(matches!(
+            status,
+            PollStatus::Idle | PollStatus::Events(_) | PollStatus::Unavailable(_)
+        ));
         if matches!(status, PollStatus::Unavailable(_)) {
             assert!(tap.last_error().is_some());
         }
