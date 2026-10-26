@@ -30,6 +30,7 @@ pub mod message;
 pub mod model_registry;
 pub mod openai;
 pub mod provider;
+pub mod routing;
 pub mod selection;
 pub mod service;
 pub mod tools;
@@ -43,12 +44,17 @@ pub use kv_cache::{
     KvCachePlan, KV_CACHE_ENV,
 };
 pub use local::{
-    default_root, stop_stale_servers, LlamaServer, LocalRuntime, MODELS_ENV, SERVER_ENV,
+    default_root, stop_stale_servers, tts_vram_reserve, LlamaServer, LocalRuntime, MODELS_ENV,
+    SERVER_ENV,
 };
 pub use message::{
     ChatRequest, ChatResponse, FinishReason, Message, Role, ToolCall, ToolSpec, Usage,
 };
 pub use openai::OpenAiCompatProvider;
 pub use provider::{AiProvider, Availability, ProviderCapabilities};
+pub use routing::{
+    classify, fast_candidates, Classification, Decision, FastState, Mode, Policy, Router, Shape,
+    Tier, ROUTING_ENV,
+};
 pub use selection::{select, select_available, Rejection, Requirements, Selection};
 pub use service::{AiRouter, ChatOutcome, LocalAi, PreparedAi, RouterStep};
