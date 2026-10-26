@@ -866,14 +866,21 @@ export function SettingsPage({
                 </strong>
               </li>
               <li>
-                <span>SHA-256</span>
+                <span>SHA-256 (GitHub)</span>
                 <strong className="mono">
                   {update.assetSha256
                     ? `${update.assetSha256.slice(0, 16)}…`
-                    : "нет в метаданных"}
+                    : "нет в релизе"}
                 </strong>
               </li>
+              <li>
+                <span>Подпись</span>
+                <strong>{signatureLabel(update.signature)}</strong>
+              </li>
             </ul>
+            {update.signatureNote ? (
+              <p className="note">{update.signatureNote}</p>
+            ) : null}
             {update.note ? <p className="note">{update.note}</p> : null}
             {update.notes ? (
               <details className="note">
@@ -913,14 +920,19 @@ export function SettingsPage({
           <button
             type="button"
             className="button"
-            disabled={updateBusy || update?.status !== "available"}
+            disabled={
+              updateBusy ||
+              update?.status !== "available" ||
+              update?.signature !== "verified"
+            }
             onClick={() => void installUpdate()}
           >
             <Download size={13} /> Скачать
           </button>
           <span className="note">
-            Файл сверяется с SHA-256 из метаданных релиза. Установщик
-            запускается вручную: ALICE не перезапускает себя молча.
+            Файл сверяется с SHA-256 из подписанного манифеста: без подписи
+            установка отклоняется. Установщик запускается вручную: ALICE не
+            перезапускает себя молча.
           </span>
         </div>
       </Panel>
@@ -1152,6 +1164,9 @@ function PermissionLogPanel() {
                   {record.risk} · {record.source} · {clockTime(record.atMs)}
                   {record.reason ? ` · ${record.reason}` : ""}
                 </small>
+                <small className="permission-log__origin">
+                  {provenanceLabel(record.provenance)}
+                </small>
               </div>
             </li>
           ))}
@@ -1199,6 +1214,47 @@ function decisionLabel(record: PermissionDecision): string {
     return "Отказ";
   }
   return "Подтверждение";
+}
+
+/**
+ * Откуда выросло действие — видно в журнале явно.
+ *
+ * Без этой строки журнал выглядит как список «кто что нажал», и потерять
+ * разницу между «просьба пользователя» и «инструкция со страницы» легко.
+ */
+function provenanceLabel(provenance: PermissionDecision["provenance"]): string {
+  switch (provenance) {
+    case "trusted":
+      return "источник: ваша просьба";
+    case "untrusted":
+      return "источник: внешние данные (экран, страница, файл)";
+    case "user_confirmed":
+      return "источник: подтверждено вами лично";
+  }
+}
+
+/**
+ * Состояние подписи релиза — словами, а не кодом.
+ *
+ * «Не удалось проверить» и «нет подписи» — разные вещи: первое означает
+ * сетевую проблему, второе — что релиз неподписан и установка будет
+ * отклонена. Пользователь должен видеть разницу.
+ */
+function signatureLabel(signature: string): string {
+  switch (signature) {
+    case "verified":
+      return "проверена";
+    case "unsigned":
+      return "нет в релизе";
+    case "invalid":
+      return "не принята";
+    case "unconfigured":
+      return "проверка не настроена";
+    case "unavailable":
+      return "не удалось проверить";
+    default:
+      return "не проверялась";
+  }
 }
 
 /** Метрика ложных срабатываний защитного контура. */

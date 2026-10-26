@@ -494,6 +494,8 @@ impl QwenSpeechService {
         }
         let mut command = Command::new(&self.python);
         hide_console(&mut command);
+        // Воркер не наследует секреты ALICE; нужные значения задаются ниже.
+        crate::env::apply(&mut command);
         let budget = std::env::var("ALICE_QWEN3_VRAM_GB").unwrap_or_else(|_| "8.0".to_string());
         let mut child = command
             .arg("-u")

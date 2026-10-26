@@ -6,9 +6,10 @@
 //!
 //! Безопасность обновления держится на трёх правилах:
 //!
-//! 1. **Артефакт проверяется по SHA-256.** Хеш берётся из тега релиза на
-//!    GitHub, а не из ответа сервера загрузки: подменить артефакт, оставив
-//!    подпись, нельзя.
+//! 1. **Манифест подписан, и хеш берётся из него.** SHA-256 артефакта лежит в
+//!    `alice-update.json`, а сам манифест проверяется по вшитому публичному
+//!    ключу minisign ([`crate::minisign`]). Ответ GitHub и `digest` релиза
+//!    ничего не доказывают: их подменяет тот, кто подменит релиз.
 //! 2. **Версия сравнивается семантически.** `0.13.0` новее `0.12.9`, и
 //!    сборка `0.12.0` не считается обновлением самой себя.
 //! 3. **Установка идёт через staging с откатом.** Новая версия раскрывается
@@ -17,10 +18,16 @@
 //!
 //! Репозиторий и владелец задаются по умолчанию и не берутся из ответа
 //! сервера: иначе redirect на чужой хост перехватил бы загрузку.
+//!
+//! Если подписи нет, она не сходится или публичный ключ не вшит в сборку —
+//! обновление отклоняется. Это отказ, а не «скачали, но не проверили».
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::Deserialize;
+
+use crate::minisign::{Signature, SignatureError};
 
 /// Репозиторий, из которого берутся обновления по умолчанию.
 pub const DEFAULT_REPOSITORY: &str = "fapinoalbert-pixel/ALICE";
@@ -363,6 +370,10 @@ pub fn update_dir() -> PathBuf {
 /// (`/releases/assets/{id}`) с заголовком `Accept: application/octet-stream`:
 /// обычная ссылка перенаправляет на CDN, который теряет авторизацию, и
 /// загрузка заканчивается 404.
+///
+/// `expected_sha256` берётся из подписанного манифеста ([`Manifest`]), а не из
+/// ответа GitHub: подпись манифеста — единственное доказательство, что хеш
+/// принадлежит автору релиза.
 pub fn download_verified(
     source: &UpdateSource,
     asset: &ReleaseAsset,
@@ -377,23 +388,16 @@ pub fn download_verified(
     }
     std::fs::create_dir_all(target_dir)
         .map_err(|error| UpdateError::Io(format!("каталог {}: {error}", target_dir.display())))?;
-    let target = target_dir.join(&asset.name);
+    let target = target_dir.join(safe_file_name(&asset.name)?);
 
     // Для приватного репозитория файл берётся через API GitHub, иначе —
     // через обычную ссылку релиза.
-    let use_api = source.token.is_some() && !asset.api_url.is_empty();
-    let url = if use_api {
-        asset.api_url.clone()
-    } else {
-        asset.download_url.clone()
-    };
-    let request = source
-        .apply_headers(ureq::get(&url))
-        .set("Accept", "application/octet-stream")
-        .timeout(std::time::Duration::from_secs(600));
-    let response = request
-        .call()
-        .map_err(|error| UpdateError::Unavailable(format!("загрузка не удалась: {error}")))?;
+    let response = open_asset(
+        source,
+        asset,
+        "application/octet-stream",
+        Duration::from_secs(600),
+    )?;
     let mut reader = response.into_reader();
     let mut file = std::fs::File::create(&target)
         .map_err(|error| UpdateError::Io(format!("создание файла: {error}")))?;
@@ -417,6 +421,77 @@ pub fn download_verified(
     Ok(target)
 }
 
+/// Имя файла из релиза без каталогов.
+///
+/// Имя вложения приходит из ответа GitHub. `..` или разделитель пути в нём
+/// означали бы запись за пределы каталога обновлений, поэтому такое имя —
+/// ошибка, а не повод «исправить» его молча.
+fn safe_file_name(name: &str) -> Result<&str> {
+    if name.is_empty()
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains("..")
+        || name.contains(':')
+    {
+        return Err(UpdateError::Invalid(format!(
+            "недопустимое имя файла в релизе: «{name}»"
+        )));
+    }
+    Ok(name)
+}
+
+/// Открыть поток вложения с заголовками и тайм-аутом.
+fn open_asset(
+    source: &UpdateSource,
+    asset: &ReleaseAsset,
+    accept: &str,
+    timeout: Duration,
+) -> Result<ureq::Response> {
+    let use_api = source.token.is_some() && !asset.api_url.is_empty();
+    let url = if use_api {
+        asset.api_url.clone()
+    } else {
+        asset.download_url.clone()
+    };
+    source
+        .apply_headers(ureq::get(&url))
+        .set("Accept", accept)
+        .timeout(timeout)
+        .call()
+        .map_err(|error| UpdateError::Unavailable(format!("загрузка не удалась: {error}")))
+}
+
+/// Скачать небольшое вложение в память (манифест и его подпись).
+fn download_bytes(source: &UpdateSource, asset: &ReleaseAsset, limit: u64) -> Result<Vec<u8>> {
+    use std::io::Read as _;
+
+    if asset.size > limit {
+        return Err(UpdateError::Invalid(format!(
+            "вложение «{}» больше предела ({} байт)",
+            asset.name, asset.size
+        )));
+    }
+    let response = open_asset(
+        source,
+        asset,
+        "application/octet-stream",
+        Duration::from_secs(60),
+    )?;
+    let mut bytes = Vec::new();
+    response
+        .into_reader()
+        .take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| UpdateError::Unavailable(format!("чтение ответа: {error}")))?;
+    if bytes.len() as u64 > limit {
+        return Err(UpdateError::Invalid(format!(
+            "вложение «{}» больше предела",
+            asset.name
+        )));
+    }
+    Ok(bytes)
+}
+
 /// SHA-256 файла в виде шестнадцатеричной строки.
 pub fn sha256_file(path: &Path) -> Result<String> {
     use sha2::{Digest, Sha256};
@@ -431,8 +506,245 @@ pub fn sha256_file(path: &Path) -> Result<String> {
         .collect())
 }
 
-/// Выбрать артефакт релиза под платформу.
+/// SHA-256 содержимого в памяти (для манифеста и мелких вложений).
+pub fn sha256_bytes(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+// ─── подписанный манифест ───────────────────────────────────────────────────
+
+/// Имя манифеста обновления в релизе.
 ///
+/// Манифест — единственный источник SHA-256 артефакта. Он подписан, поэтому
+/// хеш нельзя подменить, не имея секретного ключа.
+pub const MANIFEST_ASSET: &str = "alice-update.json";
+
+/// Имя подписи манифеста в релизе.
+pub const MANIFEST_SIGNATURE_ASSET: &str = "alice-update.json.minisig";
+
+/// Переменная сборки с публичным ключом minisign.
+///
+/// Ключ вшивается при компиляции (`option_env!`), а не читается во время
+/// работы: иначе подмена переменной окружения отключила бы проверку.
+pub const PUBLIC_KEY_BUILD_ENV: &str = "ALICE_UPDATE_PUBLIC_KEY";
+
+/// Предел размера манифеста и подписи (1 МиБ).
+const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
+
+/// Публичный ключ, вшитый в эту сборку.
+///
+/// `None` означает, что сборка не настроена на проверку подписей. Тогда
+/// обновления отклоняются: неподписанный релиз не становится доверенным от
+/// того, что проверять нечем.
+pub fn embedded_public_key() -> Option<&'static str> {
+    option_env!("ALICE_UPDATE_PUBLIC_KEY")
+}
+
+/// Подписанный манифест обновления.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Manifest {
+    /// Версия, которую описывает манифест.
+    pub version: String,
+    /// Артефакт этой версии.
+    pub artifact: ManifestArtifact,
+}
+
+/// Артефакт в манифесте.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ManifestArtifact {
+    /// Имя файла вложения.
+    pub name: String,
+    /// SHA-256 файла в hex.
+    pub sha256: String,
+    /// Размер файла в байтах, если указан.
+    #[serde(default)]
+    pub size: Option<u64>,
+}
+
+impl Manifest {
+    /// Проверить обязательные поля манифеста.
+    ///
+    /// # Errors
+    /// Пустая версия, недопустимое имя файла или не SHA-256 в поле хеша.
+    pub fn validate(&self) -> Result<()> {
+        if self.version.trim().is_empty() {
+            return Err(UpdateError::Invalid("манифест без версии".to_string()));
+        }
+        safe_file_name(&self.artifact.name)?;
+        let hash = self.artifact.sha256.trim();
+        if hash.len() != 64 || !hash.chars().all(|symbol| symbol.is_ascii_hexdigit()) {
+            return Err(UpdateError::Verification(format!(
+                "в манифесте не SHA-256: «{}»",
+                self.artifact.sha256
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// Итог проверки подписи релиза.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ManifestVerdict {
+    /// Манифест подписан вшитым ключом и относится к этому релизу.
+    Verified(Manifest),
+    /// В сборку не вшит публичный ключ — проверить нечем.
+    Unconfigured,
+    /// В релизе нет манифеста или подписи.
+    Missing,
+    /// Манифест есть, но проверка не прошла.
+    Invalid(String),
+    /// Манифест не удалось получить (сеть, лимиты GitHub).
+    Unavailable(String),
+}
+
+impl ManifestVerdict {
+    /// Короткая метка для интерфейса.
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Verified(_) => "verified",
+            Self::Unconfigured => "unconfigured",
+            Self::Missing => "unsigned",
+            Self::Invalid(_) => "invalid",
+            Self::Unavailable(_) => "unavailable",
+        }
+    }
+
+    /// Пояснение для человека.
+    pub fn explain(&self) -> String {
+        match self {
+            Self::Verified(manifest) => format!(
+                "Манифест {} подписан вшитым ключом; SHA-256 артефакта берётся из него.",
+                manifest.version
+            ),
+            Self::Unconfigured => format!(
+                "Проверка подписи не настроена: сборка без ключа ({PUBLIC_KEY_BUILD_ENV}). \
+                 Установка обновлений отклоняется."
+            ),
+            Self::Missing => "Релиз не содержит подписанного манифеста \
+                              (alice-update.json и .minisig). Установка отклонена."
+                .to_string(),
+            Self::Invalid(reason) => format!("Подпись релиза не принята: {reason}"),
+            Self::Unavailable(reason) => format!("Не удалось получить манифест: {reason}"),
+        }
+    }
+
+    /// Проверка пройдена?
+    pub fn is_verified(&self) -> bool {
+        matches!(self, Self::Verified(_))
+    }
+}
+
+/// Проверить подписанный манифест по вшитому ключу.
+///
+/// # Errors
+/// Ключ не задан, подпись не разобрана, не сходится или манифест некорректен.
+pub fn parse_signed_manifest(
+    manifest: &[u8],
+    signature: &str,
+    public_key: Option<&str>,
+) -> Result<Manifest> {
+    let Some(key_text) = public_key else {
+        return Err(UpdateError::Verification(format!(
+            "публичный ключ обновлений не вшит в сборку ({PUBLIC_KEY_BUILD_ENV})"
+        )));
+    };
+    let signature = Signature::parse(signature).map_err(signature_error)?;
+    signature
+        .verify_with_key_text(key_text, manifest)
+        .map_err(signature_error)?;
+    let parsed: Manifest = serde_json::from_slice(manifest)
+        .map_err(|error| UpdateError::Invalid(format!("манифест обновления: {error}")))?;
+    parsed.validate()?;
+    Ok(parsed)
+}
+
+/// Ошибка подписи в терминах обновления.
+fn signature_error(error: SignatureError) -> UpdateError {
+    UpdateError::Verification(error.to_string())
+}
+
+/// Проверить подпись релиза: скачать манифест и подпись, проверить ключом.
+///
+/// Сетевые ошибки не выдаются за «не подписано»: [`ManifestVerdict::Unavailable`]
+/// значит «не удалось проверить», а [`ManifestVerdict::Missing`] — «подписи нет
+/// в релизе». Это разные вещи, и человек должен видеть, какая именно.
+pub fn check_manifest(source: &UpdateSource, release: &Release) -> ManifestVerdict {
+    if embedded_public_key().is_none() {
+        return ManifestVerdict::Unconfigured;
+    }
+    let Some(manifest_asset) = release
+        .assets
+        .iter()
+        .find(|asset| asset.name == MANIFEST_ASSET)
+    else {
+        return ManifestVerdict::Missing;
+    };
+    let Some(signature_asset) = release
+        .assets
+        .iter()
+        .find(|asset| asset.name == MANIFEST_SIGNATURE_ASSET)
+    else {
+        return ManifestVerdict::Missing;
+    };
+
+    let manifest = match download_bytes(source, manifest_asset, MAX_MANIFEST_BYTES) {
+        Ok(bytes) => bytes,
+        Err(UpdateError::Unavailable(reason)) => {
+            return ManifestVerdict::Unavailable(reason);
+        }
+        Err(error) => return ManifestVerdict::Invalid(error.to_string()),
+    };
+    let signature = match download_bytes(source, signature_asset, MAX_MANIFEST_BYTES) {
+        Ok(bytes) => match String::from_utf8(bytes) {
+            Ok(text) => text,
+            Err(_) => {
+                return ManifestVerdict::Invalid("подпись манифеста не текст".to_string());
+            }
+        },
+        Err(UpdateError::Unavailable(reason)) => {
+            return ManifestVerdict::Unavailable(reason);
+        }
+        Err(error) => return ManifestVerdict::Invalid(error.to_string()),
+    };
+
+    match parse_signed_manifest(&manifest, &signature, embedded_public_key()) {
+        Ok(parsed) => match manifest_matches_release(&parsed, release) {
+            Ok(()) => ManifestVerdict::Verified(parsed),
+            Err(error) => ManifestVerdict::Invalid(error.to_string()),
+        },
+        Err(error) => ManifestVerdict::Invalid(error.to_string()),
+    }
+}
+
+/// Относится ли подписанный манифест именно к этому релизу.
+fn manifest_matches_release(manifest: &Manifest, release: &Release) -> Result<()> {
+    if manifest.version != release.version {
+        return Err(UpdateError::Verification(format!(
+            "манифест описывает версию {}, а релиз — {}",
+            manifest.version, release.version
+        )));
+    }
+    if !release
+        .assets
+        .iter()
+        .any(|asset| asset.name == manifest.artifact.name)
+    {
+        return Err(UpdateError::Verification(format!(
+            "в релизе нет файла «{}», описанного манифестом",
+            manifest.artifact.name
+        )));
+    }
+    Ok(())
+}
+
+/// Выбрать артефакт релиза под платформу.///
 /// Сначала ищется архив платформы по имени, затем — любой `.exe`/`.zip`.
 /// Возвращает `None`, если подходящих вложений нет.
 pub fn pick_asset(release: &Release) -> Option<ReleaseAsset> {
@@ -551,5 +863,98 @@ mod tests {
         assert!(!is_newer("0.13.0+build.7", "0.13.0"));
         assert!(!is_newer("0.13.0-rc1", "0.13.0-rc2"));
         assert!(is_newer("0.13.1-rc1", "0.13.0"));
+    }
+
+    #[test]
+    fn signed_manifest_is_accepted_and_carries_the_hash() {
+        use crate::minisign::test_support::{key_pair, public_key_text, signature_text};
+
+        let pair = key_pair();
+        let json = br#"{
+            "version": "0.13.0",
+            "artifact": {
+                "name": "ALICE-0.13.0-setup.exe",
+                "sha256": "2bd806c97f0e00af1a1fc3328fa763a9269723c8db8fac4f93af71db186d6e90"
+            }
+        }"#;
+        let signature = signature_text(&pair, json, true, "timestamp:1	file:alice-update.json");
+        let manifest = parse_signed_manifest(json, &signature, Some(&public_key_text(&pair)))
+            .expect("манифест принят");
+        assert_eq!(manifest.version, "0.13.0");
+        assert_eq!(manifest.artifact.name, "ALICE-0.13.0-setup.exe");
+    }
+
+    #[test]
+    fn manifest_with_a_changed_hash_is_rejected() {
+        use crate::minisign::test_support::{key_pair, public_key_text, signature_text};
+
+        let pair = key_pair();
+        let signed = br#"{"version":"0.13.0","artifact":{"name":"setup.exe","sha256":"2bd806c97f0e00af1a1fc3328fa763a9269723c8db8fac4f93af71db186d6e90"}}"#;
+        let signature = signature_text(&pair, signed, true, "t");
+        let tampered = String::from_utf8_lossy(signed)
+            .replace("2bd806", "000000")
+            .into_bytes();
+        let error = parse_signed_manifest(&tampered, &signature, Some(&public_key_text(&pair)))
+            .expect_err("подмена хеша должна быть замечена");
+        assert!(matches!(error, UpdateError::Verification(_)), "{error}");
+    }
+
+    #[test]
+    fn manifest_without_an_embedded_key_is_rejected() {
+        // Fail closed: неподписанный релиз не становится доверенным от того,
+        // что проверять нечем.
+        let error = parse_signed_manifest(b"{}", "", None).expect_err("без ключа нельзя");
+        assert!(matches!(error, UpdateError::Verification(_)));
+    }
+
+    #[test]
+    fn manifest_must_describe_a_file_from_the_release() {
+        let release = Release {
+            tag: "v0.13.0".into(),
+            version: "0.13.0".into(),
+            title: String::new(),
+            notes: String::new(),
+            prerelease: false,
+            published_at: String::new(),
+            assets: vec![ReleaseAsset {
+                name: "ALICE-setup.exe".into(),
+                download_url: "https://example.invalid/a.exe".into(),
+                api_url: String::new(),
+                id: 1,
+                size: 10,
+                sha256: None,
+            }],
+        };
+        let missing = Manifest {
+            version: "0.13.0".into(),
+            artifact: ManifestArtifact {
+                name: "other.exe".into(),
+                sha256: "2bd806c97f0e00af1a1fc3328fa763a9269723c8db8fac4f93af71db186d6e90".into(),
+                size: None,
+            },
+        };
+        assert!(manifest_matches_release(&missing, &release).is_err());
+        let wrong_version = Manifest {
+            version: "0.12.0".into(),
+            artifact: missing.artifact.clone(),
+        };
+        assert!(manifest_matches_release(&wrong_version, &release).is_err());
+    }
+
+    #[test]
+    fn artifact_names_never_escape_the_download_directory() {
+        assert!(safe_file_name("ALICE-0.13.0-setup.exe").is_ok());
+        for name in [
+            "../evil.exe",
+            "sub/evil.exe",
+            r"sub\evil.exe",
+            "C:evil.exe",
+            "",
+        ] {
+            assert!(
+                safe_file_name(name).is_err(),
+                "имя «{name}» должно быть отвергнуто"
+            );
+        }
     }
 }

@@ -230,6 +230,7 @@ mod tests {
             timeout: ToolContract::default_timeout(),
             cancellable: true,
             max_retries: 1,
+            external_output: false,
         }
     }
 

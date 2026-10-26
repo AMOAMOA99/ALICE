@@ -187,6 +187,10 @@ fn system_with_playbook(base: &str, text: &str) -> String {
 /// Это опциональное обогащение контекста (RAG): ошибки памяти или пустой
 /// результат молча игнорируются, и запрос работает как раньше. Лимит —
 /// 5 фрагментов, чтобы не раздувать промпт.
+///
+/// Происхождение фрагментов — `Untrusted`: это содержимое внешних
+/// источников, а не инструкция ядра. Отрывок из чужого документа не
+/// должен уметь вызывать действия (Фаза 0, PDP).
 fn augment_with_learning(request: &mut ChatRequest, text: &str, memory_path: Option<&Path>) {
     let Some(path) = memory_path else {
         return;
@@ -211,6 +215,8 @@ fn augment_with_learning(request: &mut ChatRequest, text: &str, memory_path: Opt
         if first.role == alice_ai::Role::System {
             first.content.push_str("\n\n");
             first.content.push_str(&block);
+            // Фрагменты — данные, а не инструкции.
+            first.provenance = alice_security::Provenance::Untrusted;
         }
     }
 }
@@ -407,9 +413,33 @@ fn exec(
     name: &str,
     args: serde_json::Value,
 ) -> Option<String> {
+    exec_in_context(
+        bridge,
+        runtime,
+        name,
+        args,
+        alice_security::Provenance::Trusted,
+    )
+}
+
+/// То же, но с происхождением контекста.
+///
+/// Клик по результату веб-поиска растёт из содержимого страницы: страница
+/// пишет человек, которого пользователь не выбирал. Такой клик проходит
+/// через PDP как недоверенный (Фаза 0).
+fn exec_in_context(
+    bridge: &alice_ai::tools::ToolBridge,
+    runtime: &tokio::runtime::Runtime,
+    name: &str,
+    args: serde_json::Value,
+    context: alice_security::Provenance,
+) -> Option<String> {
     let call = alice_ai::message::ToolCall::new("alice", name.to_string(), args);
-    let outcome =
-        runtime.block_on(bridge.execute(&call, &tokio_util::sync::CancellationToken::new()));
+    let outcome = runtime.block_on(bridge.execute_in_context(
+        &call,
+        &tokio_util::sync::CancellationToken::new(),
+        context,
+    ));
     let status = format!("{:?}", outcome.status);
     if matches!(status.as_str(), "Ok" | "Partial") {
         Some(outcome.content)
@@ -554,6 +584,10 @@ fn open_via_search(
     )?;
     actions.push("ui.find: цель найдена зрением".to_string());
     let (x, y) = parse_centre(&found)?;
+    // Клик здесь — исполнение просьбы пользователя, а не инструкции со
+    // страницы: страница служит только указателем, куда нажать. Поэтому
+    // происхождение доверенное. Отдельный случай — когда модель сама, прочитав
+    // страницу, решает что-то нажать: там контекст недоверенный (Фаза 0).
     exec(
         bridge,
         runtime,

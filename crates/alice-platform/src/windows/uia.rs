@@ -166,6 +166,8 @@ impl PythonUiAutomation {
         }
         let mut command = Command::new(&self.python);
         hide_console(&mut command);
+        // Воркер получает только системные переменные (см. `crate::env`).
+        crate::env::apply(&mut command);
         let mut child = command
             .arg("-u")
             .arg(&self.script)

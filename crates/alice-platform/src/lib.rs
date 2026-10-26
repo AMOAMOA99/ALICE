@@ -46,11 +46,14 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
 pub mod apps;
+pub mod blake2b;
 pub mod capabilities;
+pub mod env;
 pub mod error;
 pub mod exec;
 pub mod files;
 pub mod input;
+pub mod minisign;
 pub mod network;
 pub mod ocr;
 pub mod platform;

@@ -1,4 +1,4 @@
-//! Паритет команд: каждая из 52 команд доступна через процесс ядра.
+//! Паритет команд: каждая из 54 команд доступна через процесс ядра.
 //!
 //! Тест поднимает настоящий `alice-core-daemon` с изолированным `LOCALAPPDATA`
 //! и проверяет JSON-контракт: те же имена, те же аргументы `camelCase`, те же
@@ -130,10 +130,10 @@ fn array_len(value: &Value) -> usize {
 fn every_command_answers_over_json_rpc() {
     let mut daemon = Daemon::start();
 
-    // Служебный статус: ровно 52 команды.
+    // Служебный статус: ровно 54 команды.
     let status = daemon.ok("core_status", json!({}));
     assert_eq!(status["state"], "ready");
-    assert_eq!(array_len(&status["commands"]), 52);
+    assert_eq!(array_len(&status["commands"]), 54);
     assert_eq!(status["version"], env!("CARGO_PKG_VERSION"));
 
     // Снимки и журналы.
@@ -202,6 +202,15 @@ fn every_command_answers_over_json_rpc() {
 
     // Безопасная команда без моделей.
     assert!(daemon.ok("stop_speech", json!({})).is_null());
+
+    // Подтверждения: очередь пуста, а ответ на несуществующий запрос —
+    // честная ошибка, а не «ок».
+    assert!(daemon.ok("permission_pending", json!({})).is_array());
+    let unknown = daemon.err("permission_answer", json!({ "id": 999_999, "allow": true }));
+    assert!(
+        unknown.contains("не найден") || unknown.contains("неизвестн"),
+        "ошибка: {unknown}"
+    );
 
     // Подогрев голоса: либо запущенная загрузка (`true`/`false`), либо
     // честный отказ, если Qwen3-TTS в изолированном профиле не установлен.

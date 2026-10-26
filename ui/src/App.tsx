@@ -12,6 +12,7 @@ import {
 import type { SystemState } from "./lib/types";
 import { Sidebar } from "./components/Sidebar";
 import { TopBar } from "./components/TopBar";
+import { ConfirmationDialog } from "./components/ConfirmationDialog";
 import { CommandCenter } from "./pages/CommandCenter";
 import { ChatPage } from "./pages/ChatPage";
 import { TasksPage } from "./pages/TasksPage";
@@ -163,6 +164,7 @@ export function App() {
           {page}
         </main>
       </div>
+      <ConfirmationDialog />
     </div>
   );
 }

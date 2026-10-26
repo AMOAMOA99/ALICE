@@ -306,6 +306,7 @@ impl ContractedTool for FileReadTool {
             timeout: Duration::from_secs(5),
             cancellable: true,
             max_retries: 0,
+            external_output: true,
         }
     }
 

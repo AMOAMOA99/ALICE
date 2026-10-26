@@ -108,6 +108,9 @@ impl DevAgent {
         let started = Instant::now();
         let mut process_command = Command::new(program);
         hide_console(&mut process_command);
+        // cargo и git получают только разрешённые переменные: токен GitHub
+        // и ключи провайдеров инструментам сборки не нужны.
+        alice_platform::env::apply(&mut process_command);
         let mut child = process_command
             .args(args)
             .current_dir(&self.root)

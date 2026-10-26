@@ -81,6 +81,9 @@ impl Worker {
     fn start(python: &OsString, script: &std::path::Path, what: &str) -> Result<Self, WebError> {
         let mut process_command = Command::new(python);
         hide_console(&mut process_command);
+        // Web-воркер работает с внешними страницами: секреты ALICE ему не нужны
+        // и не должны быть достижимы из его окружения.
+        alice_platform::env::apply(&mut process_command);
         let mut child = process_command
             .arg("-u")
             .arg(script)

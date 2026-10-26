@@ -5,13 +5,15 @@
 //! лежит. Если сети нет — это честная ошибка `unavailable`, а не «обновлений
 //! нет».
 //!
-//! Безопасность держится на трёх правилах:
+//! Безопасность держится на четырёх правилах:
 //!
-//! 1. **Артефакт проверяется по SHA-256.** Хеш берётся из метаданных
-//!    релиза на GitHub (`digest`), а не из ответа сервера загрузки.
-//! 2. **Версия сравнивается семантически.** `0.13.0` новее `0.12.9`, а
+//! 1. **Манифест подписан.** `alice-update.json` проверяется вшитым ключом
+//!    minisign; SHA-256 артефакта берётся из него, а не из ответа GitHub.
+//! 2. **Без подписи установки нет.** Неподписанный релиз, несошедшаяся
+//!    подпись или сборка без ключа — отказ, а не «скачали и посмотрели».
+//! 3. **Версия сравнивается семантически.** `0.13.0` новее `0.12.9`, а
 //!    сборка той же версии обновлением не считается.
-//! 3. **Скачанный файл не запускается сам.** Установка остаётся за
+//! 4. **Скачанный файл не запускается сам.** Установка остаётся за
 //!    оператором: ALICE не перезапускает себя молча.
 //!
 //! Команда `update_check` только читает GitHub и ничего не меняет на диске.
@@ -23,7 +25,7 @@ use std::path::PathBuf;
 use serde::Serialize;
 
 use alice_platform::update_source::{
-    self, Release, ReleaseAsset, UpdateSource, DEFAULT_REPOSITORY,
+    self, ManifestVerdict, Release, ReleaseAsset, UpdateSource, DEFAULT_REPOSITORY,
 };
 
 /// Состояние проверки обновлений.
@@ -46,10 +48,16 @@ pub struct UpdateCheck {
     pub asset_name: Option<String>,
     /// Размер артефакта в байтах.
     pub asset_size: Option<u64>,
-    /// SHA-256 артефакта, если GitHub его отдаёт.
+    /// SHA-256 артефакта из данных GitHub — справочно. Доверенный хеш
+    /// берётся из подписанного манифеста при установке.
     pub asset_sha256: Option<String>,
     /// Ссылка на страницу релиза.
     pub url: Option<String>,
+    /// Состояние подписи: `verified`, `unsigned`, `invalid`, `unconfigured`,
+    /// `unavailable` или `not_checked`.
+    pub signature: &'static str,
+    /// Пояснение к состоянию подписи.
+    pub signature_note: Option<String>,
     /// Пояснение для интерфейса: почему обновления недоступны.
     pub note: Option<String>,
 }
@@ -66,6 +74,9 @@ pub struct UpdateInstall {
     pub artifact_path: Option<String>,
     /// SHA-256 скачанного файла.
     pub sha256: Option<String>,
+    /// Состояние подписи релиза: сейчас установка возможна только при
+    /// `verified`.
+    pub signature: Option<String>,
     /// Что осталось сделать оператору.
     pub next_step: Option<String>,
     /// Пояснение при ошибке.
@@ -84,7 +95,9 @@ fn updates_dir() -> PathBuf {
 
 /// Проверить наличие обновления на GitHub.
 ///
-/// Ничего не скачивает и не меняет на диске: только чтение API.
+/// Ничего не скачивает и не меняет на диске: только чтение API. Если релиз
+/// новее установленного, проверяется и подпись — человек должен видеть до
+/// скачивания, что установка будет отклонена.
 pub fn check() -> UpdateCheck {
     let source = UpdateSource::default();
     let current = current_version();
@@ -92,6 +105,12 @@ pub fn check() -> UpdateCheck {
         Ok(release) => {
             let asset = update_source::pick_asset(&release);
             let newer = update_source::is_newer(&release.version, &current);
+            let (signature, signature_note) = if newer {
+                let verdict = update_source::check_manifest(&source, &release);
+                (verdict.label(), Some(verdict.explain()))
+            } else {
+                ("not_checked", None)
+            };
             let note = if newer {
                 None
             } else {
@@ -111,6 +130,8 @@ pub fn check() -> UpdateCheck {
                 asset_size: asset.as_ref().map(|item| item.size),
                 asset_sha256: asset.as_ref().and_then(|item| item.sha256.clone()),
                 url: Some(release_url(&release)),
+                signature,
+                signature_note,
                 note,
             }
         }
@@ -125,6 +146,8 @@ pub fn check() -> UpdateCheck {
             asset_size: None,
             asset_sha256: None,
             url: Some(format!("https://github.com/{DEFAULT_REPOSITORY}/releases")),
+            signature: "unavailable",
+            signature_note: None,
             note: Some(error.to_string()),
         },
     }
@@ -132,9 +155,10 @@ pub fn check() -> UpdateCheck {
 
 /// Скачать и проверить артефакт обновления.
 ///
-/// Файл кладётся в `%LOCALAPPDATA%\ALICE\updates` и сверяется с SHA-256 из
-/// метаданных релиза. Запуск установщика ALICE не выполняется: это решение
-/// оператора, и оно видно в ответе.
+/// Файл кладётся в `%LOCALAPPDATA%\ALICE\updates`. Скачивание начинается
+/// только после проверки подписи релиза: SHA-256 берётся из подписанного
+/// манифеста, а не из ответа GitHub. Запуск установщика ALICE не выполняет:
+/// это решение оператора, и оно видно в ответе.
 pub fn install(version: Option<String>) -> UpdateInstall {
     let source = UpdateSource::default();
     let release = match source.latest_release() {
@@ -145,6 +169,7 @@ pub fn install(version: Option<String>) -> UpdateInstall {
                 version: version.unwrap_or_default(),
                 artifact_path: None,
                 sha256: None,
+                signature: None,
                 next_step: None,
                 note: Some(error.to_string()),
             }
@@ -157,6 +182,7 @@ pub fn install(version: Option<String>) -> UpdateInstall {
                 version: expected.to_string(),
                 artifact_path: None,
                 sha256: None,
+                signature: None,
                 next_step: None,
                 note: Some(format!(
                     "На GitHub доступна версия {}, а запрошена {expected}.",
@@ -165,7 +191,31 @@ pub fn install(version: Option<String>) -> UpdateInstall {
             };
         }
     }
-    let asset: ReleaseAsset = match update_source::pick_asset(&release) {
+    // Подпись проверяется до загрузки артефакта: неподписанный релиз не
+    // скачивается вовсе, чтобы «почти установленное» не выглядело успехом.
+    let manifest = match update_source::check_manifest(&source, &release) {
+        ManifestVerdict::Verified(manifest) => manifest,
+        other => {
+            return UpdateInstall {
+                status: "error",
+                version: release.version.clone(),
+                artifact_path: None,
+                sha256: None,
+                signature: Some(other.label().to_string()),
+                next_step: None,
+                note: Some(other.explain()),
+            }
+        }
+    };
+
+    // Качается ровно тот файл, который описан подписанным манифестом:
+    // выбирать артефакт «похоже на Windows» после проверки подписи нельзя.
+    let asset: ReleaseAsset = match release
+        .assets
+        .iter()
+        .find(|asset| asset.name == manifest.artifact.name)
+        .cloned()
+    {
         Some(asset) => asset,
         None => {
             return UpdateInstall {
@@ -173,34 +223,37 @@ pub fn install(version: Option<String>) -> UpdateInstall {
                 version: release.version.clone(),
                 artifact_path: None,
                 sha256: None,
+                signature: Some("invalid".to_string()),
                 next_step: None,
                 note: Some(format!(
-                    "В релизе {} нет файла для Windows.",
-                    release.version
+                    "В релизе {} нет файла «{}», описанного манифестом.",
+                    release.version, manifest.artifact.name
                 )),
             }
         }
     };
     let directory = updates_dir();
-    match update_source::download_verified(&source, &asset, asset.sha256.as_deref(), &directory) {
+    match update_source::download_verified(
+        &source,
+        &asset,
+        Some(&manifest.artifact.sha256),
+        &directory,
+    ) {
         Ok(path) => {
             let sha256 = update_source::sha256_file(&path).ok();
             UpdateInstall {
-                status: if asset.sha256.is_some() {
-                    "verified"
-                } else {
-                    "downloaded"
-                },
+                status: "verified",
                 version: release.version.clone(),
                 artifact_path: Some(path.display().to_string()),
                 sha256,
+                signature: Some("verified".to_string()),
                 next_step: Some(
                     "Запустите скачанный установщик и перезапустите ALICE.".to_string(),
                 ),
-                note: asset
-                    .sha256
-                    .as_ref()
-                    .map(|_| "Контрольная сумма совпала с данными релиза на GitHub.".to_string()),
+                note: Some(format!(
+                    "Подпись манифеста и SHA-256 из него совпали ({}).",
+                    manifest.artifact.sha256
+                )),
             }
         }
         Err(error) => UpdateInstall {
@@ -208,6 +261,7 @@ pub fn install(version: Option<String>) -> UpdateInstall {
             version: release.version.clone(),
             artifact_path: None,
             sha256: None,
+            signature: Some("verified".to_string()),
             next_step: None,
             note: Some(error.to_string()),
         },

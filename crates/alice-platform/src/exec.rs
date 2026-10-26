@@ -64,6 +64,11 @@ pub fn run_with_env(
     }
     let mut command = Command::new(program);
     hide_console(&mut command);
+    // Дочерний процесс получает только разрешённые переменные: токен
+    // GitHub и ключи провайдеров остаются у ALICE. Явно заданные ниже
+    // значения (например, секрет удалённого узла) добавляются поверх и
+    // не фильтруются — их пишет программист, а не окружение.
+    crate::env::apply(&mut command);
     command.args(args);
     for (name, value) in envs {
         command.env(name, value);

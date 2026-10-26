@@ -55,6 +55,7 @@ impl ContractedTool for GreetTool {
             timeout: ToolContract::default_timeout(),
             cancellable: true,
             max_retries: 0,
+            external_output: false,
         }
     }
     fn describe_action(&self, _args: &str) -> String {

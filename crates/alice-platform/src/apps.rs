@@ -121,6 +121,10 @@ impl CommandAppService {
         }
         let mut command = Command::new(&entry.program);
         hide_console(&mut command);
+        // Запускаемое приложение не наследует окружение ALICE целиком:
+        // токен GitHub и ключи провайдеров ему не нужны. Явно заданные
+        // ниже значения (рабочий каталог) добавляются поверх.
+        crate::env::apply(&mut command);
         command.args(&entry.args).args(&request.args);
         if let Some(dir) = request
             .working_dir

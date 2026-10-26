@@ -296,6 +296,8 @@ impl DevelopmentManager {
     fn run(&self, program: &str, args: &[&str]) -> Result<Output, WebError> {
         let mut process_command = Command::new(program);
         hide_console(&mut process_command);
+        // Git получает минимальное окружение: токен ALICE ему не нужен.
+        alice_platform::env::apply(&mut process_command);
         let mut child = process_command
             .args(args)
             .current_dir(&self.root)

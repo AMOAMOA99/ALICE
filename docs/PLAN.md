@@ -17,6 +17,17 @@
 | Allowlist env при spawn | llama-server/воркеры получают только явно разрешённые переменные (токен не утекает) | 1 день | — |
 | Опасные цели deny-by-default | терминал/PowerShell/UAC/поля паролей — запрет на ввод по умолчанию | 1 день | PDP + provenance |
 
+Статус (2026-10-26): все четыре задачи выполнены. PDP + provenance —
+`alice_security::Provenance`, `PermissionPolicy::decide` с порядком
+«разрешения → запреты → происхождение → подтверждение», маркировка
+`external_output` в контракте инструмента, очередь подтверждений
+`alice_desktop_core::confirm::Confirmations` и команды `permission_pending` /
+`permission_answer`. Подпись обновлений — `alice_platform::minisign`
+(Ed25519, режимы `Ed`/`ED`, BLAKE2b-512) с ключом `ALICE_UPDATE_PUBLIC_KEY`,
+вшитым при сборке. Allowlist env — `alice_platform::env` для всех дочерних
+процессов, включая удалённые операции, `winget`, `cargo`/`git` и
+зарегистрированные приложения. Опасные цели — `alice_autonomy::guard`.
+
 ### Фаза 1 — Контракт и CI (главный источник расхождений)
 
 **Цель:** Контракт генерируемый; расхождения отлавливаются автоматически.

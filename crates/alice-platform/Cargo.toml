@@ -14,6 +14,10 @@ thiserror.workspace = true
 tracing.workspace = true
 sysinfo = "0.39"
 sha2 = "0.10.9"
+# Проверка подписи обновлений: Ed25519 из ring + base64 формата minisign.
+# BLAKE2b-512 для режима `ED` считается рядом, в `blake2b.rs`.
+ring = "0.17"
+base64 = "0.22"
 ureq = { version = "2", features = ["json", "tls"] }
 
 [target.'cfg(windows)'.dependencies]

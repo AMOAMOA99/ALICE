@@ -154,6 +154,9 @@ impl Installer {
 fn run(executable: &str, args: &[&str], timeout: Duration) -> Result<Output, String> {
     let mut process_command = Command::new(executable);
     hide_console(&mut process_command);
+    // Установка пакетов запускается с минимальным окружением: токены
+    // ALICE установщику winget не нужны.
+    alice_platform::env::apply(&mut process_command);
     let mut child = process_command
         .args(args)
         .stdin(std::process::Stdio::null())

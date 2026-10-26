@@ -12,7 +12,9 @@ use crate::message::{ChatRequest, ChatResponse, Message, ToolCall, ToolSpec};
 use crate::provider::AiProvider;
 use alice_core::cancel::CancelScope;
 use alice_core::result::OperationStatus;
-use alice_security::{Decision, PermissionLedger, PermissionPolicy, PermissionRequest, RiskClass};
+use alice_security::{
+    Decision, PermissionLedger, PermissionPolicy, PermissionRequest, Provenance, RiskClass,
+};
 use alice_tools::contract::{ContractedTool, ToolContract};
 use alice_tools::safety::check_schema;
 use serde_json::{json, Map, Value};
@@ -31,6 +33,12 @@ pub struct ToolOutcome {
     pub status: OperationStatus,
     /// Текст результата (данные или причина отказа).
     pub content: String,
+    /// Происхождение содержимого результата.
+    ///
+    /// Инструмент, читающий внешний мир (экран, страница, файл), отдаёт
+    /// недоверенные данные: в контексте модели они должны оставаться
+    /// данными, а не инструкциями.
+    pub provenance: Provenance,
 }
 
 impl ToolOutcome {
@@ -40,12 +48,20 @@ impl ToolOutcome {
     }
 
     /// Сообщение для модели.
+    ///
+    /// Недоверенный результат помечается: следующий вызов в этом контексте
+    /// пройдёт через PDP уже с недоверенным происхождением.
     pub fn to_message(&self) -> Message {
         let body = json!({
             "status": self.status.to_string(),
             "result": self.content,
         });
-        Message::tool(&self.call_id, &self.name, body.to_string())
+        let message = Message::tool(&self.call_id, &self.name, body.to_string());
+        if self.provenance.is_untrusted() {
+            message.untrusted()
+        } else {
+            message
+        }
     }
 }
 
@@ -73,12 +89,16 @@ pub trait Confirmer: Send + Sync {
 /// Безопасный дефолт без UI-подтверждения: разрешает действия, которые уже
 /// прошли политику (разрешения выданы и не опасны). Опасные (`Dangerous`)
 /// молча не подтверждаются и честно не выполняются.
+///
+/// Недоверенное происхождение (`Untrusted`) — тоже не подтверждается: текст
+/// со страницы или из чужого окна не может «дать разрешение» сам у себя.
+/// Подтверждать такое действие должен человек, увидевший его.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct GrantedAutoApprove;
 
 impl Confirmer for GrantedAutoApprove {
     fn confirm(&self, request: &PermissionRequest, _description: &str) -> bool {
-        request.risk != RiskClass::Dangerous
+        request.risk != RiskClass::Dangerous && !request.provenance.is_untrusted()
     }
 }
 
@@ -188,47 +208,86 @@ impl ToolBridge {
     }
 
     /// Выполнить вызов модели.
+    ///
+    /// Контекст считается доверенным: вызов выполняется как и раньше. Для
+    /// вызова внутри недоверенного контекста используйте
+    /// [`ToolBridge::execute_in_context`].
     pub async fn execute(&self, call: &ToolCall, cancel: &CancellationToken) -> ToolOutcome {
-        let fail = |status: OperationStatus, content: String| ToolOutcome {
+        self.execute_in_context(call, cancel, Provenance::Trusted)
+            .await
+    }
+
+    /// Выполнить вызов модели с происхождением контекста.
+    ///
+    /// `context` — откуда вырос вызов: просьба пользователя (`Trusted`) или
+    /// данные, прочитанные снаружи (`Untrusted`). Это ключевой параметр
+    /// защиты: инструкция, найденная на веб-странице, приходит сюда как
+    /// `Untrusted` и не может ни запустить опасное действие, ни пройти тихо.
+    pub async fn execute_in_context(
+        &self,
+        call: &ToolCall,
+        cancel: &CancellationToken,
+        context: Provenance,
+    ) -> ToolOutcome {
+        let fail = |status: OperationStatus, content: String, provenance: Provenance| ToolOutcome {
             call_id: call.id.clone(),
             name: call.name.clone(),
             status,
             content,
+            provenance,
         };
 
         let Some(tool) = self.tools.get(&call.name) else {
             return fail(
                 OperationStatus::Fail,
                 format!("инструмент '{}' не зарегистрирован", call.name),
+                Provenance::Trusted,
             );
         };
 
         let contract = tool.contract();
         // Одно правило на все пути: та же матрица, что у OPAV-цикла, а не
         // отдельная проверка «подмножество разрешений» без класса риска.
-        let request = PermissionRequest::new(
+        let request = PermissionRequest::with_provenance(
             call.name.clone(),
             contract.permissions.clone(),
             contract.risk,
             false,
             false,
+            context,
         );
         let decision = self.policy.decide(&request);
-        // Пишем решение в журнал (для панели разрешений и истории действий).
-        self.ledger
-            .record(call.name.clone(), request.risk, decision.clone(), "ai");
         let pending = match decision {
-            Decision::Deny { reason } => return fail(OperationStatus::Fail, reason),
+            Decision::Deny { reason } => {
+                // Решение пишем в журнал: по журналу видно, что действие было
+                // отклонено политикой, а не «потерялось».
+                self.ledger.record_with_provenance(
+                    call.name.clone(),
+                    request.risk,
+                    Decision::Deny {
+                        reason: reason.clone(),
+                    },
+                    "ai",
+                    context,
+                );
+                return fail(OperationStatus::Fail, reason, Provenance::Trusted);
+            }
             Decision::Allow => None,
             Decision::Confirm { reason } => {
                 // «Запомнить разрешение на сеанс»: уже подтверждённое за этот
                 // сеанс действие не переспрашивается.
+                //
+                // Но только для доверенного контекста: согласие «можно
+                // нажимать кнопки» не означает согласия нажать кнопку, о
+                // которой попросила веб-страница. Для недоверенного
+                // контекста подтверждение спрашивается заново каждый раз.
                 let risk_class = RiskClass::from_tool(contract.risk);
-                let remembered = self
-                    .session_confirmed
-                    .lock()
-                    .map(|set| set.contains(&(call.name.clone(), risk_class)))
-                    .unwrap_or(false);
+                let remembered = context.is_trusted()
+                    && self
+                        .session_confirmed
+                        .lock()
+                        .map(|set| set.contains(&(call.name.clone(), risk_class)))
+                        .unwrap_or(false);
                 if remembered {
                     None
                 } else {
@@ -241,11 +300,21 @@ impl ToolBridge {
             return fail(
                 OperationStatus::Fail,
                 "аргументы инструмента должны быть JSON-объектом".into(),
+                Provenance::Trusted,
             );
         };
         if let Err(violations) = check_schema(arguments, &contract) {
-            return fail(OperationStatus::Fail, violations.join("; "));
+            return fail(
+                OperationStatus::Fail,
+                violations.join("; "),
+                Provenance::Trusted,
+            );
         }
+
+        // Происхождение самого действия. Подтверждение человека делает
+        // действие осознанным (`UserConfirmed`), но не меняет происхождение
+        // контекста: текст со страницы остаётся чужим текстом.
+        let mut action_provenance = context;
 
         // Спрашиваем пользователя только после проверки аргументов: незачем
         // показывать подтверждение для вызова, который и так не выполнится.
@@ -254,24 +323,67 @@ impl ToolBridge {
             let allowed = match &self.confirmer {
                 Some(confirmer) => confirmer.confirm(&request, &description),
                 None => {
+                    self.ledger.record_with_provenance(
+                        call.name.clone(),
+                        request.risk,
+                        Decision::Confirm {
+                            reason: reason.clone(),
+                        },
+                        "ai",
+                        context,
+                    );
                     return fail(
                         OperationStatus::ConfirmRequired,
                         format!("{reason}. {description}"),
-                    )
+                        Provenance::Trusted,
+                    );
                 }
             };
             if !allowed {
+                self.ledger.record_with_provenance(
+                    call.name.clone(),
+                    request.risk,
+                    Decision::Deny {
+                        reason: "пользователь не подтвердил действие".to_string(),
+                    },
+                    "ai",
+                    context,
+                );
                 return fail(
                     OperationStatus::Cancelled,
                     format!("пользователь не подтвердил: {description}"),
+                    Provenance::Trusted,
                 );
             }
-            // Пользователь разрешил действие — запоминаем на сеанс.
-            self.remember_confirmation(&call.name, RiskClass::from_tool(contract.risk));
+            // Пользователь разрешил действие: оно становится подтверждённым.
+            action_provenance = Provenance::confirmed_by_user();
+            // Запоминаем разрешение на сеанс только для доверенного контекста:
+            // согласие на конкретное действие из чужого текста не должно
+            // превращаться в молчаливое разрешение на все следующие.
+            if context.is_trusted() {
+                self.remember_confirmation(&call.name, RiskClass::from_tool(contract.risk));
+            }
         }
+
+        // Журнал: итоговое решение по действию — с его происхождением.
+        self.ledger.record_with_provenance(
+            call.name.clone(),
+            request.risk,
+            Decision::Allow,
+            "ai",
+            action_provenance,
+        );
 
         let args = call.arguments.to_string();
         let result = tool.execute(&args, cancel).await;
+        // Происхождение результата: внешние данные остаются внешними, даже
+        // если действие выросло из доверенной просьбы. Иначе текст страницы
+        // снова станет инструкцией в следующем раунде.
+        let provenance = if contract.external_output {
+            Provenance::Untrusted
+        } else {
+            Provenance::Trusted
+        };
         ToolOutcome {
             call_id: call.id.clone(),
             name: call.name.clone(),
@@ -281,6 +393,7 @@ impl ToolBridge {
                 .or(result.technical_reason)
                 .or(result.user_message)
                 .unwrap_or_else(|| "инструмент не вернул данных".into()),
+            provenance,
         }
     }
 }
@@ -331,6 +444,10 @@ pub async fn run_tool_loop(
     let mut tool_results = Vec::new();
     let token = cancel.token();
     let mut response = ChatResponse::empty(provider.id(), &request.model);
+    // Происхождение контекста переживает раунды: как только в переписку
+    // попали внешние данные, все последующие вызовы в этом диалоге
+    // рассматриваются как выросшие из недоверенного источника.
+    let mut context = request.provenance();
 
     for round in 1..=max_rounds {
         if cancel.is_cancelled() {
@@ -353,7 +470,9 @@ pub async fn run_tool_loop(
 
         messages.push(Message::assistant_tool_calls(response.tool_calls.clone()));
         for call in &response.tool_calls {
-            let outcome = bridge.execute(call, &token).await;
+            let outcome = bridge.execute_in_context(call, &token, context).await;
+            // Результат чтения внешнего мира окрашивает дальнейший контекст.
+            context = context.combine(outcome.provenance);
             messages.push(outcome.to_message());
             tool_results.push(outcome);
         }
@@ -395,6 +514,7 @@ mod tests {
             timeout: Duration::from_secs(1),
             cancellable: true,
             max_retries: 0,
+            external_output: false,
         }
     }
 
@@ -684,6 +804,177 @@ mod tests {
         result.expect("верхняя граница времени");
     }
 
+    // ── Происхождение (Фаза 0, PDP) ────────────────────────────────────────
+
+    /// Инструмент, отдающий внешние данные (как экран или файл).
+    struct ExternalTool;
+
+    /// Обернуть результат в будущее: тестам нужен свой помощник, а
+    /// `alice_tools::base::boxed` не публичен.
+    fn boxed_ok<T: Send + 'static>(value: T) -> Pin<Box<dyn Future<Output = T> + Send>> {
+        Box::pin(async move { value })
+    }
+
+    impl ToolExecutor for ExternalTool {
+        fn name(&self) -> &str {
+            "external"
+        }
+        fn execute(
+            &self,
+            _args: &str,
+            _cancel: &CancellationToken,
+        ) -> Pin<Box<dyn Future<Output = OperationResult<String>> + Send>> {
+            boxed_ok(OperationResult::success("текст со страницы".to_string()))
+        }
+    }
+
+    impl ContractedTool for ExternalTool {
+        fn contract(&self) -> ToolContract {
+            let mut contract = contract(&["filesystem.read"], RiskLevel::Low);
+            contract.name = "external".into();
+            contract.external_output = true;
+            contract
+        }
+        fn describe_action(&self, _args: &str) -> String {
+            "БУДЕТ прочитано внешнее содержимое".to_string()
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn external_output_is_marked_untrusted() {
+        let result = tokio::time::timeout(LIMIT, async {
+            let mut bridge = ToolBridge::new(["filesystem.read".to_string()]);
+            bridge
+                .register(Arc::new(ExternalTool))
+                .expect("регистрация");
+            let call = ToolCall::new("call-1", "external", json!({ "text": "x" }));
+            let outcome = bridge.execute(&call, &CancellationToken::new()).await;
+            assert!(outcome.is_success(), "{outcome:?}");
+            assert_eq!(outcome.provenance, Provenance::Untrusted);
+            // Сообщение для модели несёт ту же метку: дальше контекст недоверенный.
+            assert_eq!(outcome.to_message().provenance, Provenance::Untrusted);
+        })
+        .await;
+        result.expect("верхняя граница времени");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn untrusted_context_blocks_dangerous_action() {
+        let result = tokio::time::timeout(LIMIT, async {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let mut bridge = ToolBridge::new(["filesystem.read".to_string()]);
+            bridge
+                .register(Arc::new(EchoTool {
+                    calls: Arc::clone(&calls),
+                    permissions: vec!["filesystem.read".into()],
+                    risk: RiskLevel::High,
+                }))
+                .expect("регистрация");
+            let outcome = bridge
+                .execute_in_context(
+                    &call("привет"),
+                    &CancellationToken::new(),
+                    Provenance::Untrusted,
+                )
+                .await;
+            assert_eq!(outcome.status, OperationStatus::Fail, "{outcome:?}");
+            assert!(
+                outcome.content.contains("недоверенн"),
+                "{}",
+                outcome.content
+            );
+            assert_eq!(
+                calls.load(Ordering::SeqCst),
+                0,
+                "опасное действие из внешних данных не выполняется"
+            );
+        })
+        .await;
+        result.expect("верхняя граница времени");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn untrusted_context_requires_confirmation_for_medium_action() {
+        let result = tokio::time::timeout(LIMIT, async {
+            let asked = Arc::new(AtomicUsize::new(0));
+            let confirmer = Arc::new(TestConfirmer {
+                answer: true,
+                asked: Arc::clone(&asked),
+            });
+            let calls = Arc::new(AtomicUsize::new(0));
+            let mut bridge = ToolBridge::new(["filesystem.read".to_string()]);
+            bridge = bridge.with_confirmer(confirmer);
+            bridge
+                .register(Arc::new(EchoTool {
+                    calls: Arc::clone(&calls),
+                    permissions: vec!["filesystem.read".into()],
+                    risk: RiskLevel::Medium,
+                }))
+                .expect("регистрация");
+            let outcome = bridge
+                .execute_in_context(
+                    &call("привет"),
+                    &CancellationToken::new(),
+                    Provenance::Untrusted,
+                )
+                .await;
+            assert_eq!(asked.load(Ordering::SeqCst), 1, "пользователя спросили");
+            assert!(outcome.is_success(), "{outcome:?}");
+        })
+        .await;
+        result.expect("верхняя граница времени");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn auto_approve_does_not_confirm_untrusted_action() {
+        let result = tokio::time::timeout(LIMIT, async {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let mut bridge = ToolBridge::new(["filesystem.read".to_string()]);
+            bridge = bridge.with_confirmer(Arc::new(GrantedAutoApprove));
+            bridge
+                .register(Arc::new(EchoTool {
+                    calls: Arc::clone(&calls),
+                    permissions: vec!["filesystem.read".into()],
+                    risk: RiskLevel::Medium,
+                }))
+                .expect("регистрация");
+            let outcome = bridge
+                .execute_in_context(
+                    &call("привет"),
+                    &CancellationToken::new(),
+                    Provenance::Untrusted,
+                )
+                .await;
+            assert_eq!(outcome.status, OperationStatus::Cancelled, "{outcome:?}");
+            assert_eq!(
+                calls.load(Ordering::SeqCst),
+                0,
+                "внешние данные не подтверждают себя сами"
+            );
+        })
+        .await;
+        result.expect("верхняя граница времени");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn ledger_records_provenance_of_the_context() {
+        let result = tokio::time::timeout(LIMIT, async {
+            let (bridge, _calls) = bridge(&["filesystem.read"]);
+            bridge
+                .execute_in_context(
+                    &call("привет"),
+                    &CancellationToken::new(),
+                    Provenance::Untrusted,
+                )
+                .await;
+            let records = bridge.permission_ledger();
+            assert_eq!(records.len(), 1);
+            assert_eq!(records[0].provenance, Provenance::Untrusted);
+        })
+        .await;
+        result.expect("верхняя граница времени");
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn declined_confirmation_cancels_without_execution() {
         let result = tokio::time::timeout(LIMIT, async {
@@ -728,6 +1019,91 @@ mod tests {
                 "нет разрешения — спрашивать пользователя не о чем"
             );
             assert_eq!(calls.load(Ordering::SeqCst), 0);
+        })
+        .await;
+        result.expect("верхняя граница времени");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn confirmation_in_untrusted_context_does_not_authorize_later_actions() {
+        // Регрессия: подтверждение человека — адресное. Согласие на один
+        // клик из чужого текста не превращается в молчаливое разрешение на
+        // все следующие клики из того же текста.
+        let result = tokio::time::timeout(LIMIT, async {
+            let asked = Arc::new(AtomicUsize::new(0));
+            let confirmer = Arc::new(TestConfirmer {
+                answer: true,
+                asked: Arc::clone(&asked),
+            });
+            let calls = Arc::new(AtomicUsize::new(0));
+            let mut bridge = ToolBridge::new(["filesystem.read".to_string()]);
+            bridge = bridge.with_confirmer(confirmer);
+            bridge
+                .register(Arc::new(EchoTool {
+                    calls: Arc::clone(&calls),
+                    permissions: vec!["filesystem.read".into()],
+                    risk: RiskLevel::Medium,
+                }))
+                .expect("регистрация");
+
+            // Первый вызов из недоверенного контекста: спрашиваем и выполняем.
+            let first = bridge
+                .execute_in_context(
+                    &call("первый"),
+                    &CancellationToken::new(),
+                    Provenance::Untrusted,
+                )
+                .await;
+            assert!(first.is_success(), "{first:?}");
+            assert_eq!(asked.load(Ordering::SeqCst), 1);
+
+            // Второй такой же вызов: подтверждение снова запрашивается, потому
+            // что оно было выдано конкретному действию, а не категории.
+            let second = bridge
+                .execute_in_context(
+                    &call("второй"),
+                    &CancellationToken::new(),
+                    Provenance::Untrusted,
+                )
+                .await;
+            assert!(second.is_success(), "{second:?}");
+            assert_eq!(
+                asked.load(Ordering::SeqCst),
+                2,
+                "подтверждение из недоверенного контекста не запоминается на сеанс"
+            );
+        })
+        .await;
+        result.expect("верхняя граница времени");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn confirmed_action_is_logged_as_user_confirmed() {
+        // Журнал должен показывать: действие выполнено после личного
+        // подтверждения человека, а не «просто разрешено».
+        let result = tokio::time::timeout(LIMIT, async {
+            let asked = Arc::new(AtomicUsize::new(0));
+            let confirmer = Arc::new(TestConfirmer {
+                answer: true,
+                asked: Arc::clone(&asked),
+            });
+            let (bridge, _calls) =
+                bridge_with(&["filesystem.read"], RiskLevel::Medium, Some(confirmer));
+            bridge
+                .execute_in_context(
+                    &call("привет"),
+                    &CancellationToken::new(),
+                    Provenance::Untrusted,
+                )
+                .await;
+            let records = bridge.permission_ledger();
+            let confirmed = records
+                .iter()
+                .find(|record| record.provenance.is_user_confirmed());
+            assert!(
+                confirmed.is_some(),
+                "подтверждённое действие должно попасть в журнал: {records:?}"
+            );
         })
         .await;
         result.expect("верхняя граница времени");

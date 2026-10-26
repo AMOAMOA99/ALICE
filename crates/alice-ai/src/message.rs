@@ -4,6 +4,7 @@
 //! отображается на них в [`crate::openai`].
 
 use crate::error::{AiError, Result};
+use alice_security::Provenance;
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -68,6 +69,12 @@ pub struct Message {
     pub tool_call_id: Option<String>,
     /// Имя инструмента (только для `Tool`).
     pub name: Option<String>,
+    /// Происхождение содержимого.
+    ///
+    /// `Trusted` — текст от пользователя или ядра. `Untrusted` — данные извне
+    /// (снимок экрана, страница, файл): такой текст не является инструкцией и
+    /// не должен приводить к действиям без участия человека.
+    pub provenance: Provenance,
 }
 
 impl Message {
@@ -79,7 +86,21 @@ impl Message {
             tool_calls: Vec::new(),
             tool_call_id: None,
             name: None,
+            provenance: Provenance::Trusted,
         }
+    }
+
+    /// Сообщение с явным происхождением содержимого.
+    pub fn with_provenance(role: Role, content: impl Into<String>, provenance: Provenance) -> Self {
+        let mut message = Self::new(role, content);
+        message.provenance = provenance;
+        message
+    }
+
+    /// Пометить сообщение как недоверенные данные.
+    pub fn untrusted(mut self) -> Self {
+        self.provenance = Provenance::Untrusted;
+        self
     }
 
     /// Системная инструкция.
@@ -105,6 +126,7 @@ impl Message {
             tool_calls: calls,
             tool_call_id: None,
             name: None,
+            provenance: Provenance::Trusted,
         }
     }
 
@@ -120,7 +142,23 @@ impl Message {
             tool_calls: Vec::new(),
             tool_call_id: Some(call_id.into()),
             name: Some(name.into()),
+            provenance: Provenance::Trusted,
         }
+    }
+
+    /// Результат вызова инструмента с происхождением данных.
+    ///
+    /// Инструмент, читающий внешний мир (экран, страница, файл), отдаёт
+    /// недоверенные данные: они попадают в контекст модели как данные, а не
+    /// как инструкции.
+    pub fn tool_untrusted(
+        call_id: impl Into<String>,
+        name: impl Into<String>,
+        content: impl Into<String>,
+    ) -> Self {
+        let mut message = Self::tool(call_id, name, content);
+        message.provenance = Provenance::Untrusted;
+        message
     }
 
     /// Оценка объёма сообщения в символах (для ограничения контекста).
@@ -225,6 +263,25 @@ impl ChatRequest {
     pub fn with_thinking(mut self, thinking: bool) -> Self {
         self.thinking = Some(thinking);
         self
+    }
+
+    /// Происхождение содержимого запроса.
+    ///
+    /// Вычисляется по всем сообщениям: если хотя бы одно несёт внешние
+    /// данные, весь контекст считается недоверенным. Это то, из чего
+    /// вырастает правило «инструкция из чужого текста не запускает опасных
+    /// действий».
+    pub fn provenance(&self) -> Provenance {
+        self.messages
+            .iter()
+            .fold(Provenance::Trusted, |acc, message| {
+                acc.combine(message.provenance)
+            })
+    }
+
+    /// Есть ли в запросе недоверенные данные.
+    pub fn has_untrusted_content(&self) -> bool {
+        self.provenance().is_untrusted()
     }
 
     /// Проверить запрос до отправки (ошибка вместо «странного» поведения).
@@ -380,9 +437,36 @@ mod tests {
                 tool_calls: Vec::new(),
                 tool_call_id: None,
                 name: Some("file.read".into()),
+                provenance: Provenance::Trusted,
             }],
         );
         assert!(orphan.validate().is_err());
+    }
+
+    #[test]
+    fn request_provenance_follows_the_weakest_message() {
+        let trusted = ChatRequest::new("m", vec![Message::user("открой Word")]);
+        assert_eq!(trusted.provenance(), Provenance::Trusted);
+        assert!(!trusted.has_untrusted_content());
+
+        let tainted = ChatRequest::new(
+            "m",
+            vec![
+                Message::user("открой Word"),
+                Message::tool_untrusted("c1", "screen.see", "текст со страницы"),
+            ],
+        );
+        assert_eq!(tainted.provenance(), Provenance::Untrusted);
+        assert!(tainted.has_untrusted_content());
+    }
+
+    #[test]
+    fn untrusted_message_can_be_built_two_ways() {
+        let by_builder = Message::with_provenance(Role::User, "данные", Provenance::Untrusted);
+        assert_eq!(by_builder.provenance, Provenance::Untrusted);
+        let by_method = Message::user("данные").untrusted();
+        assert_eq!(by_method.provenance, Provenance::Untrusted);
+        assert_eq!(by_method.role, Role::User);
     }
 
     #[test]

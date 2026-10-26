@@ -96,6 +96,7 @@ impl TesseractOcrService {
             std::env::temp_dir().join(format!("alice-ocr-{}-{}", std::process::id(), next_id()));
         let mut command = Command::new(&self.executable);
         hide_console(&mut command);
+        crate::env::apply(&mut command);
         let mut child = command
             .arg(path)
             .arg(&output_base)
@@ -181,6 +182,7 @@ impl OcrService for TesseractOcrService {
     fn languages(&self) -> Result<Vec<String>> {
         let mut command = Command::new(&self.executable);
         hide_console(&mut command);
+        crate::env::apply(&mut command);
         let output = command
             .arg("--tessdata-dir")
             .arg(&self.tessdata)

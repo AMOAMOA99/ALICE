@@ -51,6 +51,11 @@ pub struct Target {
     pub confidence: u8,
     /// Сколько кандидатов подошло. Больше одного — повод усомниться.
     pub candidates: usize,
+    /// Цель запрещена для ввода по умолчанию (Фаза 0, deny-by-default).
+    ///
+    /// Причина объясняет, что именно запрещено: поле пароля, консоль или
+    /// повышение привилегий. Пустая строка — цель обычная.
+    pub blocked_reason: String,
 }
 
 /// Ниже этого порога действие по найденной цели не выполняется (§6.4).
@@ -72,6 +77,11 @@ impl Target {
             Strategy::Coordinates => true,
             Strategy::Uia | Strategy::Ocr => self.confidence >= MIN_CONFIDENCE,
         }
+    }
+
+    /// Запрещена ли цель для ввода.
+    pub fn is_blocked(&self) -> bool {
+        !self.blocked_reason.is_empty()
     }
 }
 
@@ -167,6 +177,7 @@ pub fn locate(platform: &Platform, query: &TargetQuery) -> Result<Target, Target
             description: format!("координаты ({x}, {y})"),
             confidence: 100,
             candidates: 1,
+            blocked_reason: String::new(),
         });
     }
 
@@ -223,6 +234,13 @@ fn best_uia_target(nodes: &[UiNode], wanted: &str) -> Option<Target> {
     if candidates > 1 {
         description.push_str(&format!(", похожих: {candidates}"));
     }
+    // Опасная цель помечается здесь же: решение «вводить или нет» принимает
+    // вызывающий, а находка обязана нести причину запрета.
+    let blocked_reason =
+        match crate::guard::guard_uia_node(&node.role, &node.name, node.is_password) {
+            crate::guard::GuardVerdict::Allowed => String::new(),
+            crate::guard::GuardVerdict::Denied { reason } => reason,
+        };
     Some(Target {
         x: node.bounds.x + node.bounds.width / 2,
         y: node.bounds.y + node.bounds.height / 2,
@@ -230,6 +248,7 @@ fn best_uia_target(nodes: &[UiNode], wanted: &str) -> Option<Target> {
         description,
         confidence,
         candidates,
+        blocked_reason,
     })
 }
 
@@ -287,6 +306,12 @@ fn ocr_target(platform: &Platform, text: &str) -> Option<Target> {
         description: format!("OCR: «{}», уверенность {confidence} %", word.text),
         confidence,
         candidates: matches.len(),
+        // OCR не знает, что за полем стоит: текст «Пароль» виден, а сам
+        // элемент — нет. Запрет по имени осторожен и работает по подсказке.
+        blocked_reason: match crate::guard::guard_uia_node("Text", &word.text, false) {
+            crate::guard::GuardVerdict::Allowed => String::new(),
+            crate::guard::GuardVerdict::Denied { reason } => reason,
+        },
     })
 }
 
@@ -419,8 +444,10 @@ mod tests {
             description: "координаты (1, 2)".to_string(),
             confidence: 100,
             candidates: 1,
+            blocked_reason: String::new(),
         };
         assert!(target.is_reliable());
+        assert!(!target.is_blocked());
         assert!(started.elapsed() < LIMIT);
     }
 

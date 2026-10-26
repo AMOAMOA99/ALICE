@@ -440,6 +440,9 @@ impl LlamaServer {
 
         let mut command = Command::new(runtime.server());
         hide_console(&mut command);
+        // Модель получает только системные переменные: токен GitHub и ключи
+        // провайдеров остаются у ALICE. llama-server не нужен ни один секрет.
+        alice_platform::env::apply(&mut command);
         command
             .arg("-m")
             .arg(&model_path)

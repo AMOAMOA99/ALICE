@@ -145,6 +145,25 @@ impl Runtime {
         self.ask_with_confirmer(prepared.server.provider(), text, confirmer)
     }
 
+    /// Ответить на просьбу, спрашивая пользователя о рискованных действиях.
+    ///
+    /// `confirmer` — канал к человеку: запрос уходит в интерфейс, ответ
+    /// возвращается тем же действием. Нет ответа — действие не выполняется.
+    /// Это основной путь оболочки: раньше рискованные действия подтверждались
+    /// сами (`GrantedAutoApprove`), и инструкция со страницы могла дойти до
+    /// ввода без спроса.
+    pub fn ask_confirming(
+        &self,
+        text: &str,
+        confirmer: Arc<dyn Confirmer>,
+    ) -> Result<Answer, String> {
+        let model = self.resident_model_for(model_tier(text))?;
+        let prepared = model
+            .as_ref()
+            .ok_or_else(|| "модель не подготовлена".to_string())?;
+        self.ask_with_confirmer(prepared.server.provider(), text, Some(confirmer))
+    }
+
     /// Вернуть живую модель, подняв её при первом обращении.
     fn resident_model(
         &self,
@@ -204,6 +223,18 @@ impl Runtime {
     /// Отдельный вход, потому что требования к ответу другие: он звучит вслух,
     /// и каждая лишняя фраза — это секунды синтеза.
     pub fn ask_voice(&self, text: &str) -> Result<Answer, String> {
+        self.ask_voice_with(text, None)
+    }
+
+    /// То же в голосовом режиме, но с подтверждением рискованных действий.
+    ///
+    /// Голос не отменяет правил: если действие рискованное, вопрос всё равно
+    /// уходит человеку — просто в окно, а не в микрофон.
+    pub fn ask_voice_with(
+        &self,
+        text: &str,
+        confirmer: Option<Arc<dyn Confirmer>>,
+    ) -> Result<Answer, String> {
         // Голос — всегда быстрый путь: «тяжёлый» профиль в диалоге не
         // используется, иначе ответ ждёт загрузку и не влезает рядом с TTS.
         let tier = if model_tier(text) == "Eco" {
@@ -215,7 +246,7 @@ impl Runtime {
         let prepared = model
             .as_ref()
             .ok_or_else(|| "модель не подготовлена".to_string())?;
-        let (text, actions) = agent::run_agent_voice(prepared.server.provider(), text, None)?;
+        let (text, actions) = agent::run_agent_voice(prepared.server.provider(), text, confirmer)?;
         Ok(Answer { text, actions })
     }
 

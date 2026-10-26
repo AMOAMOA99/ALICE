@@ -23,6 +23,7 @@ version = "0.12.0"
 dependencies = [
  "alice-core",
  "alice-fault",
+ "alice-platform",
  "alice-resources",
  "alice-security",
  "alice-tasks",
@@ -101,6 +102,7 @@ dependencies = [
 name = "alice-desktop-core"
 version = "0.12.0"
 dependencies = [
+ "alice-ai",
  "alice-events",
  "alice-memory",
  "alice-platform",
@@ -180,6 +182,8 @@ dependencies = [
 name = "alice-platform"
 version = "0.12.0"
 dependencies = [
+ "base64",
+ "ring",
  "serde",
  "serde_json",
  "sha2",

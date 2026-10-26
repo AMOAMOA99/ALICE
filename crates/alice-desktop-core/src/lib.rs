@@ -15,9 +15,11 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use serde::Serialize;
 
+mod confirm;
 mod dispatch;
 mod updates;
 
+pub use confirm::{ConfirmationAnswer, Confirmations, PendingConfirmation};
 pub use dispatch::{dispatch, COMMANDS};
 pub use updates::{UpdateCheck, UpdateInstall};
 
@@ -36,6 +38,12 @@ const DEFAULT_CLONE_X_VECTOR: bool = false;
 
 /// Сколько событий держит кольцевой буфер оболочки.
 const EVENT_CAPACITY: usize = 256;
+/// Сколько ждём ответа пользователя на запрос подтверждения.
+///
+/// Граница обязательна: без неё запрос висит вечно, и пользователь не
+/// понимает, что ALICE ждёт. Не ответил за это время — действие не
+/// выполняется.
+const CONFIRM_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 /// Версия контрактов интерфейса (docs/architecture/UI_CONTRACTS.md).
 const SCHEMA_VERSION: u32 = 1;
 
@@ -141,6 +149,25 @@ struct PermissionDecisionState {
     decision: String,
     reason: Option<String>,
     source: String,
+    /// Происхождение инструкции: `trusted`, `untrusted`, `user_confirmed`.
+    ///
+    /// Интерфейс показывает это явно: пользователь должен видеть, что
+    /// действие выросло из содержимого страницы, а не из его просьбы.
+    provenance: String,
+    at_ms: i64,
+}
+
+/// Ожидающий запрос подтверждения: что человек должен решить.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PendingConfirmationState {
+    id: u64,
+    action: String,
+    risk: String,
+    /// Происхождение инструкции: `trusted` или `untrusted`.
+    provenance: String,
+    description: String,
+    reason: String,
     at_ms: i64,
 }
 
@@ -745,6 +772,8 @@ pub struct Desktop {
     sentinel: Mutex<Option<alice_events::SentinelEngine>>,
     /// Защитный контур: журнал исходов срабатываний (метрика ложных).
     guard: Mutex<alice_events::Guard>,
+    /// Очередь подтверждений: ядро просит, интерфейс отвечает (Фаза 0).
+    confirmations: Arc<Confirmations>,
 }
 
 impl Desktop {
@@ -833,6 +862,7 @@ impl Desktop {
             asr: Mutex::new(None),
             sentinel: Mutex::new(open_sentinel()),
             guard: Mutex::new(alice_events::Guard::new()),
+            confirmations: Arc::new(Confirmations::new()),
         };
         desktop.report_startup_integrity();
         desktop
@@ -1133,10 +1163,16 @@ async fn send_command(
                 "Ядро ещё не готово: дождитесь состояния READY или проверьте журнал".to_string(),
             );
         };
+        // Рискованные действия спрашивают человека: подтверждение приходит
+        // из интерфейса, а не подставляется молча (Фаза 0, PDP).
+        let confirmer = Arc::new(UiConfirmer {
+            queue: Arc::clone(&worker.confirmations),
+            timeout: CONFIRM_TIMEOUT,
+        });
         let answer = if voice {
-            runtime.ask_voice(&clean)
+            runtime.ask_voice_with(&clean, Some(confirmer))
         } else {
-            runtime.ask(&clean)
+            runtime.ask_confirming(&clean, confirmer)
         };
         answer.map_err(|error| error.to_string())
     })
@@ -1416,17 +1452,19 @@ fn defender_status() -> serde_json::Value {
                     realTimeProtectionEnabled=$s.RealTimeProtectionEnabled; \
                     signatureAgeDays=$s.AntivirusSignatureAge; \
                     serviceEnabled=$s.AMServiceEnabled} | ConvertTo-Json -Compress";
-    match Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            script,
-        ])
-        .output()
-    {
+    let mut command = Command::new("powershell");
+    command.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        script,
+    ]);
+    // PowerShell получает только разрешённые переменные: секреты ALICE
+    // проверке Defender не нужны.
+    alice_platform::env::apply(&mut command);
+    match command.output() {
         Ok(output) if output.status.success() => {
             let text = String::from_utf8_lossy(&output.stdout);
             match serde_json::from_str::<serde_json::Value>(text.trim()) {
@@ -2776,6 +2814,7 @@ fn permission_history(desktop: &Arc<Desktop>) -> Vec<PermissionDecisionState> {
                 decision,
                 reason,
                 source: record.source,
+                provenance: record.provenance.as_str().to_string(),
                 at_ms: record.at_ms,
             }
         })
@@ -2788,6 +2827,56 @@ fn permission_clear(desktop: &Arc<Desktop>) {
         if let Some(runtime) = guard.as_ref() {
             runtime.bridge().clear_permission_ledger();
         }
+    }
+}
+
+/// Ожидающие подтверждения: интерфейс спрашивает, что человек должен решить.
+fn permission_pending(desktop: &Arc<Desktop>) -> Vec<PendingConfirmationState> {
+    desktop
+        .confirmations
+        .pending()
+        .into_iter()
+        .map(|pending| PendingConfirmationState {
+            id: pending.id,
+            action: pending.action,
+            risk: pending.risk,
+            provenance: pending.provenance,
+            description: pending.description,
+            reason: pending.reason,
+            at_ms: pending.at_ms,
+        })
+        .collect()
+}
+
+/// Ответ пользователя на запрос подтверждения.
+///
+/// Неизвестный идентификатор — честная ошибка: подтверждать то, чего не
+/// было запрошено, нельзя.
+fn permission_answer(desktop: &Arc<Desktop>, id: u64, allow: bool) -> Result<(), String> {
+    let answer = if allow {
+        ConfirmationAnswer::Allow
+    } else {
+        ConfirmationAnswer::Deny
+    };
+    if desktop.confirmations.answer(id, answer) {
+        desktop.event(
+            "permission_answered",
+            "security",
+            format!(
+                "Подтверждение #{id}: {}",
+                if allow {
+                    "разрешено"
+                } else {
+                    "отклонено"
+                }
+            ),
+            "info",
+        );
+        Ok(())
+    } else {
+        Err(format!(
+            "Запрос подтверждения #{id} не найден или уже отвечен"
+        ))
     }
 }
 
@@ -2936,6 +3025,30 @@ fn to_telemetry(metrics: Metrics) -> TelemetryState {
                 app: track.app,
             }),
         captured_at: metrics.captured_at_ms,
+    }
+}
+
+/// Подтверждение через интерфейс: спрашиваем человека и ждём ответа.
+///
+/// Мост не решает, можно ли выполнять действие, — это делает политика. Здесь
+/// только канал: запрос уходит в очередь, ответ возвращается тем же
+/// действием. Нет ответа за отведённое время — действия не будет.
+struct UiConfirmer {
+    queue: Arc<Confirmations>,
+    timeout: std::time::Duration,
+}
+
+impl alice_ai::tools::Confirmer for UiConfirmer {
+    fn confirm(&self, request: &alice_security::PermissionRequest, description: &str) -> bool {
+        let answer = self.queue.await_answer(
+            &request.action,
+            request.risk.as_str(),
+            request.provenance,
+            &request.provenance_reason(),
+            description,
+            self.timeout,
+        );
+        matches!(answer, Some(ConfirmationAnswer::Allow))
     }
 }
 

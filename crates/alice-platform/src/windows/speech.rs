@@ -203,6 +203,8 @@ impl SpeechService for PiperSpeechService {
         let length_scale = 1.0 / f64::from(request.rate);
         let mut command = Command::new(&self.executable);
         hide_console(&mut command);
+        // Piper не нужны секреты ALICE: только системные пути и шрифты.
+        crate::env::apply(&mut command);
         let mut child = command
             .arg("-m")
             .arg(&self.model)
@@ -526,6 +528,8 @@ fn run_powershell_script(script: &str, arguments: &[String], timeout: Duration) 
 fn run_powershell_file(path: &Path, arguments: &[String], timeout: Duration) -> Result<Output> {
     let mut command = Command::new("powershell.exe");
     hide_console(&mut command);
+    // Скрипт синтеза не должен видеть токены и ключи из окружения ALICE.
+    crate::env::apply(&mut command);
     command
         .arg("-NoProfile")
         .arg("-NonInteractive")

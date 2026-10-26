@@ -188,6 +188,29 @@ export interface PermissionDecision {
   decision: string;
   reason: string | null;
   source: string;
+  /**
+   * Происхождение инструкции: `trusted` (просьба пользователя),
+   * `untrusted` (данные извне: экран, страница, файл) или
+   * `user_confirmed` (человек подтвердил действие лично).
+   */
+  provenance: "trusted" | "untrusted" | "user_confirmed";
+  atMs: number;
+}
+
+/**
+ * Запрос подтверждения, ожидающий ответа пользователя.
+ *
+ * Показывается в интерфейсе как вопрос: «разрешить это действие?».
+ * `provenance` объясняет, откуда действие взялось — человеку важно знать,
+ * что он подтверждает текст со страницы, а не свою собственную просьбу.
+ */
+export interface PendingConfirmation {
+  id: number;
+  action: string;
+  risk: string;
+  provenance: "trusted" | "untrusted" | "user_confirmed";
+  description: string;
+  reason: string;
   atMs: number;
 }
 
@@ -431,17 +454,28 @@ export interface UpdateCheck {
   assetSize: number | null;
   assetSha256: string | null;
   url: string | null;
+  /**
+   * Состояние подписи релиза: `verified` — подпись сошлась,
+   * `unsigned` — манифеста нет, `invalid` — не принята,
+   * `unconfigured`/`unavailable` — проверить не удалось,
+   * `not_checked` — проверка не выполнялась.
+   */
+  signature: string;
+  /** Пояснение к состоянию подписи. */
+  signatureNote: string | null;
   /** Почему обновления недоступны — показывается пользователю. */
   note: string | null;
 }
 
 /** Результат скачивания обновления. */
 export interface UpdateInstall {
-  /** `verified` — файл скачан и сверен с хешем релиза. */
+  /** `verified` — файл скачан, подпись и SHA-256 манифеста совпали. */
   status: "downloaded" | "verified" | "error";
   version: string;
   artifactPath: string | null;
   sha256: string | null;
+  /** Состояние подписи релиза на момент установки. */
+  signature: string | null;
   /** Что осталось сделать оператору. */
   nextStep: string | null;
   note: string | null;

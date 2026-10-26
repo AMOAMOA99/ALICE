@@ -9,6 +9,7 @@ use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::Decision;
+use crate::Provenance;
 use crate::RiskClass;
 
 /// Запись о решении по разрешению.
@@ -22,6 +23,11 @@ pub struct PermissionDecisionRecord {
     pub decision: Decision,
     /// Источник запроса (cli, runtime, ui, …).
     pub source: String,
+    /// Происхождение инструкции, из которой выросло действие.
+    ///
+    /// Нужно, чтобы по журналу было видно: действие пришло из просьбы
+    /// пользователя или из внешних данных (экран, страница, файл).
+    pub provenance: Provenance,
     /// Время решения (мс Unix).
     pub at_ms: i64,
 }
@@ -58,6 +64,18 @@ impl PermissionLedger {
         decision: Decision,
         source: impl Into<String>,
     ) {
+        self.record_with_provenance(action, risk, decision, source, Provenance::Trusted);
+    }
+
+    /// Записать решение с происхождением инструкции.
+    pub fn record_with_provenance(
+        &self,
+        action: impl Into<String>,
+        risk: RiskClass,
+        decision: Decision,
+        source: impl Into<String>,
+        provenance: Provenance,
+    ) {
         let at_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_millis() as i64)
@@ -73,6 +91,7 @@ impl PermissionLedger {
             risk,
             decision,
             source: source.into(),
+            provenance,
             at_ms,
         });
     }
@@ -166,5 +185,21 @@ mod tests {
         ledger.clear();
         assert!(ledger.is_empty());
         assert_eq!(ledger.len(), 0);
+    }
+
+    #[test]
+    fn record_keeps_provenance_of_the_source() {
+        let ledger = PermissionLedger::new();
+        ledger.record_with_provenance(
+            "screen.see",
+            RiskClass::Safe,
+            Decision::Allow,
+            "runtime",
+            Provenance::Untrusted,
+        );
+        let records = ledger.records();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].provenance, Provenance::Untrusted);
+        assert_eq!(records[0].provenance.as_str(), "untrusted");
     }
 }

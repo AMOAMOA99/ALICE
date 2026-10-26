@@ -149,6 +149,7 @@ impl ContractedTool for TimeTool {
             timeout: ToolContract::default_timeout(),
             cancellable: true,
             max_retries: 1,
+            external_output: false,
         }
     }
     fn describe_action(&self, _args: &str) -> String {
@@ -207,6 +208,7 @@ impl ContractedTool for SysInfoTool {
             timeout: ToolContract::default_timeout(),
             cancellable: true,
             max_retries: 1,
+            external_output: false,
         }
     }
     fn describe_action(&self, _args: &str) -> String {
@@ -378,6 +380,7 @@ impl ContractedTool for AppOpenTool {
             timeout: ToolContract::default_timeout(),
             cancellable: true,
             max_retries: 0,
+            external_output: false,
         }
     }
     fn describe_action(&self, args: &str) -> String {
@@ -483,6 +486,7 @@ impl ContractedTool for UrlOpenTool {
             timeout: ToolContract::default_timeout(),
             cancellable: true,
             max_retries: 0,
+            external_output: false,
         }
     }
     fn describe_action(&self, args: &str) -> String {
@@ -639,6 +643,7 @@ impl ContractedTool for FileFindTool {
             timeout: Duration::from_secs(15),
             cancellable: true,
             max_retries: 1,
+            external_output: true,
         }
     }
     fn describe_action(&self, _args: &str) -> String {
@@ -734,6 +739,7 @@ impl ContractedTool for DocReadTool {
             timeout: ToolContract::default_timeout(),
             cancellable: true,
             max_retries: 1,
+            external_output: true,
         }
     }
     fn describe_action(&self, _args: &str) -> String {
@@ -849,6 +855,7 @@ impl ContractedTool for NoteCreateTool {
             timeout: ToolContract::default_timeout(),
             cancellable: true,
             max_retries: 0, // неидемпотентно: двойной вызов — дубликат файла
+            external_output: false,
         }
     }
     fn describe_action(&self, args: &str) -> String {
@@ -908,6 +915,7 @@ impl ContractedTool for VolumeSetTool {
             timeout: ToolContract::default_timeout(),
             cancellable: true,
             max_retries: 0,
+            external_output: false,
         }
     }
     fn describe_action(&self, _args: &str) -> String {
@@ -1007,6 +1015,7 @@ impl ContractedTool for ProcListTool {
             timeout: Duration::from_secs(15),
             cancellable: true,
             max_retries: 1,
+            external_output: true,
         }
     }
     fn describe_action(&self, _args: &str) -> String {

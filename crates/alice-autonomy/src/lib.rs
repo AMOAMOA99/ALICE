@@ -12,6 +12,7 @@ pub mod bench;
 pub mod dev;
 pub mod development;
 pub mod experience;
+pub mod guard;
 pub mod r#loop;
 pub mod recovery;
 pub mod roi;
@@ -26,6 +27,7 @@ pub use bench::{run_uia_benchmark, verdict_uia, GroundTruthUia, GroundingReport,
 pub use dev::{DevAgent, DevCommand, DevOutcome};
 pub use development::{DevelopmentManager, PreparedChange, Proposal, Signal};
 pub use experience::{recall, remember, Experience, EXPERIENCE_SCHEMA};
+pub use guard::{guard_uia_node, guard_window_title, GuardVerdict};
 pub use r#loop::{run_step, Step, StepOutcome};
 pub use recovery::{
     backup_plugins, check_corrupted_backup, check_interrupted_write, inspect_core, measure_restore,

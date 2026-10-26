@@ -185,6 +185,8 @@ impl VoskEngine {
         config.validate()?;
         let mut process_command = Command::new(&config.python);
         hide_console(&mut process_command);
+        // Распознавание речи не получает секретов ALICE (см. `alice_platform::env`).
+        alice_platform::env::apply(&mut process_command);
         let mut child = process_command
             .arg("-u")
             .arg(&config.script)

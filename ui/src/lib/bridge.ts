@@ -8,6 +8,7 @@ import type {
   MemoryPruneReport,
   MemoryDedupReport,
   PermissionDecision,
+  PendingConfirmation,
   GuardMetrics,
   LearningSource,
   SourceIndexReport,
@@ -171,6 +172,10 @@ export const bridge = {
   permissionHistory: (): Promise<PermissionDecision[]> =>
     call<PermissionDecision[]>("permission_history"),
   permissionClear: (): Promise<void> => call<void>("permission_clear"),
+  permissionPending: (): Promise<PendingConfirmation[]> =>
+    call<PendingConfirmation[]>("permission_pending"),
+  permissionAnswer: (id: number, allow: boolean): Promise<void> =>
+    call<void>("permission_answer", { id, allow }),
   guardMetrics: (): Promise<GuardMetrics> =>
     call<GuardMetrics>("guard_metrics"),
   guardClassify: (

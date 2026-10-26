@@ -16,8 +16,10 @@ use std::collections::BTreeSet;
 use alice_tasks::plan::RiskLevel;
 
 pub mod ledger;
+pub mod provenance;
 
 pub use ledger::{PermissionDecisionRecord, PermissionLedger, DEFAULT_LEDGER_CAPACITY};
+pub use provenance::Provenance;
 
 /// Категория риска действия.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -102,6 +104,14 @@ pub struct PermissionRequest {
     pub confirmed: bool,
     /// Тестовый режим (dry-run).
     pub dry_run: bool,
+    /// Происхождение инструкции, из которой выросло действие.
+    ///
+    /// `Trusted` — просьба пользователя или правило ядра; `Untrusted` — данные
+    /// извне (экран, страница, файл); `UserConfirmed` — человек подтвердил
+    /// именно это действие. Значение по умолчанию — `Trusted`: доверенный
+    /// путь должен работать без лишних указаний, а недоверенный обязан быть
+    /// назван явно.
+    pub provenance: Provenance,
 }
 
 impl PermissionRequest {
@@ -119,6 +129,35 @@ impl PermissionRequest {
             risk: RiskClass::from_tool(risk),
             confirmed,
             dry_run,
+            provenance: Provenance::Trusted,
+        }
+    }
+
+    /// Запрос с явным происхождением.
+    pub fn with_provenance(
+        action: impl Into<String>,
+        required: Vec<String>,
+        risk: RiskLevel,
+        confirmed: bool,
+        dry_run: bool,
+        provenance: Provenance,
+    ) -> Self {
+        let mut request = Self::new(action, required, risk, confirmed, dry_run);
+        request.provenance = provenance;
+        request
+    }
+
+    /// Почему происхождение важно для этого запроса.
+    ///
+    /// Формулировка идёт в интерфейс: человек должен видеть, что подтверждает
+    /// он — текст со страницы, а не свою просьбу.
+    pub fn provenance_reason(&self) -> String {
+        match self.provenance {
+            Provenance::Trusted => "действие выросло из вашей просьбы".to_string(),
+            Provenance::Untrusted => {
+                "действие выросло из внешних данных (экран, страница, файл)".to_string()
+            }
+            Provenance::UserConfirmed => "действие подтверждено вами лично".to_string(),
         }
     }
 }
@@ -157,6 +196,10 @@ impl PermissionPolicy {
     }
 
     /// Принять решение.
+    ///
+    /// Порядок проверок важен: сначала разрешения (fail closed), потом
+    /// запреты политики, потом происхождение, и только потом подтверждение.
+    /// Так отказ никогда не «размывается» более поздним правилом.
     pub fn decide(&self, request: &PermissionRequest) -> Decision {
         // 1. Разрешения: fail closed. Неизвестное = не выдано.
         let missing: Vec<&String> = request
@@ -188,8 +231,35 @@ impl PermissionPolicy {
             };
         }
 
-        // 3. Подтверждение: dry-run не требует, обычный запуск — требует.
-        if request.risk.needs_confirmation() && !request.dry_run && !request.confirmed {
+        // 3. Происхождение: инструкция извне не запускает опасных действий
+        //    и не проходит тихо. Опасное из недоверенного источника —
+        //    отказ, а не подтверждение: подтверждать должен человек, увидев
+        //    действие, а текст со страницы человек не писал.
+        if request.provenance.is_untrusted() {
+            if request.risk == RiskClass::Dangerous {
+                return Decision::Deny {
+                    reason: format!(
+                        "действие «{}» пришло из недоверенного источника: опасные действия \
+                         по внешним данным запрещены",
+                        request.action
+                    ),
+                };
+            }
+            if request.risk == RiskClass::Significant && !request.dry_run {
+                return Decision::Confirm {
+                    reason: format!(
+                        "действие «{}» выведено из внешних данных: нужно подтверждение \
+                         пользователя",
+                        request.action
+                    ),
+                };
+            }
+        }
+
+        // 4. Подтверждение: dry-run не требует, обычный запуск — требует.
+        //    Явное подтверждение человека равносильно доверенному источнику.
+        let confirmed = request.confirmed || request.provenance.is_user_confirmed();
+        if request.risk.needs_confirmation() && !request.dry_run && !confirmed {
             return Decision::Confirm {
                 reason: format!(
                     "действие «{}» относится к классу «{}» и требует подтверждения",
@@ -324,5 +394,92 @@ mod tests {
         let request =
             PermissionRequest::new("x", vec!["anything".into()], RiskLevel::Low, false, false);
         assert!(policy.decide(&request).is_denied());
+    }
+
+    // ── Происхождение (Фаза 0, PDP) ────────────────────────────────────────
+
+    #[test]
+    fn untrusted_source_cannot_run_dangerous_action() {
+        let request = PermissionRequest::with_provenance(
+            "ui.click",
+            vec!["input.control".into()],
+            RiskLevel::High,
+            true,
+            false,
+            Provenance::Untrusted,
+        );
+        let decision = policy().decide(&request);
+        assert!(decision.is_denied(), "{decision:?}");
+        assert!(
+            matches!(&decision, Decision::Deny { reason } if reason.contains("недоверенн")),
+            "{decision:?}"
+        );
+    }
+
+    #[test]
+    fn untrusted_source_requires_confirmation_for_significant_action() {
+        let request = PermissionRequest::with_provenance(
+            "ui.click",
+            vec!["input.control".into()],
+            RiskLevel::Medium,
+            false,
+            false,
+            Provenance::Untrusted,
+        );
+        let decision = policy().decide(&request);
+        assert!(decision.needs_confirmation(), "{decision:?}");
+    }
+
+    #[test]
+    fn untrusted_source_may_still_read() {
+        let request = PermissionRequest::with_provenance(
+            "screen.see",
+            vec!["screen.capture".into()],
+            RiskLevel::Low,
+            false,
+            false,
+            Provenance::Untrusted,
+        );
+        assert_eq!(policy().decide(&request), Decision::Allow);
+    }
+
+    #[test]
+    fn user_confirmation_satisfies_significant_action() {
+        let request = PermissionRequest::with_provenance(
+            "ui.click",
+            vec!["input.control".into()],
+            RiskLevel::Medium,
+            false,
+            false,
+            Provenance::UserConfirmed,
+        );
+        assert_eq!(policy().decide(&request), Decision::Allow);
+    }
+
+    #[test]
+    fn missing_permission_still_denies_before_provenance_is_considered() {
+        let request = PermissionRequest::with_provenance(
+            "browser.control",
+            vec!["browser.control".into()],
+            RiskLevel::Low,
+            false,
+            false,
+            Provenance::UserConfirmed,
+        );
+        assert!(policy().decide(&request).is_denied());
+    }
+
+    #[test]
+    fn dry_run_from_untrusted_source_is_allowed() {
+        // Тестовый режим ничего не меняет: подтверждать нечего.
+        let request = PermissionRequest::with_provenance(
+            "ui.click",
+            vec!["input.control".into()],
+            RiskLevel::Medium,
+            false,
+            true,
+            Provenance::Untrusted,
+        );
+        assert_eq!(policy().decide(&request), Decision::Allow);
     }
 }

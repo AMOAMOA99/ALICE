@@ -8,6 +8,7 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
+alice-ai = { path = "../alice-ai" }
 alice-runtime = { path = "../alice-runtime" }
 alice-telemetry = { path = "../alice-telemetry" }
 alice-tasks = { path = "../alice-tasks" }

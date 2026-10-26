@@ -154,6 +154,12 @@ fn truthy(args: &Map<String, Value>, key: &str) -> bool {
 }
 
 /// Единообразный контракт инструмента зрения/управления.
+///
+/// `external_output` — признак того, что результат приходит из внешнего
+/// мира (текст с экрана, заголовки чужих окон). Такой результат попадает в
+/// контекст модели как данные: инструкция, написанная на чужой странице или
+/// в чужом окне, не должна уметь вызывать опасные действия.
+#[allow(clippy::too_many_arguments)]
 fn contract(
     name: &'static str,
     description: &str,
@@ -161,6 +167,7 @@ fn contract(
     fields: &[(&str, bool)],
     permissions: &[&str],
     risk: RiskLevel,
+    external_output: bool,
 ) -> ToolContract {
     ToolContract {
         name: name.to_string(),
@@ -174,6 +181,7 @@ fn contract(
         timeout: Duration::from_secs(30),
         cancellable: true,
         max_retries: 0,
+        external_output,
     }
 }
 
@@ -532,6 +540,9 @@ fn normalize_for_ocr(text: &str) -> String {
 /// принимает вызывающий, а не сама функция.
 fn resolve_point(platform: &Platform, map: &Map<String, Value>) -> Result<Target, String> {
     if let (Some(x), Some(y)) = (number_field(map, "x"), number_field(map, "y")) {
+        // Явные координаты не знают, что под ними, — но знакомое окно
+        // проверяем: клик в консоль по координатам опасен так же.
+        let blocked_reason = guard_active_window(platform).unwrap_or_default();
         return Ok(Target {
             x,
             y,
@@ -539,6 +550,7 @@ fn resolve_point(platform: &Platform, map: &Map<String, Value>) -> Result<Target
             description: format!("координаты ({x}, {y})"),
             confidence: 100,
             candidates: 1,
+            blocked_reason,
         });
     }
     let Some(text) = text_field(map, "text") else {
@@ -552,6 +564,20 @@ fn resolve_point(platform: &Platform, map: &Map<String, Value>) -> Result<Target
 }
 
 // ─── 1. осмотр экрана ──────────────────────────────────────────────────────
+
+/// Проверить активное окно: ввод в консоль или окно повышения привилегий
+/// запрещён по умолчанию (Фаза 0, deny-by-default).
+///
+/// Возвращает причину запрета, если окно опасное.
+fn guard_active_window(platform: &Platform) -> Option<String> {
+    let Ok(Some(window)) = platform.screen().active_window() else {
+        return None;
+    };
+    match crate::guard::guard_window_title(&window.title) {
+        crate::guard::GuardVerdict::Allowed => None,
+        crate::guard::GuardVerdict::Denied { reason } => Some(reason),
+    }
+}
 
 /// Инструмент «посмотреть, что на экране».
 ///
@@ -617,6 +643,7 @@ impl ContractedTool for ScreenSeeTool {
             &[("elements", false)],
             &["screen.capture"],
             RiskLevel::Low,
+            true,
         )
     }
 
@@ -729,6 +756,7 @@ impl ContractedTool for UiFindTool {
             &[("text", true), ("role", false)],
             &["uia.read"],
             RiskLevel::Low,
+            true,
         )
     }
 
@@ -772,6 +800,14 @@ impl ToolExecutor for UiClickTool {
             let platform = platform_or_fail()?;
             let target = resolve_point(&platform, &map)
                 .map_err(|reason| OperationResult::failure("не нашла, по чему кликнуть", reason))?;
+            // Опасная цель — отказ до действия (Фаза 0, deny-by-default):
+            // поле пароля, консоль, повышение привилегий.
+            if target.is_blocked() {
+                return Err(OperationResult::failure(
+                    "клик запрещён: цель опасна",
+                    target.blocked_reason.clone(),
+                ));
+            }
             // Низкая уверенность — не повод угадывать (§6.4): действие не
             // выполняется, а модель получает причину и может уточнить запрос.
             if !target.is_reliable() {
@@ -819,6 +855,7 @@ impl ContractedTool for UiClickTool {
             ],
             &["input.control"],
             RiskLevel::Medium,
+            false,
         )
     }
 
@@ -868,6 +905,12 @@ impl ToolExecutor for UiTypeTool {
             }
             let platform = platform_or_fail()?;
 
+            // Запрет опасных целей (Фаза 0, deny-by-default): ввод в окно
+            // консоли или повышение привилегий — не то, что модель решает.
+            if let Some(verdict) = guard_active_window(&platform) {
+                return Err(OperationResult::failure("ввод запрещён", verdict));
+            }
+
             let before = Observation::capture_quick(&platform, VERIFY_CAPTURE_LIMIT);
 
             if let Some(into) = optional_text(&map, "into") {
@@ -881,6 +924,13 @@ impl ToolExecutor for UiTypeTool {
                         error.to_string(),
                     )
                 })?;
+                // Поле пароля или иное опасное поле: ввод не выполняется.
+                if target.is_blocked() {
+                    return Err(OperationResult::failure(
+                        "ввод запрещён: поле опасно",
+                        target.blocked_reason.clone(),
+                    ));
+                }
                 click_at(&platform, target.x, target.y, 1).map_err(|reason| {
                     OperationResult::failure("не удалось войти в поле ввода", reason)
                 })?;
@@ -938,6 +988,7 @@ impl ContractedTool for UiTypeTool {
             &[("text", true), ("into", false), ("role", false), ("clear", false)],
             &["input.control"],
             RiskLevel::Medium,
+            false,
         )
     }
 
@@ -990,6 +1041,11 @@ impl ToolExecutor for UiKeysTool {
                 return Err(OperationResult::cancelled("нажатия клавиш отменены"));
             }
             let platform = platform_or_fail()?;
+            // Нажатия клавиш в консоли — это выполнение команды, а не ввод
+            // текста: запрещаем так же, как ввод (Фаза 0, deny-by-default).
+            if let Some(reason) = guard_active_window(&platform) {
+                return Err(OperationResult::failure("нажатия запрещены", reason));
+            }
             let before = Observation::capture_quick(&platform, VERIFY_CAPTURE_LIMIT);
             press_chords(&platform, &chords)
                 .map_err(|reason| OperationResult::failure("не удалось нажать клавиши", reason))?;
@@ -1008,6 +1064,7 @@ impl ContractedTool for UiKeysTool {
             &[("keys", true)],
             &["input.control"],
             RiskLevel::Medium,
+            false,
         )
     }
 
@@ -1068,6 +1125,7 @@ impl ContractedTool for WindowListTool {
             &[],
             &["system.observe"],
             RiskLevel::Low,
+            true,
         )
     }
 
@@ -1152,6 +1210,7 @@ impl ContractedTool for WindowFocusTool {
             &[("title", false), ("id", false)],
             &["window.control"],
             RiskLevel::Medium,
+            false,
         )
     }
 
