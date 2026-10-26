@@ -12,7 +12,10 @@ use crate::kv_cache;
 use crate::openai::OpenAiCompatProvider;
 use crate::provider::AiProvider;
 use alice_platform::job::ModelJob;
-use alice_resources::{ComponentBudget, LaunchPlan, Precision, ResourceManager, SystemSnapshot};
+use alice_resources::{
+    ComponentBudget, ComponentState, LaunchPlan, Lease, LeaseRequest, Precision, Priority,
+    ResourceManager, SystemSnapshot, VramArbiter,
+};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -167,11 +170,14 @@ fn find_server(root: &Path) -> Option<PathBuf> {
     candidates.into_iter().find(|path| path.is_file())
 }
 
-/// Бюджет ресурсов для модели.
+/// Бюджет RAM и CPU для модели.
 ///
-/// Если GPU нет или модель в него не помещается, запуск планируется на CPU:
-/// VRAM в бюджете не запрашивается (иначе диспетчер ресурсов обязан отказать),
-/// а RAM учитывает весь вес модели.
+/// VRAM здесь **не запрашивается**: её учитывает [`alice_resources::VramArbiter`],
+/// у которого один журнал на процесс. Пока бюджет объявлял ещё и VRAM,
+/// получалось два ответа на один вопрос — диспетчер ресурсов считал «свободно»
+/// по драйверу (без учёта резерва под синтез речи), а `plan_offload` — с
+/// резервом. Ответы расходились, и запуск мог быть одобрен одним и отклонён
+/// другим. Теперь VRAM — у арбитра, RAM/диск/профиль — здесь.
 pub fn budget_for(spec: &ModelSpec, snapshot: &SystemSnapshot) -> ComponentBudget {
     let fits_vram = snapshot
         .gpu
@@ -188,7 +194,7 @@ pub fn budget_for(spec: &ModelSpec, snapshot: &SystemSnapshot) -> ComponentBudge
             spec.ram_bytes
         },
         ram_precision: Precision::Approximate,
-        vram_bytes: if fits_vram { spec.vram_bytes } else { 0 },
+        vram_bytes: 0,
         vram_precision: Precision::Approximate,
         cpu_share_pct: if fits_vram { 25 } else { 75 },
         cold_start: Duration::from_secs(30),
@@ -362,6 +368,26 @@ pub fn plan_offload(
     }
 }
 
+/// Сколько VRAM модель займёт при данном размещении по слоям.
+///
+/// Паспортный `spec.vram_bytes` — это «модель целиком на GPU». При частичной
+/// выгрузке занимается только доля: на каждый слой приходится
+/// `1 / (число слоёв + 1)` от полного потребления (последний слой тяжелее —
+/// это вход и выход модели). Занижать нельзя: заниженная лиза пропустит
+/// вторую модель в уже занятую память.
+pub fn vram_for(spec: &ModelSpec, offload: &OffloadPlan) -> u64 {
+    if offload.gpu_layers == 0 {
+        return 0;
+    }
+    if offload.total_layers == 0 || offload.gpu_layers >= offload.total_layers {
+        // Число слоёв неизвестно (`-ngl 999`) или модель целиком на GPU:
+        // считаем по паспорту.
+        return spec.vram_bytes;
+    }
+    let per_layer = spec.vram_bytes / (offload.total_layers as u64 + 1);
+    per_layer * offload.gpu_layers as u64
+}
+
 /// Метаданные модели: архитектура, число слоёв, словарь.
 ///
 /// Файл не читается целиком — только заголовок, поэтому проверка занимает
@@ -407,21 +433,39 @@ pub struct LlamaServer {
     port: u16,
     provider: OpenAiCompatProvider,
     model: String,
+    /// Имя держателя в журнале VRAM.
+    vram_owner: String,
+    /// Журнал VRAM, в котором записана эта модель.
+    arbiter: &'static VramArbiter,
+    /// Лиза VRAM: живёт, пока живёт сервер, и освобождается в `stop()`.
+    ///
+    /// Раньше здесь была только проверка «поместится ли» до запуска. Проверка
+    /// ничего не резервировала: два запуска подряд видели одно и то же
+    /// «свободно» и оба были согласны. Лиза — это запись, а не вопрос.
+    lease: Option<Lease<'static>>,
     /// Задание, которое завершит сервер вместе с процессом ALICE.
     _job: Option<ModelJob>,
 }
 
 impl LlamaServer {
     /// Проверить ресурсы и запустить сервер с моделью.
+    ///
+    /// `arbiter` — журнал VRAM процесса (обычно
+    /// [`alice_resources::arbiter::shared`]): в нём эта модель и учитывается.
+    /// Ссылка `'static` не случайна: журнал обязан жить дольше держателей,
+    /// иначе лиза пережила бы свой счётчик.
     pub fn start(
         runtime: &LocalRuntime,
         spec: &ModelSpec,
         snapshot: &SystemSnapshot,
         manager: &ResourceManager,
+        arbiter: &'static VramArbiter,
         startup_timeout: Duration,
     ) -> Result<Self> {
         let model_path = runtime.require_model(spec)?;
 
+        // Предварительная проверка: RAM, профиль и диск. VRAM проверяет
+        // арбитр ниже — у него одного журнал занятой памяти.
         let budget = budget_for(spec, snapshot);
         match manager.decide_launch(&budget, snapshot, &[]) {
             LaunchPlan::Approved { .. } => {}
@@ -462,6 +506,25 @@ impl LlamaServer {
         // Размещение по слоям: сколько VRAM реально свободно сейчас.
         let offload = plan_offload(spec, model_info.as_ref(), snapshot);
         let use_gpu = offload.gpu_layers > 0;
+
+        // Лиза VRAM: сколько памяти модель займёт после загрузки. Считается по
+        // тому же `offload`, а не по паспортному `vram_bytes` — при частичной
+        // выгрузке модель занимает только долю.
+        let vram_owner = format!("llm:{}", spec.id);
+        let vram_bytes = vram_for(spec, &offload);
+        let lease = match arbiter.acquire(&LeaseRequest::new(
+            vram_owner.clone(),
+            Priority::Interactive,
+            vram_bytes,
+        )) {
+            Ok(lease) => lease,
+            Err(denied) => {
+                return Err(AiError::unavailable(
+                    format!("загрузка модели '{}'", spec.id),
+                    format!("нет VRAM: {}", denied.reason),
+                ));
+            }
+        };
 
         let mut command = Command::new(runtime.server());
         hide_console(&mut command);
@@ -571,12 +634,19 @@ impl LlamaServer {
             port,
             provider,
             model: spec.id.to_string(),
+            vram_owner,
+            arbiter,
+            lease: Some(lease),
             _job: None,
         };
         // Ставим сервер в задание до ожидания готовности: если ALICE закроют,
         // ожидающий процесс тоже умрёт.
         server._job = ModelJob::attach(&server.child);
         server.wait_ready(startup_timeout)?;
+        // Модель ответила на `/health` — теперь она действительно держит VRAM.
+        if let Some(lease) = &server.lease {
+            lease.mark_loaded();
+        }
         Ok(server)
     }
 
@@ -624,6 +694,33 @@ impl LlamaServer {
     pub fn stop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        // VRAM возвращается в журнал только после того, как процесс умер:
+        // иначе следующая загрузка увидит память занятой мёртвым сервером.
+        self.lease = None;
+    }
+
+    /// Состояние модели в журнале VRAM: Cold / Warming / Loaded.
+    ///
+    /// `Warming` — лиза выдана, но `/health` ещё не ответил; `Loaded` — модель
+    /// отвечает; `Cold` — сервера нет. Это то, что видит `system_state`.
+    pub fn vram_state(&self) -> ComponentState {
+        self.arbiter.state(&self.vram_owner)
+    }
+
+    /// Лизу вытеснили: журнал отдал эту память более важному компоненту.
+    ///
+    /// Арбитр не убивает процессы — он только снимает запись (см.
+    /// [`alice_resources::VramArbiter::acquire`]). Значит вытесненная модель
+    /// продолжает работать и занимать память, которой, по мнению журнала, у
+    /// неё уже нет. Вызывающий обязан это проверить: переиспользовать такую
+    /// модель нельзя, её нужно остановить и загрузить заново.
+    pub fn is_evicted(&self) -> bool {
+        self.lease.is_some() && self.arbiter.state(&self.vram_owner) == ComponentState::Cold
+    }
+
+    /// Сколько VRAM записано за этой моделью, байт.
+    pub fn vram_bytes(&self) -> u64 {
+        self.lease.as_ref().map(Lease::vram_bytes).unwrap_or(0)
     }
 
     /// Сервер жив: процесс не завершился и HTTP-порт отвечает.
@@ -822,8 +919,9 @@ mod tests {
         );
     }
 
+    /// RAM, профиль и диск проверяет диспетчер ресурсов — до всякого запуска.
     #[test]
-    fn resource_check_blocks_loading_a_model_that_does_not_fit() {
+    fn resource_check_blocks_loading_a_model_without_enough_ram() {
         let root = tempfile::tempdir().expect("каталог");
         let runtime = LocalRuntime::with_paths(
             root.path().join("llama-server.exe"),
@@ -834,6 +932,7 @@ mod tests {
         std::fs::write(runtime.model_path(&spec), b"gguf").expect("файл");
         std::fs::write(runtime.server(), b"binary").expect("сервер");
 
+        // 512 МБ VRAM и 1 ГБ RAM: 7B не влезает никуда.
         let snapshot = snapshot(Some(512 * 1024 * 1024), 1024 * 1024 * 1024);
         let manager = ResourceManager::with_profile(Profile::Eco);
         let error = match LlamaServer::start(
@@ -841,13 +940,150 @@ mod tests {
             &spec,
             &snapshot,
             &manager,
+            Box::leak(Box::new(VramArbiter::new(512 * 1024 * 1024))),
             Duration::from_secs(1),
         ) {
             Ok(_) => panic!("модель не должна была запуститься"),
             Err(error) => error,
         };
         assert!(matches!(error, AiError::Unavailable { .. }));
-        assert!(error.to_string().contains("диспетчер ресурсов"));
+        assert!(error.to_string().contains("диспетчер ресурсов"), "{error}");
+    }
+
+    /// VRAM — не «помещается ли», а «свободна ли сейчас»: занятую память
+    /// видит только журнал, а не снимок драйвера.
+    #[test]
+    fn loading_is_denied_when_another_holder_takes_the_vram() {
+        let root = tempfile::tempdir().expect("каталог");
+        let runtime = LocalRuntime::with_paths(
+            root.path().join("llama-server.exe"),
+            root.path().join("models"),
+        );
+        std::fs::create_dir_all(runtime.models()).expect("каталог");
+        let spec = find("qwen2.5-7b-instruct-q4").expect("модель");
+        std::fs::write(runtime.model_path(&spec), b"gguf").expect("файл");
+        std::fs::write(runtime.server(), b"binary").expect("сервер");
+
+        let snapshot = snapshot(Some(12 * 1024 * 1024 * 1024), 32 * 1024 * 1024 * 1024);
+        let manager = ResourceManager::with_profile(Profile::Performance);
+        let arbiter: &'static VramArbiter =
+            Box::leak(Box::new(VramArbiter::new(12 * 1024 * 1024 * 1024)));
+        // Синтез речи уже держит 8 ГиБ и невытесняем: идёт озвучивание, и
+        // выгружать модель посреди фразы нельзя. Модели остаётся 4 ГиБ из 5.
+        let _speech = arbiter
+            .acquire(
+                &LeaseRequest::new("tts", Priority::Voice, 8 * 1024 * 1024 * 1024).not_evictable(),
+            )
+            .expect("VRAM достаточно");
+
+        let error = match LlamaServer::start(
+            &runtime,
+            &spec,
+            &snapshot,
+            &manager,
+            arbiter,
+            Duration::from_secs(1),
+        ) {
+            Ok(_) => panic!("модель не должна была запуститься"),
+            Err(error) => error,
+        };
+        assert!(error.to_string().contains("нет VRAM"), "{error}");
+        assert!(error.to_string().contains("требуется 5120 МБ"), "{error}");
+    }
+
+    /// Когда VRAM свободна, лиза выдаётся и запуск идёт дальше — до `spawn`.
+    #[test]
+    fn a_free_arbiter_lets_the_launch_reach_the_spawn() {
+        let root = tempfile::tempdir().expect("каталог");
+        let runtime = LocalRuntime::with_paths(
+            root.path().join("llama-server.exe"),
+            root.path().join("models"),
+        );
+        std::fs::create_dir_all(runtime.models()).expect("каталог");
+        let spec = find("qwen2.5-7b-instruct-q4").expect("модель");
+        std::fs::write(runtime.model_path(&spec), b"gguf").expect("файл");
+        std::fs::write(runtime.server(), b"binary").expect("сервер");
+
+        let snapshot = snapshot(Some(12 * 1024 * 1024 * 1024), 32 * 1024 * 1024 * 1024);
+        let manager = ResourceManager::with_profile(Profile::Performance);
+        let arbiter: &'static VramArbiter =
+            Box::leak(Box::new(VramArbiter::new(12 * 1024 * 1024 * 1024)));
+
+        let error = match LlamaServer::start(
+            &runtime,
+            &spec,
+            &snapshot,
+            &manager,
+            arbiter,
+            Duration::from_secs(1),
+        ) {
+            Ok(_) => panic!("файл не является исполняемым"),
+            Err(error) => error,
+        };
+        // Дошли до запуска процесса: гейты ресурсов пройдены.
+        assert!(error.to_string().contains("запуск llama-server"), "{error}");
+        // Неудачный запуск не оставляет за собой занятую VRAM.
+        assert_eq!(
+            arbiter.reserved(),
+            0,
+            "лиза должна освободиться вместе с ошибкой"
+        );
+    }
+
+    /// Лиза VRAM — запись, а не вопрос: вторая модель видит первую.
+    #[test]
+    fn a_second_model_does_not_see_the_first_ones_vram_as_free() {
+        let arbiter = VramArbiter::new(12 * 1024 * 1024 * 1024);
+        let first = arbiter
+            .acquire(&LeaseRequest::new(
+                "llm:a",
+                Priority::Interactive,
+                8 * 1024 * 1024 * 1024,
+            ))
+            .expect("первая модель помещается");
+        // Вторая модель той же модели уже не помещается: 8 + 8 > 12.
+        let denied = arbiter
+            .acquire(&LeaseRequest::new(
+                "llm:b",
+                Priority::Interactive,
+                8 * 1024 * 1024 * 1024,
+            ))
+            .expect_err("вторая модель не помещается");
+        assert_eq!(denied.available_bytes, 4 * 1024 * 1024 * 1024);
+        drop(first);
+        assert!(
+            arbiter
+                .acquire(&LeaseRequest::new(
+                    "llm:b",
+                    Priority::Interactive,
+                    8 * 1024 * 1024 * 1024
+                ))
+                .is_ok(),
+            "после освобождения лиза снова выдаётся"
+        );
+    }
+
+    #[test]
+    fn vram_charge_follows_the_offload_plan() {
+        let spec = find("qwen3.5-9b-instruct-q4").expect("модель");
+        // Целиком на GPU — паспортное потребление.
+        let full = OffloadPlan::fully_on_gpu(32, 0);
+        assert_eq!(vram_for(&spec, &full), spec.vram_bytes);
+        // На CPU — ноль: VRAM модель не занимает.
+        let cpu = OffloadPlan::fully_on_cpu(32, 0);
+        assert_eq!(vram_for(&spec, &cpu), 0);
+        // Половина слоёв — примерно половина памяти, и никогда больше паспорта.
+        let half = OffloadPlan {
+            gpu_layers: 16,
+            total_layers: 32,
+            vram_budget: 0,
+        };
+        let bytes = vram_for(&spec, &half);
+        assert!(bytes > 0 && bytes < spec.vram_bytes, "{bytes}");
+        assert!(
+            bytes * 2 <= spec.vram_bytes,
+            "доля не должна превышать паспорт"
+        );
     }
 
     #[test]
@@ -857,7 +1093,8 @@ mod tests {
         let gpu = snapshot(Some(12 * 1024 * 1024 * 1024), 32 * 1024 * 1024 * 1024);
         let with_gpu = budget_for(&spec, &gpu);
         assert_eq!(with_gpu.ram_precision, Precision::Approximate);
-        assert_eq!(with_gpu.vram_bytes, spec.vram_bytes);
+        // VRAM в бюджете не объявляется: её ведёт арбитр, а не диспетчер.
+        assert_eq!(with_gpu.vram_bytes, 0);
         assert_eq!(with_gpu.ram_bytes, spec.ram_bytes / 4);
         assert!(with_gpu.validate().is_ok());
         assert!(with_gpu.safe_to_unload());

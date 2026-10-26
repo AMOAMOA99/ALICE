@@ -30,7 +30,7 @@
 //! разделены намеренно — арбитр не знает, как устроен конкретный компонент.
 
 use std::collections::BTreeMap;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 /// Приоритет держателя VRAM.
 ///
@@ -385,6 +385,34 @@ fn mib(bytes: u64) -> u64 {
     bytes / (1024 * 1024)
 }
 
+/// Арбитр VRAM, общий на процесс.
+///
+/// Один журнал на процесс — не компромисс, а требование. Пока у каждой
+/// подсистемы свой счётчик, «свободно 4 ГБ» означает разные вещи для
+/// llama-server и для синтеза речи, и обе подсистемы по отдельности
+/// «помещаются». Общий арбитр делает вопрос одним: кто уже держит VRAM.
+///
+/// Ёмкость и занятое чужими процессами берутся из снимка системы в момент
+/// первого обращения — до того, как ALICE что-либо загрузила, поэтому
+/// `used_vram` в этот момент целиком чужой. Значение не обновляется само:
+/// если пользователь откроет браузер позже, арбитр об этом не узнает, пока
+/// вызывающий не позовёт [`VramArbiter::set_external_used`] с новым снимком.
+/// Это осознанное упрощение: подглядывать в драйвер на каждый запрос значит
+/// платить десятки миллисекунд за цифру, которая всё равно устареет.
+///
+/// Возвращается `&'static`: лиза занимает арбитра, поэтому он обязан жить
+/// дольше любого держателя — а живёт он ровно столько, сколько процесс.
+pub fn shared() -> &'static VramArbiter {
+    static SHARED: OnceLock<VramArbiter> = OnceLock::new();
+    SHARED.get_or_init(|| {
+        let snapshot = crate::SystemSnapshot::capture();
+        let gpu = snapshot.gpu.as_ref();
+        let arbiter = VramArbiter::new(gpu.and_then(|gpu| gpu.vram_bytes).unwrap_or(0));
+        arbiter.set_external_used(gpu.and_then(|gpu| gpu.used_vram_bytes).unwrap_or(0));
+        arbiter
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -526,5 +554,36 @@ mod tests {
         arbiter.set_external_used(GIB);
         let lease = arbiter.acquire(&LeaseRequest::new("tools", Priority::Background, 0));
         assert!(lease.is_ok());
+    }
+
+    /// Вытесненный держатель обязан это увидеть: его лиза ещё жива, но записи
+    /// в журнале уже нет. Иначе он будет считать свою память занятой, а
+    /// арбитр — свободной, и обе стороны ошибутся.
+    #[test]
+    fn an_evicted_holder_sees_cold_while_its_lease_is_alive() {
+        let arbiter = VramArbiter::new(12 * GIB);
+        let low = arbiter
+            .acquire(&LeaseRequest::new("llm", Priority::Voice, 8 * GIB))
+            .expect("VRAM достаточно");
+        low.mark_loaded();
+        assert_eq!(arbiter.state("llm"), ComponentState::Loaded);
+
+        // Диалог вытесняет голос: он выше по приоритету.
+        let _high = arbiter
+            .acquire(&LeaseRequest::new("chat", Priority::Interactive, 8 * GIB))
+            .expect("вытеснение помогает");
+
+        assert_eq!(
+            arbiter.state("llm"),
+            ComponentState::Cold,
+            "журнал больше не считает модель загруженной"
+        );
+        assert_eq!(low.vram_bytes(), 8 * GIB, "дескриптор лизы ещё жив");
+        drop(low);
+        assert_eq!(
+            arbiter.reserved(),
+            8 * GIB,
+            "освобождение вытесненной лизы не должно трогать чужую запись"
+        );
     }
 }

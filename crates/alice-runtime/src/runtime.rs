@@ -184,7 +184,13 @@ impl Runtime {
             .map_err(|_| "состояние модели заблокировано".to_string())?;
         let alive = slot
             .as_mut()
-            .map(|prepared| prepared.server.is_alive())
+            .map(|prepared| {
+                // Живой процесс — ещё не повод переиспользовать модель.
+                // Вытесненная лиза означает, что журнал VRAM эту память уже
+                // отдал другому: процесс работает, но памяти у него больше
+                // нет. Такую модель останавливаем и поднимаем заново.
+                prepared.server.is_alive() && !prepared.server.is_evicted()
+            })
             .unwrap_or(false);
         let same_tier = self
             .current_tier

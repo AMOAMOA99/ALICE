@@ -18,7 +18,7 @@ use alice_core::result::OperationResult;
 use alice_fault::{
     run_chain, CircuitBreaker, FallbackStep, PerformedRegistry, SwitchContext, Tier,
 };
-use alice_resources::{Profile, ResourceManager, SystemSnapshot};
+use alice_resources::{Profile, ResourceManager, SystemSnapshot, VramArbiter};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -291,6 +291,8 @@ pub struct LocalAi {
     runtime: LocalRuntime,
     profile: Profile,
     catalog: Vec<ModelSpec>,
+    /// Журнал VRAM, общий на процесс: в нём учитываются все запущенные модели.
+    arbiter: &'static VramArbiter,
 }
 
 /// Готовая к работе локальная модель.
@@ -310,7 +312,17 @@ impl LocalAi {
             runtime,
             profile,
             catalog: crate::catalog::builtin_catalog(),
+            arbiter: alice_resources::arbiter::shared(),
         }
+    }
+
+    /// Собственный журнал VRAM вместо общего на процесс.
+    ///
+    /// Нужен тестам: проверка «модель не помещается» должна управлять
+    /// ёмкостью карты, а не зависеть от железа, на котором идёт сборка.
+    pub fn with_arbiter(mut self, arbiter: &'static VramArbiter) -> Self {
+        self.arbiter = arbiter;
+        self
     }
 
     /// Использовать собственный каталог (например, расширенный установщиком).
@@ -347,6 +359,7 @@ impl LocalAi {
             &selection.chosen,
             &snapshot,
             &manager,
+            self.arbiter,
             Duration::from_secs(120),
         )?;
         Ok(PreparedAi {
