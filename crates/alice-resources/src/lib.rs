@@ -14,11 +14,20 @@
 //!   бесконечного перезапуска тяжёлой модели (cooldown);
 //! - 6.6 `metrics` — реальные измерения в базовых точках (startup, idle,
 //!   voice, model, multi-task) без универсальных лимитов RAM.
+//! - Фаза 2 `arbiter` — арбитраж VRAM между собственными компонентами:
+//!   RAII-лизы, приоритеты interactive > voice > background, вытеснение
+//!   строго более низкого приоритета. Драйверный расход чужих процессов
+//!   не вытесняется никогда.
 //!
 //! Критерий Этапа 6: ядро запускается без тяжёлых моделей, корректно
 //! оценивает доступные ресурсы и отказывает в запуске задачи, угрожающей
 //! стабильности (см. `tests/resources_criteria.rs`).
 
+// Тесты проверяют поведение и паникуют намеренно: `unwrap` в тесте — это
+// утверждение «здесь ошибки быть не может», а не обработка сбоя.
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
+
+pub mod arbiter;
 pub mod availability;
 pub mod budget;
 pub mod manager;
@@ -27,6 +36,7 @@ pub mod pressure;
 pub mod profile;
 pub mod system;
 
+pub use arbiter::{ComponentState, Denied, Lease, LeaseRequest, Priority, VramArbiter};
 pub use budget::{ComponentBudget, Precision};
 pub use manager::{LaunchPlan, ResourceManager};
 pub use metrics::{MeasurePoint, MeasurePointKind, MetricsLedger};
