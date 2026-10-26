@@ -9,8 +9,11 @@
 /// Уровень сложности.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Difficulty {
+    /// Простой уровень: вход без предварительных навыков.
     Easy,
+    /// Средний уровень.
     Medium,
+    /// Сложный уровень.
     Hard,
 }
 
@@ -41,11 +44,14 @@ impl Default for AdaptiveParams {
 /// Снимок результатов по уровню.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LevelStats {
+    /// Сколько испытаний пройдено на уровне.
     pub trials: u64,
+    /// Сколько из них успешных.
     pub successes: u64,
 }
 
 impl LevelStats {
+    /// Доля успехов (`0.0`, если испытаний не было).
     pub fn rate(&self) -> f64 {
         if self.trials == 0 {
             0.0
@@ -58,12 +64,16 @@ impl LevelStats {
 /// Текущий адаптивный курс: уровень и история по уровням.
 #[derive(Debug, Clone)]
 pub struct AdaptiveCourse {
+    /// Уровень, на котором идут текущие испытания.
     pub current: Difficulty,
+    /// Пороги перехода между уровнями.
     pub params: AdaptiveParams,
+    /// Накопленная статистика по каждому уровню.
     pub stats: std::collections::BTreeMap<Difficulty, LevelStats>,
 }
 
 impl AdaptiveCourse {
+    /// Начать курс с указанного уровня (статистика пуста).
     pub fn start(level: Difficulty) -> Self {
         Self {
             current: level,

@@ -8,36 +8,52 @@ use crate::evolution::{Dimension, Mastery, SkillGraph, SkillNode};
 /// Текущее значение направления.
 #[derive(Debug, Clone)]
 pub struct DimensionView {
+    /// Направление компетентности.
     pub dimension: Dimension,
+    /// Последнее значение (0..=1); `None`, если замеров не было.
     pub value: Option<f64>,
+    /// Суммарное число испытаний по направлению.
     pub trials: u64,
 }
 
 /// Мастерство навыка для панели.
 #[derive(Debug, Clone)]
 pub struct SkillView {
+    /// Идентификатор навыка.
     pub id: String,
+    /// Производный уровень мастерства.
     pub mastery: Mastery,
+    /// Успешные испытания.
     pub successful_trials: u64,
+    /// Все испытания.
     pub total_trials: u64,
+    /// Зависимости, которые ещё не освоены.
     pub missing_dependencies: Vec<String>,
 }
 
 /// Квест для панели.
 #[derive(Debug, Clone)]
 pub struct QuestView {
+    /// Идентификатор квеста.
     pub id: String,
+    /// Цель квеста.
     pub goal: String,
+    /// Статус в виде строки для интерфейса.
     pub status: String,
+    /// Недостающие компетенции, мешающие старту.
     pub missing_skills: Vec<String>,
 }
 
 /// Полный снимок Evolution Engine.
 #[derive(Debug, Clone, Default)]
 pub struct EvolutionSnapshot {
+    /// Общая оценка развития (0..=1).
     pub overall: f64,
+    /// Значения по направлениям.
     pub dimensions: Vec<DimensionView>,
+    /// Навыки с мастерством.
     pub skills: Vec<SkillView>,
+    /// Квесты.
     pub quests: Vec<QuestView>,
 }
 
@@ -76,7 +92,7 @@ pub fn snapshot(db: &MemoryDb) -> Result<EvolutionSnapshot, DbError> {
     let dimensions: Vec<DimensionView> = by_dim
         .into_iter()
         .map(|(dimension, mut history)| {
-            history.sort_by(|a, b| a.1.cmp(&b.1));
+            history.sort_by_key(|entry| entry.1);
             let value = history.last().map(|(v, _)| *v);
             let trials = history.iter().map(|(_, t)| *t).sum();
             DimensionView {
@@ -137,7 +153,7 @@ pub fn snapshot(db: &MemoryDb) -> Result<EvolutionSnapshot, DbError> {
 
     // Квесты.
     let mut quests = Vec::new();
-    let _ = load_quests(db, &mut quests, &graph)?;
+    load_quests(db, &mut quests, &graph)?;
 
     Ok(EvolutionSnapshot {
         overall,

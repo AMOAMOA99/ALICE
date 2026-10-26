@@ -53,6 +53,7 @@ pub mod error;
 pub mod exec;
 pub mod files;
 pub mod input;
+pub mod job;
 pub mod minisign;
 pub mod network;
 pub mod ocr;

@@ -1,11 +1,17 @@
 //! Контракт команд между Electron и ядром ALICE.
 //!
+//! Файл СГЕНЕРИРОВАН из `crates/alice-contract` — править вручную нельзя.
+//! Источник правды: `alice_contract::COMMANDS`.
+//! Пересобрать: `cargo run -p alice-contract --bin generate`.
+//! Проверка расхождения: `cargo test -p alice-contract`.
+//!
 //! Один список на оболочку: renderer не может вызвать ничего вне него, а main
-//! проверяет имя до обращения к процессу ядра. Состав совпадает с
-//! `alice-desktop-core::COMMANDS` (54 команды); расхождение ловится дымовым
-//! прогоном `--smoke`.
+//! проверяет имя до обращения к процессу ядра.
 
-/// Имена команд, разрешённых к вызову из renderer.
+/// Версия схемы контракта (совпадает с `alice_contract::SCHEMA_VERSION`).
+export const SCHEMA_VERSION = 1;
+
+/// Имена команд, разрешённых к вызову из renderer (54 команд).
 export const COMMANDS: ReadonlySet<string> = new Set([
   "system_state",
   "telemetry",
@@ -34,14 +40,6 @@ export const COMMANDS: ReadonlySet<string> = new Set([
   "permission_answer",
   "guard_metrics",
   "guard_classify",
-  "learning_sources",
-  "learning_source_add",
-  "learning_source_remove",
-  "learning_source_set_status",
-  "learning_index_source",
-  "learning_search",
-  "learning_experience",
-  "learning_idle_maintenance",
   "sentinel_history",
   "sentinel_integrity",
   "sentinel_defender",
@@ -57,8 +55,181 @@ export const COMMANDS: ReadonlySet<string> = new Set([
   "learning_evaluate_rule",
   "performance_metrics",
   "learning_record_experiment",
+  "learning_sources",
+  "learning_source_add",
+  "learning_source_remove",
+  "learning_source_set_status",
+  "learning_index_source",
+  "learning_search",
+  "learning_experience",
+  "learning_idle_maintenance",
   "media_now_playing",
   "weather",
   "update_check",
+  "update_install",
+]);
+
+/// Тип аргумента команды: имя → тип TypeScript.
+export type CommandArgTypes = Readonly<Record<string, Readonly<Record<string, string>>>>;
+export const COMMAND_ARG_TYPES: CommandArgTypes = {
+  events: {
+    limit: "number",
+  },
+  send_command: {
+    text: "string",
+    voice: "boolean",
+  },
+  synthesize_speech: {
+    text: "string",
+    voice: "string",
+  },
+  transcribe_audio: {
+    pcm: "string",
+  },
+  set_voice_setting: {
+    key: "string",
+    value: "string",
+  },
+  memory_entries: {
+    query: "string",
+    category: "string",
+    includeDisabled: "boolean",
+    limit: "number",
+  },
+  memory_similar: {
+    query: "string",
+    limit: "number",
+  },
+  memory_remember: {
+    category: "string",
+    key: "string",
+    value: "string",
+  },
+  memory_forget: {
+    id: "number",
+  },
+  memory_set_entry_disabled: {
+    id: "number",
+    disabled: "boolean",
+  },
+  memory_set_domain: {
+    domain: "string",
+    enabled: "boolean",
+  },
+  memory_import_json: {
+    json: "string",
+    replace: "boolean",
+    confirmReplace: "boolean",
+  },
+  memory_prune: {
+    days: "number",
+  },
+  permission_answer: {
+    id: "number",
+    allow: "boolean",
+  },
+  guard_classify: {
+    verdict: "string",
+  },
+  sentinel_history: {
+    limit: "number",
+  },
+  learning_dataset: {
+    limit: "number",
+  },
+  learning_skill_transition: {
+    id: "string",
+    action: "string",
+  },
+  learning_skill_rollback: {
+    id: "string",
+  },
+  learning_evaluate_rule: {
+    name: "string",
+  },
+  learning_record_experiment: {
+    hypothesis: "string",
+    metric: "string",
+    baseline: "number",
+    candidate: "number",
+    higherIsBetter: "boolean",
+    minGain: "number",
+  },
+  learning_source_add: {
+    uri: "string",
+    kind: "string",
+    title: "string",
+    license: "string",
+    trust: "string",
+  },
+  learning_source_remove: {
+    id: "number",
+  },
+  learning_source_set_status: {
+    id: "number",
+    status: "string",
+  },
+  learning_index_source: {
+    id: "number",
+    maxBytes: "number",
+  },
+  learning_search: {
+    query: "string",
+    limit: "number",
+  },
+  learning_experience: {
+    limit: "number",
+  },
+  update_install: {
+    version: "string",
+  },
+};
+
+/// Обязательные аргументы команды: имя → список имён.
+export const REQUIRED_ARGS: Readonly<Record<string, readonly string[]>> = {
+  send_command: ["text"],
+  synthesize_speech: ["text"],
+  transcribe_audio: ["pcm"],
+  set_voice_setting: ["key", "value"],
+  memory_similar: ["query"],
+  memory_remember: ["category", "key", "value"],
+  memory_forget: ["id"],
+  memory_set_entry_disabled: ["id", "disabled"],
+  memory_set_domain: ["domain", "enabled"],
+  memory_import_json: ["json", "replace", "confirmReplace"],
+  memory_prune: ["days"],
+  permission_answer: ["id", "allow"],
+  guard_classify: ["verdict"],
+  learning_skill_transition: ["id", "action"],
+  learning_skill_rollback: ["id"],
+  learning_evaluate_rule: ["name"],
+  learning_record_experiment: ["hypothesis", "metric", "baseline", "candidate"],
+  learning_source_add: ["uri", "kind"],
+  learning_source_remove: ["id"],
+  learning_source_set_status: ["id", "status"],
+  learning_index_source: ["id"],
+  learning_search: ["query"],
+};
+
+/// Команды, которые меняют состояние и потому требуют подтверждения.
+export const MUTATING_COMMANDS: ReadonlySet<string> = new Set([
+  "set_voice_setting",
+  "memory_remember",
+  "memory_forget",
+  "memory_set_entry_disabled",
+  "memory_set_domain",
+  "memory_import_json",
+  "memory_prune",
+  "permission_clear",
+  "permission_answer",
+  "guard_classify",
+  "learning_skill_transition",
+  "learning_skill_rollback",
+  "learning_record_experiment",
+  "learning_source_add",
+  "learning_source_remove",
+  "learning_source_set_status",
+  "learning_index_source",
+  "learning_idle_maintenance",
   "update_install",
 ]);

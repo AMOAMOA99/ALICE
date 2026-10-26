@@ -1,35 +1,221 @@
 name: CI
 
+# Уровни проверки (Фаза 1). Смысл разделения — время и честность:
+#
+#   hermetic  — ни сети, ни модели, ни Python, ни рабочего стола.
+#               Обязан быть зелёным на каждом коммите, идёт первым.
+#   contract  — контракт команд: реестр, сгенерированные артефакты,
+#               паритет через живой процесс ядра, типы и тесты оболочки.
+#   e2e       — то, что требует настоящего рабочего стола Windows и
+#               Python-воркеров (UIA, ввод, экран). Ставит uiautomation.
+#   live      — модель, Vosk, веса, нагрузки: только вручную
+#               (`workflow_dispatch`), потому что требует установленного
+#               рантайма и железа.
+#
+# Проверка, которая никогда не была зелёной, ничего не значит: поэтому
+# уровни отделены, а `live` не запускается на push.
+
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Инкрементальная сборка в CI только мешает: кэш Cargo и так есть.
+  CARGO_INCREMENTAL: 0
 
 jobs:
-  checks:
+  # ───────────────────────────────────────────────────────────────
+  # Уровень 1: герметичные проверки. Ничего внешнего не требуется.
+  # ───────────────────────────────────────────────────────────────
+  hermetic:
+    name: Герметичные тесты
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+
       - name: Установка Rust
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-      - name: Кеш Cargo
+
+      - name: Кэш Cargo
         uses: Swatinem/rust-cache@v2
+
       - name: Форматирование
         run: cargo fmt --all -- --check
-      - name: Статический анализ
-        run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: Тесты
-        run: cargo test --workspace
-      - name: Сборка (release)
-        run: cargo build --workspace --release
 
+      - name: Статический анализ
+        # `-D warnings` работает только потому, что долг по документации
+        # закрыт: 109 предупреждений на момент Фазы 1 сведены к нулю.
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Модульные тесты
+        run: cargo test --workspace --lib
+
+      - name: Интеграционные тесты без внешних зависимостей
+        # Эти крейты проверяются на настоящих данных, но не трогают ни сеть,
+        # ни модель, ни рабочий стол.
+        run: >
+          cargo test
+          -p alice-cli
+          -p alice-events
+          -p alice-fault
+          -p alice-intent
+          -p alice-memory
+          -p alice-modules
+          -p alice-plugins
+          -p alice-resources
+          -p alice-tasks
+          -p alice-tools
+          --tests
+
+      - name: Голос — разбор текста и очередь фраз
+        # `tts_criteria` герметичен: проверяется нормализация и нарезка фраз,
+        # а не синтез. Сам синтез требует весов Qwen и живёт в уровне `live`.
+        run: cargo test -p alice-voice --test tts_criteria
+
+  # ───────────────────────────────────────────────────────────────
+  # Уровень 2: контракт. Реестр — единственный источник истины.
+  # ───────────────────────────────────────────────────────────────
+  contract:
+    name: Контракт команд
+    runs-on: windows-latest
+    needs: hermetic
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Установка Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Кэш Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Реестр, doc-lint и инварианты
+        run: cargo test -p alice-contract
+
+      - name: Артефакты не разошлись с реестром
+        # Падает, если core-contract.ts или schema.json устарели.
+        run: cargo run -p alice-contract --bin generate -- --check
+
+      - name: Паритет команд через живой процесс ядра
+        run: cargo test -p alice-core-daemon --test parity
+
+      - name: Установка Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            ui/package-lock.json
+            apps/electron/package-lock.json
+
+      - name: Типы Electron
+        working-directory: apps/electron
+        run: |
+          npm ci
+          npm run typecheck
+
+      - name: Интерфейс — сборка и тесты
+        working-directory: ui
+        run: |
+          npm ci
+          npm run build
+          npm run test
+
+  # ───────────────────────────────────────────────────────────────
+  # Уровень 3: сквозные проверки на настоящем рабочем столе.
+  # ───────────────────────────────────────────────────────────────
+  e2e:
+    name: Сквозные проверки
+    runs-on: windows-latest
+    needs: hermetic
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Установка Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Кэш Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Установка Python-воркеров
+        # Без `uiautomation` восприятие интерфейса честно отвечает
+        # `Unavailable`, и критерии шага 12.6.1 не подтверждаются.
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install uiautomation comtypes
+
+      - name: Платформа — рабочий стол, ввод, экран
+        run: >
+          cargo test -p alice-platform
+          --test platform_criteria
+          --test screen_criteria
+          --test input_criteria
+          --test uia_criteria
+
+      - name: Автономия — критерии приёмки
+        run: cargo test -p alice-autonomy --test acceptance_criteria
+
+      - name: Установка Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/electron/package-lock.json
+
+      - name: Оболочка Electron — дымовой прогон
+        working-directory: apps/electron
+        run: |
+          npm ci
+          npm run smoke
+
+  # ───────────────────────────────────────────────────────────────
+  # Уровень 4: живые проверки. Только вручную.
+  # ───────────────────────────────────────────────────────────────
+  live:
+    name: Живые тесты (модель и голос)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Установка Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Кэш Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Тесты, помеченные `#[ignore]`
+        # Нагрузочные прогоны и ручные замеры: долго и требует железа.
+        run: cargo test --workspace -- --ignored
+
+      - name: Критерий ИИ на настоящей модели
+        # Требует llama-server и GGUF-модель (ALICE_LLAMA_SERVER,
+        # ALICE_MODEL_DIR). Без них тест честно падает с инструкцией.
+        run: cargo test -p alice-ai --test ai_criteria
+
+      - name: Критерий голоса на настоящем Vosk
+        # Требует libvosk и модель (ALICE_VOSK_LIB, ALICE_VOSK_MODEL).
+        run: cargo test -p alice-voice --test voice_criteria
+
+  # ───────────────────────────────────────────────────────────────
+  # Секреты: отдельно от всего, на своём раннере.
+  # ───────────────────────────────────────────────────────────────
   secrets:
+    name: Сканер секретов
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Сканер секретов
+        with:
+          fetch-depth: 0
+      - name: gitleaks
         uses: gitleaks/gitleaks-action@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

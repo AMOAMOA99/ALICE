@@ -36,7 +36,6 @@ dependencies = [
  "tokio",
  "tokio-util",
  "ureq",
- "windows 0.62.2",
 ]
 
 [[package]]
@@ -73,6 +72,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "alice-contract"
+version = "0.12.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "alice-core"
 version = "0.12.0"
 dependencies = [
@@ -103,6 +110,7 @@ name = "alice-desktop-core"
 version = "0.12.0"
 dependencies = [
  "alice-ai",
+ "alice-contract",
  "alice-events",
  "alice-memory",
  "alice-platform",

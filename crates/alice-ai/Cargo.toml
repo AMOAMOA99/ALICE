@@ -27,14 +27,6 @@ ureq = { version = "2", features = ["json", "tls"] }
 # от прошлых запусков (см. `local::stop_stale_servers`).
 sysinfo = "0.39"
 
-[target.'cfg(windows)'.dependencies]
-# Задание `KILL_ON_JOB_CLOSE`: сервер модели умирает вместе с ALICE, даже если
-# её закрыли через «Снять задачу».
-windows = { version = "0.62", features = [
-    "Win32_Foundation",
-    "Win32_System_JobObjects",
-] }
-
 [dev-dependencies]
 tempfile = "3"
 

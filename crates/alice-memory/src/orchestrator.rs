@@ -21,6 +21,7 @@ pub struct TaskObservation {
 /// Кандидат-цель развития.
 #[derive(Debug, Clone)]
 pub struct GoalCandidate {
+    /// Формулировка цели для пользователя.
     pub title: String,
     /// Ожидаемая польза (0..1).
     pub benefit: f64,
@@ -33,29 +34,38 @@ pub struct GoalCandidate {
 /// Решение по кандидату.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decision {
+    /// Цель принята к выполнению.
     Accepted,
+    /// Цель отклонена (дорого, небезопасно или не хватает навыков).
     Rejected,
 }
 
 /// Запись решения.
 #[derive(Debug, Clone)]
 pub struct DecisionRecord {
+    /// Заголовок рассмотренной цели.
     pub title: String,
+    /// Принятое решение.
     pub decision: Decision,
+    /// Причина решения (для журнала и интерфейса).
     pub reason: String,
 }
 
 /// Оркестратор.
 #[derive(Debug, Clone)]
 pub struct Orchestrator {
+    /// Профиль развития с историей замеров.
     pub profile: EvolutionProfile,
+    /// Граф навыков.
     pub graph: SkillGraph,
+    /// История решений по целям.
     pub decisions: Vec<DecisionRecord>,
     /// Бюджет на фоновые эксперименты (условные единицы).
     pub budget: u64,
 }
 
 impl Orchestrator {
+    /// Оркестратор с заданным бюджетом; профиль и граф пусты.
     pub fn new(budget: u64) -> Self {
         Self {
             profile: EvolutionProfile::default(),

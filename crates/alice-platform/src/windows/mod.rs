@@ -10,6 +10,7 @@
 //! их контракты честно отвечают `Unsupported`, а не имитируют работу.
 
 mod input;
+pub mod job;
 pub mod now_playing;
 pub mod qwen_tts;
 mod screen;
@@ -23,6 +24,7 @@ pub use input::{
     key_event, pressed_keys, release_all, type_text, Win32ClipboardService, Win32InputService,
     Win32WindowControl,
 };
+pub use job::ModelJob;
 pub use qwen_tts::QwenSpeechService;
 pub use screen::Win32ScreenService;
 pub use silero::SileroSpeechService;

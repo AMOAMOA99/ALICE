@@ -44,7 +44,9 @@ fn titles() -> Vec<String> {
 
 fn main() {
     // 1. Открываем «Блокнот» — поле, куда можно безопасно писать.
-    let _ = std::process::Command::new("notepad")
+    //    Процесс удерживается: без `wait` он остался бы сиротой после
+    //    завершения пробы, а без `kill` — открытым окном поверх экрана.
+    let mut notepad = std::process::Command::new("notepad")
         .spawn()
         .expect("Блокнот запускается");
     std::thread::sleep(Duration::from_millis(2500));
@@ -92,4 +94,9 @@ fn main() {
         .get_text()
         .unwrap_or_else(|error| format!("(буфер недоступен: {error})"));
     println!("в поле было: {text:?}");
+
+    // 6. Закрываем «Блокнот»: проба не должна оставлять за собой окон.
+    //    Если процесс уже закрыт пользователем — это не ошибка пробы.
+    let _ = notepad.kill();
+    let _ = notepad.wait();
 }

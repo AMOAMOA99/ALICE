@@ -25,6 +25,7 @@ pub enum DiagnosticKind {
 /// Диагностическое событие.
 #[derive(Debug, Clone)]
 pub struct DiagnosticEvent {
+    /// Категория события.
     pub kind: DiagnosticKind,
     /// Краткое описание.
     pub message: String,
@@ -35,6 +36,7 @@ pub struct DiagnosticEvent {
 }
 
 impl DiagnosticEvent {
+    /// Событие с вычисленным отпечатком для дедупликации квестов.
     pub fn new(kind: DiagnosticKind, message: impl Into<String>, urgency: f64) -> Self {
         let message = message.into();
         let fingerprint = format!("{}:{message}", kind_fingerprint(kind));
@@ -69,6 +71,7 @@ pub struct QuestEngine {
 }
 
 impl QuestEngine {
+    /// Движок с ограничением на число одновременных квестов.
     pub fn new(max_quests: usize) -> Self {
         Self {
             quests: Vec::new(),
@@ -139,7 +142,7 @@ mod tests {
     fn active_limit_prevents_infinite_quests() {
         let mut engine = QuestEngine::new(2);
         for i in 0..10 {
-            let e = DiagnosticEvent::new(DiagnosticKind::Opportunity, &format!("o{i}"), 0.5);
+            let e = DiagnosticEvent::new(DiagnosticKind::Opportunity, format!("o{i}"), 0.5);
             engine.ingest(&e);
         }
         assert_eq!(engine.quests.len(), 2);

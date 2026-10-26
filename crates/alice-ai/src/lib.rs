@@ -24,7 +24,6 @@ pub mod catalog;
 pub mod context;
 pub mod error;
 pub mod gguf;
-mod job;
 pub mod local;
 pub mod message;
 pub mod model_registry;

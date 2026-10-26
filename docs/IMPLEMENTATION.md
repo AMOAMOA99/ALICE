@@ -59,7 +59,8 @@ Workspace: 20 крейтов + `apps/core-daemon` (воспроизводимо�
 | `alice-services` | DI-контейнер служб |
 | `apps/electron` | Electron-оболочка: main, sandbox-preload, IPC-контракт; ядро отдельным процессом |
 | `apps/core-daemon` | Процесс ядра: JSON-RPC 2.0 по stdio, общий `dispatch` |
-| `alice-desktop-core` | Состояние оболочки и 52 команды без Electron (этап 13 + 18) |
+| `alice-contract` | Реестр команд ядра: имена, аргументы, типы; генерация TS-контракта и JSON Schema (Фаза 1) |
+| `alice-desktop-core` | Состояние оболочки и 54 команды без Electron (этап 13 + 18) |
 
 Правило зависимостей: только вниз по слоям, без циклов. `ui → runtime → {ai,
 autonomy, memory, resources, tools, core}`; обратных зависимостей нет.
@@ -71,9 +72,36 @@ autonomy, memory, resources, tools, core}`; обратных зависимос�
 `null`; ошибка — `{ "ok": false, "error": "..." }`.
 
 Единый `dispatch` из `alice-desktop-core` используется обоими процессами:
-`apps/core-daemon` (JSON-RPC по stdio) и Electron IPC. Набор (52 команды) —
-белый список IPC в `apps/electron/src/core-contract.ts`; renderer не может вызвать
-ничего вне его.
+`apps/core-daemon` (JSON-RPC по stdio) и Electron IPC. Набор (54 команды) —
+реестр `alice-contract::COMMANDS`; из него генерируется белый список IPC в
+`apps/electron/src/core-contract.ts`, поэтому renderer не может вызвать ничего
+вне него, а расхождение списков ломает сборку, а не работу у пользователя.
+
+### 3.1. Контракт команд (Фаза 1)
+
+Раньше число и имена команд дублировались в четырёх местах — в диспетчере, в
+TypeScript-контракте, в тесте паритета и текстом в документации, — и успели
+разойтись (52 в документации против 54 в коде). Теперь источник один.
+
+- Реестр объявлен одним макросом `command_registry!`: из одной строки на
+  команду выводятся и `COMMANDS` (спецификации), и `COMMAND_NAMES` (имена).
+  Разойтись они не могут по построению.
+- `SCHEMA_VERSION = 1` объявлена один раз и попадает и в TypeScript, и в JSON
+  Schema, и в интерфейс.
+- `cargo run -p alice-contract --bin generate` пишет
+  `apps/electron/src/core-contract.ts` и `docs/contract/schema.json`. Флаг
+  `--check` ничего не пишет и падает при расхождении — это шаг CI.
+- `crates/alice-contract/tests/doc_lint.rs` сверяет сгенерированные файлы,
+  белый список Electron в обе стороны, число команд в `docs/IMPLEMENTATION.md`
+  и в тесте паритета, версию схемы.
+- `crates/alice-contract/tests/invariants.rs` читает `cargo metadata` и
+  проверяет: слои зависимостей идут только вниз, циклов нет (обход в глубину),
+  `alice-contract` — лист, `unsafe` только в `alice-platform` (ADR-0008),
+  SQLite только в `alice-memory` и `alice-events`.
+- Диспетчер сверяется с реестром тестами по исходнику `dispatch.rs`:
+  `every_registry_command_is_handled`, `no_command_is_handled_outside_the_registry`,
+  `command_arguments_match_the_registry` (наличие аргумента и его
+  обязательность — в обе стороны).
 
 | Группа | Команды |
 |---|---|
@@ -113,7 +141,7 @@ autonomy, memory, resources, tools, core}`; обратных зависимос�
 `alice-core-daemon`; Electron не запускает Rust внутри себя.
 
 - `crates/alice-desktop-core` — состояние `Desktop`, снимки, голос, память,
-  Sentinel, обучение, медиа и погода; 52 команды, аргументы `camelCase`.
+  Sentinel, обучение, медиа и погода; 54 команды, аргументы `camelCase`.
 - `apps/core-daemon` — JSON-RPC 2.0 поверх stdio: одна строка — запрос, одна
   строка — ответ; в stdout только протокол, диагностика в stderr. Запросы
   выполняются параллельно; при закрытии stdin ядро дожидается ответов и
@@ -152,7 +180,7 @@ autonomy, memory, resources, tools, core}`; обратных зависимос�
   падает, если страница пуста или показала `.notice--error`. В отчёт входит
   `shell: {tray, shortcut, notifications}` и `walk: {pages, failures}`.
 - `apps/core-daemon/tests/parity.rs` — паритет команд: поднимает настоящий
-  daemon с изолированным `LOCALAPPDATA`, проверяет все 52 команды по JSON-RPC
+  daemon с изолированным `LOCALAPPDATA`, проверяет все 54 команды по JSON-RPC
   (формы ответов, память round-trip, импорт с подтверждением, обучение, голос,
   отказ неизвестной команде и неверным аргументам). Живые `send_command` и
   `synthesize_speech` в тесте не вызываются: им нужны модель и Qwen-TTS.
@@ -650,21 +678,45 @@ minisign -S -s alice-update.key -m alice-update.json
 
 ## 12. Проверки
 
+CI разделён на уровни (`.github/workflows/ci.yml`), потому что проверка,
+которая никогда не была зелёной, ничего не значит:
+
+| Уровень | Что проверяет | Когда |
+|---|---|---|
+| `hermetic` | форматирование, clippy `-D warnings`, `--lib` всех крейтов, интеграционные тесты крейтов без внешних зависимостей | каждый push и PR |
+| `contract` | реестр, doc-lint, инварианты, `generate --check`, паритет через живой процесс ядра, типы Electron, сборка и тесты UI | после `hermetic` |
+| `e2e` | рабочий стол Windows и Python-воркеры (`uiautomation`), дымовой прогон Electron | после `hermetic` |
+| `live` | модель, Vosk, `#[ignore]`-тесты | только `workflow_dispatch` |
+| `secrets` | gitleaks | каждый push и PR |
+
+Локально те же уровни запускаются так:
+
 ```powershell
-cargo fmt --check
-cargo clippy -p alice-memory -p alice-events -p alice-resources -- -D warnings
-cargo test -p alice-memory --lib --tests
-cargo test -p alice-memory --test reliability
-cargo test -p alice-events --lib
-cargo test -p alice-resources --lib
-cargo test -p alice-memory search_benchmark -- --ignored --nocapture
-cargo run -p alice-memory --example soak
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace --lib
+cargo test -p alice-contract                       # реестр, doc-lint, инварианты
+cargo run -p alice-contract --bin generate -- --check
+cargo test -p alice-core-daemon --test parity
 npm --prefix ui run build
 npm --prefix ui run test
+npm --prefix apps/electron run typecheck
+```
+
+Внешние зависимости отдельных уровней:
+
+```powershell
+cargo test -p alice-memory --test reliability      # нагрузка
+cargo test -p alice-memory search_benchmark -- --ignored --nocapture
+cargo test -p alice-ai --test ai_criteria          # llama-server + GGUF
+cargo test -p alice-voice --test voice_criteria    # libvosk + модель
+cargo test -p alice-platform --test uia_criteria   # Python + uiautomation
 ```
 
 - Полный `cargo test --workspace` — 949 passed, 0 failed (2026-10-25); запускать
   одиночно, без параллельных `cargo` на том же `target`.
+- `cargo clippy --workspace --all-targets -- -D warnings` зелёный с 2026-10-26
+  (до Фазы 1 давал 109 ошибок — см. `docs/PLAN.md`, Фаза 1).
 - Бенчмарк FTS5 и нагрузочный тест `EventStore` помечены `#[ignore]`.
 - `alice-platform network::tests::unreachable_address_is_not_reported_as_connected`
   недетерминирован из-за прокси/VPN и помечен `#[ignore]`.

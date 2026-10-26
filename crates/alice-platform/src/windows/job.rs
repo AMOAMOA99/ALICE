@@ -1,37 +1,33 @@
-//! Задание Windows, убивающее сервер модели вместе с ALICE.
+//! Задание Windows, убивающее дочерние процессы вместе с ALICE.
 //!
-//! Зачем задание: `llama-server` - отдельный процесс, и раньше он переживал
+//! Зачем задание: `llama-server` — отдельный процесс, и раньше он переживал
 //! закрытие приложения (особенно если ALICE снимали через «Снять задачу»).
 //! Осиротевший сервер держал VRAM, память и унаследованные каналы вывода:
 //! отсюда и «висит llama-server», и залипшие конвейеры у родительских
 //! процессов. Флаг `KILL_ON_JOB_CLOSE` решает это на уровне системы: как
 //! только закрывается последняя ссылка на задание, Windows сама завершает
-//! процессы внутри него - в том числе при аварийном завершении ALICE.
+//! процессы внутри него — в том числе при аварийном завершении ALICE.
 //!
-//! Почему здесь `allow(unsafe_code)`: безопасной обёртки над заданиями в
-//! `std` нет. Весь `unsafe` собран в одном файле и сводится к трём вызовам
-//! Win32 с проверкой кодов возврата, как это уже сделано в
-//! `alice-platform/src/windows`.
+//! Модуль живёт здесь, а не в `alice-ai`, по правилу ADR-0008: весь `unsafe`
+//! собран в `alice-platform`. Безопасной обёртки над заданиями в `std` нет,
+//! поэтому здесь же — единственное место, где живут вызовы Win32.
+//!
+//! Модуль общий для всех дочерних процессов ALICE: не только модель, но и
+//! воркеры (UIA, распознавание речи) должны умирать вместе с оболочкой.
+
 #![allow(unsafe_code)]
 
-#[cfg(windows)]
 use std::process::Child;
 
 /// Задание с `KILL_ON_JOB_CLOSE`.
-#[cfg(windows)]
-pub(crate) struct ModelJob(windows::Win32::Foundation::HANDLE);
-
-/// Заглушка для не-Windows: заданий там нет, `attach` всегда пуст.
-#[cfg(not(windows))]
-pub(crate) struct ModelJob;
+pub struct ModelJob(windows::Win32::Foundation::HANDLE);
 
 impl ModelJob {
     /// Поместить только что запущенный процесс в задание.
     ///
-    /// Неудача не отменяет запуск модели: без задания сервер просто останется
+    /// Неудача не отменяет запуск: без задания процесс просто останется
     /// обычным дочерним процессом, как раньше.
-    #[cfg(windows)]
-    pub(crate) fn attach(child: &Child) -> Option<Self> {
+    pub fn attach(child: &Child) -> Option<Self> {
         use std::mem::size_of;
         use std::os::windows::io::AsRawHandle;
         use windows::Win32::Foundation::{CloseHandle, HANDLE};
@@ -56,7 +52,7 @@ impl ModelJob {
                 return None;
             }
             // Задание могло быть запрещено политикой (например, процесс уже
-            // внутри чужого задания без вложенности) - тогда просто без него.
+            // внутри чужого задания без вложенности) — тогда просто без него.
             if AssignProcessToJobObject(job, HANDLE(child.as_raw_handle())).is_err() {
                 let _ = CloseHandle(job);
                 return None;
@@ -64,14 +60,8 @@ impl ModelJob {
             Some(Self(job))
         }
     }
-
-    #[cfg(not(windows))]
-    pub(crate) fn attach(_child: &std::process::Child) -> Option<Self> {
-        None
-    }
 }
 
-#[cfg(windows)]
 impl Drop for ModelJob {
     fn drop(&mut self) {
         unsafe {
@@ -80,19 +70,19 @@ impl Drop for ModelJob {
     }
 }
 
-// HANDLE - это дескриптор ядра: закрывать его можно из любого потока.
-#[cfg(windows)]
+// HANDLE — это дескриптор ядра: закрывать его можно из любого потока.
 unsafe impl Send for ModelJob {}
 
 #[cfg(test)]
 mod tests {
+    #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
+
     use super::*;
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
-    /// Закрытие задания обязано уносить процесс модели: это и есть защита от
+    /// Закрытие задания обязано уносить процесс: это и есть защита от
     /// «висит llama-server» после того, как ALICE сняли через «Снять задачу».
-    #[cfg(windows)]
     #[test]
     fn model_job_kills_the_process_when_it_closes() {
         let mut child = Command::new("cmd")

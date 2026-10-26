@@ -8,6 +8,10 @@
 //! Крейт не зависит от Tauri и Electron: это обычная Rust-библиотека. Процесс
 //! ядра (`alice-core-daemon`) и Electron-оболочка общаются по JSON-RPC.
 
+// Тесты проверяют поведение и паникуют намеренно: `unwrap` в тесте — это
+// утверждение «здесь ошибки быть не может», а не обработка сбоя.
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
+
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};

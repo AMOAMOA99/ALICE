@@ -120,7 +120,13 @@ P2 (желательно):
 опасные цели deny-by-default. Выход: tool-call из untrusted не мутирует без подтверждения.
 
 Фаза 1 — Контракт и CI: alice-contract + генерация TS/whitelist/parity; doc-lint; tier-тесты.
-Выход: COMMANDS.len() == dispatch == ts-whitelist.
+Выход: COMMANDS.len() == dispatch == ts-whitelist. **Выполнено (2026-10-26).**
+Реестр объявлен макросом `command_registry!` (имена и спецификации не могут
+разойтись), `generate --check` ловит устаревшие артефакты, doc-lint сверяет
+документацию и тест паритета, инварианты по `cargo metadata` держат слои,
+`unsafe` и SQLite на месте. CI разделён на `hermetic` / `contract` / `e2e` /
+`live` / `secrets`. Побочно закрыт долг линтов: clippy с `-D warnings` был
+красным со 109 ошибками и теперь зелёный.
 
 Фаза 2 — Ресурсы: VramArbiter + лизи; KV q4_0; маршрутизация 4B/1.5B; переписать критерий этапа 15.
 Выход: состояния cold/warm/loaded в system_state.

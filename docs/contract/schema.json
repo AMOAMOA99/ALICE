@@ -1,0 +1,1001 @@
+{
+  "$id": "https://alice.local/contract/core-commands.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Сгенерирован из crates/alice-contract. Правьте реестр, а не этот файл.",
+  "properties": {
+    "method": {
+      "description": "Имя команды ядра.",
+      "enum": [
+        "system_state",
+        "telemetry",
+        "events",
+        "tasks",
+        "send_command",
+        "synthesize_speech",
+        "transcribe_audio",
+        "stop_speech",
+        "warm_voice",
+        "voice_settings",
+        "set_voice_setting",
+        "memory_entries",
+        "memory_similar",
+        "memory_remember",
+        "memory_forget",
+        "memory_set_entry_disabled",
+        "memory_set_domain",
+        "memory_import_json",
+        "memory_prune",
+        "memory_export_json",
+        "memory_duplicates",
+        "permission_history",
+        "permission_clear",
+        "permission_pending",
+        "permission_answer",
+        "guard_metrics",
+        "guard_classify",
+        "sentinel_history",
+        "sentinel_integrity",
+        "sentinel_defender",
+        "sentinel_policy",
+        "learning_skills",
+        "learning_experiments",
+        "learning_candidates",
+        "evolution_snapshot",
+        "learning_dataset",
+        "learning_skill_transition",
+        "learning_skill_rollback",
+        "learning_rules",
+        "learning_evaluate_rule",
+        "performance_metrics",
+        "learning_record_experiment",
+        "learning_sources",
+        "learning_source_add",
+        "learning_source_remove",
+        "learning_source_set_status",
+        "learning_index_source",
+        "learning_search",
+        "learning_experience",
+        "learning_idle_maintenance",
+        "media_now_playing",
+        "weather",
+        "update_check",
+        "update_install"
+      ],
+      "type": "string"
+    },
+    "params": {
+      "description": "Аргументы команды — по схеме конкретной команды.",
+      "type": "object"
+    }
+  },
+  "required": [
+    "method"
+  ],
+  "title": "ALICE: контракт команд ядра",
+  "type": "object",
+  "x-commands": [
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "doc": "Текущее состояние системы: режим, модели, голос, устройства.",
+      "group": "system",
+      "mutating": false,
+      "name": "system_state"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "doc": "Счётчики телеметрии за текущую сессию.",
+      "group": "system",
+      "mutating": false,
+      "name": "telemetry"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "description": "Сколько событий вернуть.",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "doc": "Последние события оболочки.",
+      "group": "system",
+      "mutating": false,
+      "name": "events"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "doc": "Снимок задач: план, статус, прогресс.",
+      "group": "system",
+      "mutating": false,
+      "name": "tasks"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "text": {
+            "description": "Текст обращения к модели.",
+            "type": "string"
+          },
+          "voice": {
+            "description": "Ответить голосом.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "type": "object"
+      },
+      "doc": "Передать команду модели; вернуть ответ и выполненные действия.",
+      "group": "voice",
+      "mutating": false,
+      "name": "send_command"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "text": {
+            "description": "Что произнести.",
+            "type": "string"
+          },
+          "voice": {
+            "description": "Имя голоса.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "type": "object"
+      },
+      "doc": "Озвучить текст заданным голосом.",
+      "group": "voice",
+      "mutating": false,
+      "name": "synthesize_speech"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "pcm": {
+            "description": "PCM в base64.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pcm"
+        ],
+        "type": "object"
+      },
+      "doc": "Распознать переданный PCM.",
+      "group": "voice",
+      "mutating": false,
+      "name": "transcribe_audio"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "doc": "Остановить текущую озвучку.",
+      "group": "voice",
+      "mutating": false,
+      "name": "stop_speech"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "doc": "Прогреть голосовую модель в фоне.",
+      "group": "voice",
+      "mutating": false,
+      "name": "warm_voice"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "doc": "Настройки голоса: профиль, скорость, устройство.",
+      "group": "voice",
+      "mutating": false,
+      "name": "voice_settings"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "description": "Имя настройки.",
+            "type": "string"
+          },
+          "value": {
+            "description": "Новое значение.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "value"
+        ],
+        "type": "object"
+      },
+      "doc": "Изменить одну настройку голоса.",
+      "group": "voice",
+      "mutating": true,
+      "name": "set_voice_setting"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "description": "Категория записей.",
+            "type": "string"
+          },
+          "includeDisabled": {
+            "description": "Включить отключённые записи.",
+            "type": "boolean"
+          },
+          "limit": {
+            "description": "Сколько записей вернуть.",
+            "type": "integer"
+          },
+          "query": {
+            "description": "Подстрока для поиска.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "doc": "Записи памяти с фильтрами по запросу и категории.",
+      "group": "memory",
+      "mutating": false,
+      "name": "memory_entries"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "description": "Сколько совпадений вернуть.",
+            "type": "integer"
+          },
+          "query": {
+            "description": "Что ищем.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "type": "object"
+      },
+      "doc": "Похожие записи по локальному hashing-поиску.",
+      "group": "memory",
+      "mutating": false,
+      "name": "memory_similar"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "description": "Категория.",
+            "type": "string"
+          },
+          "key": {
+            "description": "Ключ.",
+            "type": "string"
+          },
+          "value": {
+            "description": "Значение.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "category",
+          "key",
+          "value"
+        ],
+        "type": "object"
+      },
+      "doc": "Запомнить факт.",
+      "group": "memory",
+      "mutating": true,
+      "name": "memory_remember"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "Идентификатор записи.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "doc": "Удалить запись памяти.",
+      "group": "memory",
+      "mutating": true,
+      "name": "memory_forget"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "disabled": {
+            "description": "Отключить ли запись.",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "Идентификатор записи.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "disabled"
+        ],
+        "type": "object"
+      },
+      "doc": "Включить или отключить отдельную запись.",
+      "group": "memory",
+      "mutating": true,
+      "name": "memory_set_entry_disabled"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "domain": {
+            "description": "Имя домена.",
+            "type": "string"
+          },
+          "enabled": {
+            "description": "Включён ли домен.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "domain",
+          "enabled"
+        ],
+        "type": "object"
+      },
+      "doc": "Включить или отключить домен памяти.",
+      "group": "memory",
+      "mutating": true,
+      "name": "memory_set_domain"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "confirmReplace": {
+            "description": "Подтверждение замены: без него replace не выполняется.",
+            "type": "boolean"
+          },
+          "json": {
+            "description": "JSON с записями.",
+            "type": "string"
+          },
+          "replace": {
+            "description": "Заменить ли текущую память.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "json",
+          "replace",
+          "confirmReplace"
+        ],
+        "type": "object"
+      },
+      "doc": "Импортировать память из JSON.",
+      "group": "memory",
+      "mutating": true,
+      "name": "memory_import_json"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "days": {
+            "description": "Сколько дней считать старыми.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "days"
+        ],
+        "type": "object"
+      },
+      "doc": "Удалить старые записи памяти.",
+      "group": "memory",
+      "mutating": true,
+      "name": "memory_prune"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "doc": "Выгрузить память в JSON.",
+      "group": "memory",
+      "mutating": false,
+      "name": "memory_export_json"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "doc": "Найти дубликаты записей памяти.",
+      "group": "memory",
+      "mutating": false,
+      "name": "memory_duplicates"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "doc": "Журнал решений по разрешениям.",
+      "group": "security",
+      "mutating": false,
+      "name": "permission_history"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "doc": "Очистить журнал решений.",
+      "group": "security",
+      "mutating": true,
+      "name": "permission_clear"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "doc": "Запросы подтверждения, ожидающие ответа пользователя.",
+      "group": "security",
+      "mutating": false,
+      "name": "permission_pending"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "allow": {
+            "description": "Разрешить ли действие.",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "Идентификатор запроса.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "allow"
+        ],
+        "type": "object"
+      },
+      "doc": "Ответить на запрос подтверждения.",
+      "group": "security",
+      "mutating": true,
+      "name": "permission_answer"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "doc": "Метрики защитного контура: срабатывания и ложные срабатывания.",
+      "group": "security",
+      "mutating": false,
+      "name": "guard_metrics"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "verdict": {
+            "description": "Вердикт: false_positive или confirmed.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "verdict"
+        ],
+        "type": "object"
+      },
+      "doc": "Отметить срабатывание защиты как ложное или подтверждённое.",
+      "group": "security",
+      "mutating": true,
+      "name": "guard_classify"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "description": "Сколько событий вернуть.",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "doc": "История событий Sentinel.",
+      "group": "sentinel",
+      "mutating": false,
+      "name": "sentinel_history"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "doc": "Эталоны целостности и результат их проверки.",
+      "group": "sentinel",
+      "mutating": false,
+      "name": "sentinel_integrity"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "doc": "Состояние Защитника Windows.",
+      "group": "sentinel",
+      "mutating": false,
+      "name": "sentinel_defender"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "doc": "Политика защитного контура.",
+      "group": "sentinel",
+      "mutating": false,
+      "name": "sentinel_policy"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "doc": "Навыки: освоенные, одобренные, отключённые.",
+      "group": "learning",
+      "mutating": false,
+      "name": "learning_skills"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "doc": "Записанные эксперименты обучения.",
+      "group": "learning",
+      "mutating": false,
+      "name": "learning_experiments"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "doc": "Кандидаты на обучение из накопленного опыта.",
+      "group": "learning",
+      "mutating": false,
+      "name": "learning_candidates"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "doc": "Снимок эволюции: уровень, опыт, прогресс.",
+      "group": "learning",
+      "mutating": false,
+      "name": "evolution_snapshot"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "description": "Сколько примеров вернуть.",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "doc": "Обучающая выборка для переобучения.",
+      "group": "learning",
+      "mutating": false,
+      "name": "learning_dataset"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "description": "Действие над навыком.",
+            "type": "string"
+          },
+          "id": {
+            "description": "Идентификатор навыка.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "action"
+        ],
+        "type": "object"
+      },
+      "doc": "Перевести навык в новое состояние: test, approve, disable.",
+      "group": "learning",
+      "mutating": true,
+      "name": "learning_skill_transition"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "Идентификатор навыка.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "doc": "Откатить навык к предыдущей версии.",
+      "group": "learning",
+      "mutating": true,
+      "name": "learning_skill_rollback"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "doc": "Правила обучения.",
+      "group": "learning",
+      "mutating": false,
+      "name": "learning_rules"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "description": "Имя правила.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "doc": "Проверить правило на накопленных исправлениях.",
+      "group": "learning",
+      "mutating": false,
+      "name": "learning_evaluate_rule"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "doc": "Метрики качества обучения.",
+      "group": "learning",
+      "mutating": false,
+      "name": "performance_metrics"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "baseline": {
+            "description": "Значение до изменения.",
+            "type": "number"
+          },
+          "candidate": {
+            "description": "Значение после изменения.",
+            "type": "number"
+          },
+          "higherIsBetter": {
+            "description": "Больше — лучше (по умолчанию true).",
+            "type": "boolean"
+          },
+          "hypothesis": {
+            "description": "Гипотеза.",
+            "type": "string"
+          },
+          "metric": {
+            "description": "Метрика.",
+            "type": "string"
+          },
+          "minGain": {
+            "description": "Минимальный выигрыш.",
+            "type": "number"
+          }
+        },
+        "required": [
+          "hypothesis",
+          "metric",
+          "baseline",
+          "candidate"
+        ],
+        "type": "object"
+      },
+      "doc": "Записать эксперимент и оценить выигрыш по порогу.",
+      "group": "learning",
+      "mutating": true,
+      "name": "learning_record_experiment"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "doc": "Источники знаний для обучения.",
+      "group": "learning",
+      "mutating": false,
+      "name": "learning_sources"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "description": "Тип источника.",
+            "type": "string"
+          },
+          "license": {
+            "description": "Лицензия.",
+            "type": "string"
+          },
+          "title": {
+            "description": "Заголовок.",
+            "type": "string"
+          },
+          "trust": {
+            "description": "Уровень доверия: fact, hypothesis, inference.",
+            "type": "string"
+          },
+          "uri": {
+            "description": "Адрес источника.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "uri",
+          "kind"
+        ],
+        "type": "object"
+      },
+      "doc": "Добавить источник знаний.",
+      "group": "learning",
+      "mutating": true,
+      "name": "learning_source_add"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "Идентификатор источника.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "doc": "Удалить источник знаний.",
+      "group": "learning",
+      "mutating": true,
+      "name": "learning_source_remove"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "Идентификатор источника.",
+            "type": "integer"
+          },
+          "status": {
+            "description": "Новый статус.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "status"
+        ],
+        "type": "object"
+      },
+      "doc": "Изменить статус источника знаний.",
+      "group": "learning",
+      "mutating": true,
+      "name": "learning_source_set_status"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "Идентификатор источника.",
+            "type": "integer"
+          },
+          "maxBytes": {
+            "description": "Сколько байт читать.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "doc": "Проиндексировать локальный источник.",
+      "group": "learning",
+      "mutating": true,
+      "name": "learning_index_source"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "description": "Сколько фрагментов вернуть.",
+            "type": "integer"
+          },
+          "query": {
+            "description": "Что ищем.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "type": "object"
+      },
+      "doc": "Поиск по индексу источников обучения.",
+      "group": "learning",
+      "mutating": false,
+      "name": "learning_search"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "description": "Сколько событий учесть.",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "doc": "Сводка по накопленному опыту.",
+      "group": "learning",
+      "mutating": false,
+      "name": "learning_experience"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "doc": "Плановое обслуживание обучения в простое.",
+      "group": "learning",
+      "mutating": true,
+      "name": "learning_idle_maintenance"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "doc": "Что сейчас играет.",
+      "group": "world",
+      "mutating": false,
+      "name": "media_now_playing"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "doc": "Погода в текущей точке.",
+      "group": "world",
+      "mutating": false,
+      "name": "weather"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "doc": "Проверить наличие новой версии (с проверкой подписи).",
+      "group": "world",
+      "mutating": false,
+      "name": "update_check"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "version": {
+            "description": "Какую версию ставить.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "doc": "Скачать и установить обновление (с проверкой подписи).",
+      "group": "world",
+      "mutating": true,
+      "name": "update_install"
+    }
+  ],
+  "x-schema-version": 1
+}

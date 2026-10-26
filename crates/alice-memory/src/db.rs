@@ -21,6 +21,19 @@ pub const SCHEMA_VERSION: i64 = 8;
 /// Сколько резервных копий хранится (старые вытесняются).
 pub const MAX_BACKUPS: usize = 5;
 
+/// Замер показателя эволюции: `(измерение, значение, метод, испытаний,
+/// неопределённость, время замера)`.
+///
+/// Кортеж назван, потому что в возвращаемом типе шесть полей подряд — по
+/// сигнатуре невозможно понять, что где, и порядок легко перепутать.
+pub type ProfileSample = (String, f64, String, u64, f64, u64);
+
+/// Строка квеста из базы: `(цель, требуемые навыки, этапы, критерий успеха,
+/// статус, время создания)`.
+///
+/// Массивы хранятся как JSON-строки, поэтому все поля — `String`.
+pub type QuestRow = (String, String, String, String, String, u64);
+
 /// Сколько ждать освобождения блокировки записи, прежде чем вернуть ошибку.
 ///
 /// Без этого SQLite по умолчанию отвечает `SQLITE_BUSY` сразу, и параллельная
@@ -545,7 +558,7 @@ impl MemoryDb {
     }
 
     /// Загрузить все проверки показателей (по времени).
-    pub fn profile_samples(&self) -> Result<Vec<(String, f64, String, u64, f64, u64)>, DbError> {
+    pub fn profile_samples(&self) -> Result<Vec<ProfileSample>, DbError> {
         let conn = self.lock();
         let mut stmt = conn.prepare(
             "SELECT dimension, value, method, trials, uncertainty, at_ms
@@ -665,10 +678,7 @@ impl MemoryDb {
     }
 
     /// Загрузить квест (массивы возвращаются как JSON-строки).
-    pub fn quest(
-        &self,
-        quest_id: &str,
-    ) -> Result<Option<(String, String, String, String, String, u64)>, DbError> {
+    pub fn quest(&self, quest_id: &str) -> Result<Option<QuestRow>, DbError> {
         let conn = self.lock();
         let found = conn
             .query_row(

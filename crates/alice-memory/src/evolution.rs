@@ -15,15 +15,25 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// Направление компетентности.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Dimension {
+    /// Продвижение по курсу: сколько этапов пройдено.
     Progress,
+    /// Компетентность: качество выполнения освоенного.
     Competence,
+    /// Надёжность: доля успехов без повторных попыток.
     Reliability,
+    /// Перенос: применение навыка в новой ситуации.
     Transfer,
+    /// Планирование: качество декомпозиции цели.
     Planning,
+    /// Устойчивость: поведение при сбоях и помехах.
     Resilience,
+    /// Восстановление: возврат к работе после сбоя.
     Recovery,
+    /// Эффективность: время и число шагов на задачу.
     Efficiency,
+    /// Память: удержание контекста между сессиями.
     Memory,
+    /// Автономность: доля шагов без подсказки.
     Autonomy,
 }
 
@@ -107,9 +117,13 @@ impl EvolutionProfile {
 /// Уровень мастерства навыка — производный от числа успешных испытаний.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Mastery {
+    /// Навык ещё не встречался.
     Unseen,
+    /// Начальный уровень: единичные успехи.
     Novice,
+    /// Есть практика, но результат нестабилен.
     Practiced,
+    /// Устойчивый результат при достаточном числе испытаний.
     Proficient,
 }
 
@@ -127,6 +141,7 @@ pub struct SkillNode {
 }
 
 impl SkillNode {
+    /// Новый узел без зависимостей и без испытаний.
     pub fn new(id: impl Into<String>) -> Self {
         Self {
             id: id.into(),
@@ -174,10 +189,15 @@ impl SkillNode {
 /// Граф навыков (ациклический по назначению; циклы отклоняются).
 #[derive(Debug, Clone, Default)]
 pub struct SkillGraph {
+    /// Узлы графа по идентификатору навыка.
     pub nodes: BTreeMap<String, SkillNode>,
 }
 
 impl SkillGraph {
+    /// Зарегистрировать навык; цикл в зависимостях отклоняется.
+    ///
+    /// # Errors
+    /// Навык уже зарегистрирован или его зависимости образуют цикл.
     pub fn register(&mut self, node: SkillNode) -> Result<(), String> {
         if self.nodes.contains_key(&node.id) {
             return Err(format!("навык уже зарегистрирован: {}", node.id));
@@ -189,6 +209,7 @@ impl SkillGraph {
         Ok(())
     }
 
+    /// Узел навыка по идентификатору.
     pub fn get(&self, id: &str) -> Option<&SkillNode> {
         self.nodes.get(id)
     }
@@ -215,7 +236,7 @@ impl SkillGraph {
     pub fn missing_for(&self, ids: &[String]) -> Vec<String> {
         let mut missing = Vec::new();
         let mut seen = BTreeSet::new();
-        let mut stack: Vec<String> = ids.iter().cloned().collect();
+        let mut stack: Vec<String> = ids.to_vec();
         while let Some(id) = stack.pop() {
             if !seen.insert(id.clone()) {
                 continue;
@@ -235,25 +256,37 @@ impl SkillGraph {
 /// Статус квеста.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuestStatus {
+    /// Квест предложен, но не принят пользователем.
     Proposed,
+    /// Квест в работе.
     Active,
+    /// Квест завершён, критерий успеха достигнут.
     Completed,
+    /// Квест отменён (пользователем или по истечении срока).
     Cancelled,
 }
 
 /// Квест: цель, компетенции, этапы, критерии успеха.
 #[derive(Debug, Clone)]
 pub struct Quest {
+    /// Идентификатор квеста.
     pub id: String,
+    /// Цель, сформулированная пользователю.
     pub goal: String,
+    /// Навыки, которые должны быть освоены до старта.
     pub required_skills: Vec<String>,
+    /// Этапы выполнения по порядку.
     pub stages: Vec<String>,
+    /// Критерии, по которым квест считается завершённым.
     pub success_criteria: Vec<String>,
+    /// Текущий статус.
     pub status: QuestStatus,
+    /// Время создания, Unix-секунды.
     pub created_at: u64,
 }
 
 impl Quest {
+    /// Предложить квест: статус `Proposed`, время — текущее.
     pub fn propose(
         id: impl Into<String>,
         goal: impl Into<String>,

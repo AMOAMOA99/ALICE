@@ -25,6 +25,10 @@
 //! большой модели. Все решения детерминированы; случайных изменений
 //! поведения нет.
 
+// Тесты проверяют поведение и паникуют намеренно: `unwrap` в тесте — это
+// утверждение «здесь ошибки быть не может», а не обработка сбоя.
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
+
 pub mod adaptive;
 pub mod composition;
 pub mod corrections;
@@ -112,7 +116,6 @@ impl Memory {
 
 #[cfg(test)]
 mod tests {
-    #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
     use super::*;
 
     #[test]

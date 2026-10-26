@@ -30,6 +30,7 @@ pub enum Phase {
 }
 
 impl Phase {
+    /// Стабильное машинное имя шага (для журнала и IPC).
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Check => "check",
@@ -61,15 +62,20 @@ impl Phase {
 /// Результат шага.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StepResult {
+    /// Шаг завершился успешно.
     Ok,
+    /// Шаг завершился ошибкой.
     Fail,
 }
 
 /// Описание обновления.
 #[derive(Debug, Clone)]
 pub struct Update {
+    /// Версия, которую ожидает обновление.
     pub version: String,
+    /// Путь к скачанному артефакту.
     pub artifact: PathBuf,
+    /// Ожидаемая контрольная сумма артефакта (SHA-256, hex).
     pub expected_sha256: String,
     /// Директория staging (куда раскрывается артефакт).
     pub staging_dir: PathBuf,
@@ -106,11 +112,14 @@ pub trait UpdaterOps {
 /// Движок обновления.
 pub struct Updater<O> {
     ops: O,
+    /// Текущий шаг жизненного цикла.
     pub phase: Phase,
+    /// Причина последней ошибки (если шаг не удался).
     pub last_error: Option<String>,
 }
 
 impl<O: UpdaterOps> Updater<O> {
+    /// Новый движок: начинает с шага `Check`, ошибок нет.
     pub fn new(ops: O) -> Self {
         Self {
             ops,
@@ -193,9 +202,9 @@ impl<O: UpdaterOps> Updater<O> {
 pub(crate) mod test_ops {
     use super::*;
 
-    pub struct FakeOps {
-        pub downloaded: bool,
-    }
+    /// Тестовый интегратор: все шаги выполняются на настоящих файлах в
+    /// temp-каталогах, поэтому проверяется поведение, а не заглушки.
+    pub struct FakeOps;
 
     impl UpdaterOps for FakeOps {
         fn check(&self) -> Result<String, String> {
@@ -251,7 +260,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(tmp.path().join("active")).unwrap();
         let update = make_update(tmp.path());
-        let ops = FakeOps { downloaded: false };
+        let ops = FakeOps;
         let mut updater = Updater::new(ops);
 
         // Прогоняем все шаги до завершения.
@@ -269,7 +278,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(tmp.path().join("active")).unwrap();
         let update = make_update(tmp.path());
-        let mut updater = Updater::new(FakeOps { downloaded: false });
+        let mut updater = Updater::new(FakeOps);
         while updater.step(&update).unwrap() {}
         // После активации имитируем сбой здоровья: уберём маркер.
         std::fs::remove_file(update.active_dir.join("MIGRATED")).unwrap();

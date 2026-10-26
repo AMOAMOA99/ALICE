@@ -18,6 +18,7 @@ alice-voice = { path = "../alice-voice" }
 alice-resources = { path = "../alice-resources" }
 alice-events = { path = "../alice-events" }
 alice-security = { path = "../alice-security" }
+alice-contract = { path = "../alice-contract" }
 base64 = "0.22"
 serde.workspace = true
 serde_json.workspace = true

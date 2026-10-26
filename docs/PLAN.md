@@ -41,6 +41,38 @@
 | Tier-тесты в CI | hermetic unit → contract → live(#[ignore]) → e2e | 2–3 дня | doc-lint тест |
 | Инварианты по cargo metadata | запрет циклов, unsafe в одной точке, rusqlite вне памяти | 1 день | — |
 
+Статус (2026-10-26): все четыре задачи выполнены. Крейт `alice-contract` —
+единственный источник истины: реестр объявлен одним макросом
+(`command_registry!`), из него выводятся `COMMANDS` и `COMMAND_NAMES`, поэтому
+имена и описания не могут разойтись. `SCHEMA_VERSION = 1` объявлена один раз и
+попадает и в TypeScript, и в JSON Schema. Генератор
+`cargo run -p alice-contract --bin generate` пишет
+`apps/electron/src/core-contract.ts` и `docs/contract/schema.json`; флаг
+`--check` в CI падает при расхождении. doc-lint
+(`crates/alice-contract/tests/doc_lint.rs`) сверяет сгенерированные файлы,
+белый список Electron в обе стороны, число команд в `docs/IMPLEMENTATION.md` и
+в тесте паритета. Инварианты
+(`crates/alice-contract/tests/invariants.rs`) читают `cargo metadata` и
+проверяют слои, отсутствие циклов (обход в глубину), «`alice-contract` — лист»,
+`unsafe` только в `alice-platform` (ADR-0008) и SQLite только в
+`alice-memory` / `alice-events`. Диспетчер сверяется с реестром тестами по
+исходнику (`every_registry_command_is_handled`, `no_command_is_handled_outside_the_registry`,
+`command_arguments_match_the_registry`).
+
+CI разделён на уровни (`.github/workflows/ci.yml`): `hermetic` (форматирование,
+clippy с `-D warnings`, модульные тесты и интеграционные тесты без внешних
+зависимостей) → `contract` (реестр, doc-lint, инварианты, `generate --check`,
+паритет через живой процесс ядра, типы Electron, сборка и тесты UI) → `e2e`
+(рабочий стол Windows + Python-воркеры `uiautomation`, дымовой прогон
+Electron) → `live` (модель, Vosk, `#[ignore]`; только `workflow_dispatch`).
+
+Побочно закрыт долг, из-за которого CI не мог быть зелёным: на момент начала
+Фазы 1 `cargo clippy --workspace --all-targets -- -D warnings` давал 109
+ошибок (119 недостающих doc-комментариев, 42 `unwrap`/`expect`, 6 настоящих
+замечаний). Документация дописана, `unwrap`/`expect` разрешены только в
+`#[cfg(test)]` через crate-level атрибут (существующее соглашение проекта),
+настоящие замечания исправлены. Теперь проверка зелёная и потому что-то значит.
+
 ### Фаза 2 — Ресурсы (VRAM-арифметика)
 
 **Цель:** Честное планирование GPU; 9B+TTS умещаются.

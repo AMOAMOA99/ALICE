@@ -346,6 +346,6 @@ mod tests {
             let _ = std::fs::write(directory.join(name), b"x");
         }
         let removed = prune_downloads(1).expect("очистка");
-        assert!(removed.len() >= 1, "лишние файлы должны удаляться");
+        assert!(!removed.is_empty(), "лишние файлы должны удаляться");
     }
 }

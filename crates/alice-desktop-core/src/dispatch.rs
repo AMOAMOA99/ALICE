@@ -1,8 +1,12 @@
 //! Единая диспетчеризация команд ядра.
 //!
-//! Имена команд совпадают с контрактом интерфейса (34 команды). Аргументы —
-//! `camelCase`, как их присылает React. Любая неизвестная команда — явная
-//! ошибка: молчаливых заглушек нет.
+//! Имена команд берутся из реестра [`alice_contract::COMMANDS`] — источника
+//! правды, из которого генерируются TypeScript-контракт Electron и JSON
+//! Schema. Аргументы — `camelCase`, как их присылает React. Любая неизвестная
+//! команда — явная ошибка: молчаливых заглушек нет.
+//!
+//! Состав реестра проверяется тестом паритета: команда, добавленная в
+//! реестр, но не обработанная здесь, ломает сборку.
 
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -12,62 +16,11 @@ use std::sync::Arc;
 use super::*;
 
 /// Полный список команд, которые принимает ядро.
-pub const COMMANDS: &[&str] = &[
-    "system_state",
-    "telemetry",
-    "events",
-    "tasks",
-    "send_command",
-    "synthesize_speech",
-    "transcribe_audio",
-    "stop_speech",
-    "warm_voice",
-    "voice_settings",
-    "set_voice_setting",
-    "memory_entries",
-    "memory_similar",
-    "memory_remember",
-    "memory_forget",
-    "memory_set_entry_disabled",
-    "memory_set_domain",
-    "memory_import_json",
-    "memory_prune",
-    "memory_export_json",
-    "memory_duplicates",
-    "permission_history",
-    "permission_clear",
-    "permission_pending",
-    "permission_answer",
-    "guard_metrics",
-    "guard_classify",
-    "sentinel_history",
-    "sentinel_integrity",
-    "sentinel_defender",
-    "sentinel_policy",
-    "learning_skills",
-    "learning_experiments",
-    "learning_candidates",
-    "evolution_snapshot",
-    "learning_dataset",
-    "learning_skill_transition",
-    "learning_skill_rollback",
-    "learning_rules",
-    "learning_evaluate_rule",
-    "performance_metrics",
-    "learning_record_experiment",
-    "learning_sources",
-    "learning_source_add",
-    "learning_source_remove",
-    "learning_source_set_status",
-    "learning_index_source",
-    "learning_search",
-    "learning_experience",
-    "learning_idle_maintenance",
-    "media_now_playing",
-    "weather",
-    "update_check",
-    "update_install",
-];
+///
+/// Это тот же список, что в реестре контракта: рукописная копия здесь
+/// разъезжалась бы с реестром, и ошибка всплывала бы в интерфейсе как
+/// «неизвестная команда».
+pub const COMMANDS: &[&str] = alice_contract::COMMAND_NAMES;
 
 fn to_json<T: Serialize>(value: T) -> Result<Value, String> {
     serde_json::to_value(value).map_err(|error| format!("Ответ не сериализован: {error}"))
@@ -270,12 +223,151 @@ pub async fn dispatch(desktop: &Arc<Desktop>, command: &str, args: Value) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashSet;
+    use std::collections::{BTreeMap, BTreeSet, HashSet};
+
+    /// Исходник самого диспетчера.
+    ///
+    /// Тест сверяет текст `match` с реестром контракта. Это единственный
+    /// способ проверить, что команда из реестра действительно обработана:
+    /// вызвать её нельзя — половина команд ходит в сеть, пишет на диск или
+    /// трогает голос, а тест должен быть быстрым и безопасным.
+    const SOURCE: &str = include_str!("dispatch.rs");
+
+    /// Имена команд, обработанных в `match`.
+    ///
+    /// Берутся по шаблону `"имя" =>` — такой стиль задан вручную в коде выше,
+    /// и любой другой формат просто не найдётся (тест упадёт).
+    fn handled_commands() -> BTreeSet<String> {
+        let mut found = BTreeSet::new();
+        for line in SOURCE.lines() {
+            let trimmed = line.trim_start();
+            let Some(rest) = trimmed.strip_prefix('"') else {
+                continue;
+            };
+            let Some((name, tail)) = rest.split_once('"') else {
+                continue;
+            };
+            if tail.trim_start().starts_with("=>") {
+                found.insert(name.to_string());
+            }
+        }
+        found
+    }
+
+    /// Текст ветки `match` для одной команды.
+    fn arm_of(command: &str) -> String {
+        let marker = format!("\"{command}\" =>");
+        let start = SOURCE
+            .find(&marker)
+            .unwrap_or_else(|| panic!("в диспетчере нет ветки для команды {command}"));
+        let rest = &SOURCE[start + marker.len()..];
+        // Ветка заканчивается либо на следующей ветке, либо на закрывающей
+        // скобке `match`.
+        let end = rest
+            .find("\n        \"")
+            .or_else(|| rest.find("\n    }"))
+            .unwrap_or(rest.len());
+        rest[..end].to_string()
+    }
+
+    /// Аргументы, читаемые веткой: имя → обязателен ли.
+    ///
+    /// Читаются оба вызова — `arg(&args, "x")` и `opt::<T>(&args, "x")`:
+    /// явный тип параметра в общем случае нужен, чтобы вывести `T`.
+    fn read_arguments(arm: &str) -> BTreeMap<String, bool> {
+        const MARKER: &str = "(&args, \"";
+        let mut result = BTreeMap::new();
+        let mut cursor = 0;
+        while let Some(position) = arm[cursor..].find(MARKER) {
+            let start = cursor + position;
+            let after = &arm[start + MARKER.len()..];
+            let Some((name, tail)) = after.split_once('"') else {
+                break;
+            };
+            // Перед `(&args,` стоит либо `arg(`, либо `opt(`/`opt::<T>(`.
+            // Имя вызова ищется по тексту слева: у `arg` оно стоит вплотную
+            // к скобке, у `opt` — возможно, через turbofish `::<T>`.
+            let head = &arm[..start];
+            let required = head.ends_with("arg") || head.ends_with("arg::");
+            result.insert(name.to_string(), required);
+            cursor = start + MARKER.len() + name.len() + 1;
+            let _ = tail;
+        }
+        result
+    }
+
+    #[test]
+    fn every_registry_command_is_handled() {
+        let handled = handled_commands();
+        for command in alice_contract::COMMANDS {
+            assert!(
+                handled.contains(command.name),
+                "команда «{}» есть в реестре контракта, но не обработана диспетчером",
+                command.name
+            );
+        }
+    }
+
+    #[test]
+    fn no_command_is_handled_outside_the_registry() {
+        let registry: HashSet<&str> = alice_contract::COMMANDS
+            .iter()
+            .map(|command| command.name)
+            .collect();
+        for name in handled_commands() {
+            assert!(
+                registry.contains(name.as_str()),
+                "диспетчер обрабатывает «{name}», которой нет в реестре контракта"
+            );
+        }
+    }
+
+    #[test]
+    fn command_arguments_match_the_registry() {
+        // Ключевая сверка: реестр обещает интерфейсу набор аргументов.
+        // Если диспетчер читает другой набор, интерфейс либо не передаст
+        // нужное, либо передаст лишнее — и ошибка всплывёт в рантайме.
+        for command in alice_contract::COMMANDS {
+            let arm = arm_of(command.name);
+            let read = read_arguments(&arm);
+            let declared: BTreeMap<String, bool> = command
+                .args
+                .iter()
+                .map(|arg| (arg.name.to_string(), arg.required))
+                .collect();
+
+            for (name, required) in &declared {
+                match read.get(name) {
+                    Some(read_required) => assert_eq!(
+                        read_required,
+                        required,
+                        "аргумент «{}.{name}»: реестр говорит {}",
+                        command.name,
+                        if *required {
+                            "обязательный"
+                        } else {
+                            "необязательный"
+                        }
+                    ),
+                    None => panic!(
+                        "диспетчер не читает аргумент «{}.{name}», который есть в реестре",
+                        command.name
+                    ),
+                }
+            }
+            for name in read.keys() {
+                assert!(
+                    declared.contains_key(name),
+                    "диспетчер читает аргумент «{}.{name}», которого нет в реестре",
+                    command.name
+                );
+            }
+        }
+    }
 
     #[test]
     fn commands_match_the_interface_contract() {
         let unique: HashSet<&str> = COMMANDS.iter().copied().collect();
-        assert_eq!(COMMANDS.len(), 54, "контракт — 54 команды");
         assert_eq!(unique.len(), COMMANDS.len(), "имена не повторяются");
         for name in [
             "system_state",

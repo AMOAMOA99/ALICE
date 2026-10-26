@@ -10,12 +10,16 @@ use crate::evaluation::ControlCase;
 /// Тестовый набор: открытый или скрытый (hidden не попадает в обучение).
 #[derive(Debug, Clone)]
 pub struct TestSuite {
+    /// Идентификатор набора.
     pub id: String,
+    /// Скрытый набор: его примеры не попадают в обучение.
     pub hidden: bool,
+    /// Контрольные примеры набора.
     pub cases: Vec<ControlCase>,
 }
 
 impl TestSuite {
+    /// Открытый набор: может использоваться в обучении.
     pub fn open(id: impl Into<String>, cases: Vec<ControlCase>) -> Self {
         Self {
             id: id.into(),
@@ -24,6 +28,7 @@ impl TestSuite {
         }
     }
 
+    /// Скрытый набор: держится отдельно от обучающих данных.
     pub fn hidden(id: impl Into<String>, cases: Vec<ControlCase>) -> Self {
         Self {
             id: id.into(),
@@ -36,10 +41,15 @@ impl TestSuite {
 /// Результат прогона набора.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunMetrics {
+    /// Сколько примеров было в наборе.
     pub total: usize,
+    /// Сколько примеров совпало с ожидаемым ответом.
     pub passed: usize,
+    /// Доля совпавших (0..=1).
     pub accuracy: f64,
+    /// Средняя задержка ответа, мс.
     pub avg_latency_ms: f64,
+    /// Доля ошибок (0..=1), дополнение к `accuracy`.
     pub error_rate: f64,
 }
 
@@ -70,18 +80,26 @@ pub fn run_suite(suite: &TestSuite, executor: &Executor) -> RunMetrics {
 /// Вердикт сравнения базовой и кандидатской версии.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
+    /// Кандидат воспроизводимо лучше базовой версии.
     Accepted,
+    /// Кандидат не дал выигрыша или ухудшил результат.
     Rejected,
+    /// Данных недостаточно для решения.
     Pending,
 }
 
 /// Отчёт о сравнении.
 #[derive(Debug, Clone)]
 pub struct ComparisonReport {
+    /// Набор, на котором сравнивали.
     pub suite: String,
+    /// Метрики базовой версии.
     pub baseline: RunMetrics,
+    /// Метрики кандидата.
     pub candidate: RunMetrics,
+    /// Вердикт сравнения.
     pub verdict: Verdict,
+    /// Пояснение к вердикту (в том числе причина `Pending`).
     pub note: String,
 }
 

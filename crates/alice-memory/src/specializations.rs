@@ -20,17 +20,22 @@ pub enum SpecializationStatus {
 /// Специализация.
 #[derive(Debug, Clone)]
 pub struct Specialization {
+    /// Идентификатор специализации.
     pub id: String,
+    /// Название для пользователя.
     pub title: String,
     /// Назначение.
     pub purpose: String,
     /// Необходимые навыки.
     pub required_skills: Vec<String>,
+    /// Текущий статус.
     pub status: SpecializationStatus,
+    /// Версия описания: меняется при пересмотре состава навыков.
     pub version: u32,
 }
 
 impl Specialization {
+    /// Предложить специализацию: статус `Proposed`, версия 1.
     pub fn propose(
         id: impl Into<String>,
         title: impl Into<String>,
@@ -84,7 +89,9 @@ impl Default for SpecializationParams {
 /// Реестр специализаций.
 #[derive(Debug, Clone)]
 pub struct SpecializationRegistry {
+    /// Все известные специализации.
     pub items: Vec<Specialization>,
+    /// Параметры предложения.
     pub params: SpecializationParams,
 }
 
@@ -95,6 +102,7 @@ impl Default for SpecializationRegistry {
 }
 
 impl SpecializationRegistry {
+    /// Пустой реестр с заданными параметрами.
     pub fn new(params: SpecializationParams) -> Self {
         Self {
             items: Vec::new(),
@@ -102,6 +110,10 @@ impl SpecializationRegistry {
         }
     }
 
+    /// Добавить специализацию; дубликат по `id` отклоняется.
+    ///
+    /// # Errors
+    /// Специализация с таким `id` уже зарегистрирована.
     pub fn add(&mut self, spec: Specialization) -> Result<(), String> {
         if self.items.iter().any(|s| s.id == spec.id) {
             return Err(format!("специализация уже есть: {}", spec.id));
@@ -110,6 +122,10 @@ impl SpecializationRegistry {
         Ok(())
     }
 
+    /// Перевести специализацию в статус `Retired`.
+    ///
+    /// # Errors
+    /// Специализации с таким `id` нет.
     pub fn retire(&mut self, id: &str) -> Result<(), String> {
         let item = self
             .items

@@ -24,6 +24,7 @@ pub enum AvailabilityAspect {
 }
 
 impl AvailabilityAspect {
+    /// Стабильное машинное имя направления (для IPC и журнала).
     pub fn as_str(self) -> &'static str {
         match self {
             Self::UiResponsive => "ui_responsive",
@@ -51,20 +52,25 @@ pub enum AvailabilityStatus {
 /// Наблюдение по направлению.
 #[derive(Debug, Clone)]
 pub struct AvailabilitySample {
+    /// Направление, к которому относится наблюдение.
     pub aspect: AvailabilityAspect,
+    /// Состояние на момент наблюдения.
     pub status: AvailabilityStatus,
     /// Краткое пояснение (причина).
     pub note: String,
+    /// Время наблюдения, мс от эпохи.
     pub at_ms: u64,
 }
 
 /// Монитор доступности.
 #[derive(Debug, Clone, Default)]
 pub struct AvailabilityMonitor {
+    /// История наблюдений в порядке поступления.
     pub samples: Vec<AvailabilitySample>,
 }
 
 impl AvailabilityMonitor {
+    /// Пустой монитор: наблюдений нет, всё считается недоступным.
     pub fn new() -> Self {
         Self::default()
     }
@@ -126,6 +132,7 @@ impl AvailabilityMonitor {
     }
 }
 
+/// Текущее время, мс от эпохи (`0`, если часы сбиты).
 pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

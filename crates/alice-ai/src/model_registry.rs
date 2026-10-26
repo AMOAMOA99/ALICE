@@ -8,23 +8,31 @@ use std::collections::BTreeMap;
 /// Класс сложности задачи.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum TaskClass {
+    /// Тривиальная задача: короткий ответ, без инструментов.
     Trivial,
+    /// Действие: выбор и вызов инструмента.
     Action,
+    /// Сложная задача: планирование на несколько шагов.
     Hard,
 }
 
 /// Роль модели.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModelRole {
+    /// Быстрая модель для рутины и классификации.
     Fast,
+    /// Основная рабочая модель.
     Workhorse,
+    /// Тяжёлая модель для сложных задач.
     Heavy,
 }
 
 /// Измеренный профиль модели.
 #[derive(Debug, Clone)]
 pub struct ModelProfile {
+    /// Идентификатор модели (имя файла или алиас провайдера).
     pub id: String,
+    /// Роль в маршрутизации.
     pub role: ModelRole,
     /// Число успешных попыток по классу.
     pub successes: BTreeMap<TaskClass, u64>,
@@ -35,6 +43,7 @@ pub struct ModelProfile {
 }
 
 impl ModelProfile {
+    /// Профиль без измерений: попыток нет, TTFT неизвестен.
     pub fn new(id: impl Into<String>, role: ModelRole) -> Self {
         Self {
             id: id.into(),
@@ -67,10 +76,15 @@ impl ModelProfile {
 /// Реестр моделей и выбор исполнителя.
 #[derive(Debug, Clone, Default)]
 pub struct ModelRegistry {
+    /// Профили моделей по идентификатору.
     pub models: BTreeMap<String, ModelProfile>,
 }
 
 impl ModelRegistry {
+    /// Зарегистрировать модель; дубликат по `id` отклоняется.
+    ///
+    /// # Errors
+    /// Модель с таким `id` уже зарегистрирована.
     pub fn register(&mut self, profile: ModelProfile) -> Result<(), String> {
         if self.models.contains_key(&profile.id) {
             return Err(format!("модель уже зарегистрирована: {}", profile.id));

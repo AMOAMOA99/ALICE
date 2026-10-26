@@ -8,9 +8,9 @@
 use crate::catalog::ModelSpec;
 use crate::error::{AiError, Result};
 use crate::gguf::{self, GgufInfo};
-use crate::job::ModelJob;
 use crate::openai::OpenAiCompatProvider;
 use crate::provider::AiProvider;
+use alice_platform::job::ModelJob;
 use alice_resources::{ComponentBudget, LaunchPlan, Precision, ResourceManager, SystemSnapshot};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -428,7 +428,7 @@ impl LlamaServer {
 
         let port = free_port()?;
         let context = context_limit(spec);
-        let threads = optimal_threads(snapshot.logical_cpus as usize);
+        let threads = optimal_threads(snapshot.logical_cpus);
         let large = spec.parameters_b >= LARGE_MODEL_THRESHOLD_B;
 
         // Метаданные модели: число слоёв (для `-ngl`) и словарь (для draft).
@@ -648,12 +648,10 @@ fn context_limit(spec: &ModelSpec) -> usize {
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .filter(|value| *value >= 2048)
-        .unwrap_or_else(|| {
-            if spec.parameters_b >= LARGE_MODEL_THRESHOLD_B {
-                LARGE_MODEL_CONTEXT_CAP
-            } else {
-                DEFAULT_CONTEXT_CAP
-            }
+        .unwrap_or(if spec.parameters_b >= LARGE_MODEL_THRESHOLD_B {
+            LARGE_MODEL_CONTEXT_CAP
+        } else {
+            DEFAULT_CONTEXT_CAP
         });
     spec.context.min(cap)
 }

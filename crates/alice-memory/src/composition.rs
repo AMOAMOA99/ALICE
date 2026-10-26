@@ -7,11 +7,14 @@ use std::collections::BTreeMap;
 /// Один шаг действия (инструмент + нормализованная сигнатура аргументов).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ActionStep {
+    /// Имя инструмента.
     pub tool: String,
+    /// Нормализованная сигнатура аргументов (без значений, меняющихся от запуска).
     pub signature: String,
 }
 
 impl ActionStep {
+    /// Создать шаг из имени инструмента и сигнатуры аргументов.
     pub fn new(tool: impl Into<String>, signature: impl Into<String>) -> Self {
         Self {
             tool: tool.into(),
@@ -25,6 +28,7 @@ impl ActionStep {
 pub struct CompositeCandidate {
     /// Стабильный id (по сигнатуре последовательности).
     pub id: String,
+    /// Шаги последовательности в порядке выполнения.
     pub steps: Vec<ActionStep>,
     /// Сколько раз успешно повторена.
     pub occurrences: u64,
@@ -54,6 +58,7 @@ impl Default for CompositionParams {
 /// Накопитель последовательностей и генератор кандидатов.
 #[derive(Debug, Clone)]
 pub struct Composer {
+    /// Правила предложения.
     pub params: CompositionParams,
     counts: BTreeMap<Vec<ActionStep>, u64>,
 }
@@ -65,6 +70,7 @@ impl Default for Composer {
 }
 
 impl Composer {
+    /// Накопитель с заданными правилами; наблюдений пока нет.
     pub fn new(params: CompositionParams) -> Self {
         Self {
             params,

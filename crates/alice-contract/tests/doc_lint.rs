@@ -1,0 +1,174 @@
+//! Сверка документации и артефактов с реестром контракта (Фаза 1).
+//!
+//! # Зачем
+//!
+//! Раньше число команд дублировалось в четырёх местах: в диспетчере, в
+//! TypeScript-контракте, в тесте паритета и — текстом — в документации.
+//! Добавление команды забывали в одном из них, и расхождение всплывало
+//! поздно: в интерфейсе как «неизвестная команда», в документации — как
+//! неверное число.
+//!
+//! Теперь число считается один раз, а этот тест проверяет, что всё
+//! остальное ему соответствует:
+//!
+//! * сгенерированные TS-контракт и JSON Schema совпадают с реестром;
+//! * числа в документации равны числу команд;
+//! * белый список Electron содержит ровно те же команды.
+//!
+//! # Что чинить при падении
+//!
+//! ```text
+//! cargo run -p alice-contract --bin generate
+//! ```
+//!
+//! и обновить числа в `docs/IMPLEMENTATION.md`.
+
+// Сверка артефактов — тест: паника с точным сообщением и есть его результат.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::path::{Path, PathBuf};
+
+use alice_contract::{json_schema, typescript_contract, COMMANDS, COMMAND_NAMES};
+
+/// Корень репозитория.
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("корень репозитория")
+        .to_path_buf()
+}
+
+/// Прочитать файл репозитория.
+fn read(relative: &str) -> String {
+    let path = repo_root().join(relative);
+    std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("не удалось прочитать {}: {error}", path.display()))
+}
+
+#[test]
+fn generated_typescript_contract_is_up_to_date() {
+    let expected = typescript_contract();
+    let actual = read("apps/electron/src/core-contract.ts");
+    assert_eq!(
+        actual, expected,
+        "TS-контракт разошёлся с реестром. Пересоберите: cargo run -p alice-contract --bin generate"
+    );
+}
+
+#[test]
+fn generated_json_schema_is_up_to_date() {
+    let expected = format!(
+        "{}\n",
+        serde_json::to_string_pretty(&json_schema()).expect("схема сериализуется")
+    );
+    let actual = read("docs/contract/schema.json");
+    assert_eq!(
+        actual, expected,
+        "JSON Schema разошёлся с реестром. Пересоберите: cargo run -p alice-contract --bin generate"
+    );
+}
+
+#[test]
+fn electron_whitelist_matches_the_registry() {
+    let ts = read("apps/electron/src/core-contract.ts");
+    for name in COMMAND_NAMES {
+        assert!(
+            ts.contains(&format!("  \"{name}\",")),
+            "в белом списке Electron нет команды {name}"
+        );
+    }
+    // Обратная проверка: в списке нет команд, которых нет в реестре.
+    let block = ts
+        .split("export const COMMANDS")
+        .nth(1)
+        .and_then(|rest| rest.split("]);").next())
+        .expect("блок COMMANDS в TS-контракте");
+    let listed: Vec<&str> = block
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix('"'))
+        .filter_map(|line| line.split('"').next())
+        .collect();
+    assert_eq!(
+        listed.len(),
+        COMMANDS.len(),
+        "в белом списке Electron {} команд, в реестре {}",
+        listed.len(),
+        COMMANDS.len()
+    );
+}
+
+#[test]
+fn documentation_mentions_the_real_command_count() {
+    // Число команд в тексте документации — такой же дубль, как и список
+    // имён. Проверяем ключевые места, где оно названо прямо.
+    let implementation = read("docs/IMPLEMENTATION.md");
+    let count = COMMANDS.len();
+    let expected = format!("{count} команды");
+    assert!(
+        implementation.contains(&expected),
+        "в docs/IMPLEMENTATION.md нет «{expected}»: обновите число команд"
+    );
+    // Старое число должно исчезнуть — иначе в тексте две разные цифры.
+    for stale in ["52 команды", "53 команды", "55 команды"] {
+        assert!(
+            !implementation.contains(stale),
+            "в docs/IMPLEMENTATION.md осталось устаревшее «{stale}»"
+        );
+    }
+}
+
+#[test]
+fn parity_test_and_registry_agree() {
+    // Тест паритета в `apps/core-daemon` сверяет число команд с числом,
+    // объявленным в самом тесте. Оно должно совпадать с реестром.
+    let parity = read("apps/core-daemon/tests/parity.rs");
+    let count = COMMANDS.len();
+    assert!(
+        parity.contains(&format!("{count} команд")),
+        "в apps/core-daemon/tests/parity.rs нет числа {count} команд"
+    );
+}
+
+#[test]
+fn schema_version_is_declared_everywhere() {
+    // Версия схемы показывается в интерфейсе: расхождение версий значит,
+    // что оболочка и ядро говорят о разных форматах ответа.
+    let ts = read("apps/electron/src/core-contract.ts");
+    assert!(
+        ts.contains(&format!(
+            "export const SCHEMA_VERSION = {}",
+            alice_contract::SCHEMA_VERSION
+        )),
+        "в TS-контракте нет версии схемы"
+    );
+    let schema = read("docs/contract/schema.json");
+    assert!(
+        schema.contains(&format!(
+            "\"x-schema-version\": {}",
+            alice_contract::SCHEMA_VERSION
+        )),
+        "в JSON Schema нет версии схемы"
+    );
+}
+
+#[test]
+fn generated_typescript_has_balanced_generics() {
+    // Генератор собирает типы строками, поэтому лишняя `>` не видна ни
+    // компилятору Rust, ни сверке текста: файл «совпадает с реестром», но
+    // TypeScript его не разбирает. Именно так в `CommandArgTypes` появилась
+    // пятая `>` при четырёх ожидаемых.
+    //
+    // Настоящая проверка синтаксиса — `npm run typecheck` в Electron (уровень
+    // `contract` в CI). Здесь дешёвый страж, который ловит опечатку сразу и
+    // без Node: в сгенерированном файле нет операторов сравнения, поэтому
+    // `<` и `>` встречаются только как скобки обобщений.
+    let ts = read("apps/electron/src/core-contract.ts");
+    let open = ts.matches('<').count();
+    let close = ts.matches('>').count();
+    assert_eq!(
+        open, close,
+        "в TS-контракте {open} открывающих `<` и {close} закрывающих `>` — \
+         генератор выдал несбалансированный тип"
+    );
+}
