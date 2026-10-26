@@ -565,6 +565,40 @@ Defender: `sentinel_defender` вызывает PowerShell `Get-MpComputerStatus`
 - Admission control в `synthesize_speech`: бюджет TTS + свободная VRAM
   (общая − занятая), `mark_running`/`mark_stopped`.
 - `MetricsLedger`: до 512 точек, категории startup/idle/voice/model/multi-task.
+- `VramArbiter` (`alice-resources/src/arbiter.rs`, Фаза 2): RAII-лизы поверх
+  собственных держателей VRAM, отдельно от `external_used` (чужие процессы).
+  Приоритеты `Background < Voice < Interactive`; вытесняется только строго
+  низший приоритет, порядок — низший приоритет, затем самый старый. Отказ не
+  вытесняет никого; чужие процессы не убиваются, их имена возвращаются в
+  `Lease::evicted()`.
+
+### 9.1. KV-кэш: тип квантования и оценка VRAM (Фаза 2)
+
+`alice-ai/src/kv_cache.rs` — политика типа KV-кэша и арифметика памяти.
+
+- Типы: `f16` (64 Б на 32 элемента), `q8_0` (34 Б), `q4_0` (18 Б). Размеры
+  блоков — из `ggml-common.h` (`block_q8_0` = `ggml_half` + `QK8_0`,
+  `block_q4_0` = `ggml_half` + `QK4_0 / 2`, `QK8_0 = QK4_0 = 32`).
+- Геометрия читается из GGUF: `{arch}.attention.head_count_kv`,
+  `{arch}.attention.head_count`, `{arch}.embedding_length`,
+  `{arch}.attention.key_length` (иначе `embedding_length / head_count`).
+  Нет данных — `kv_geometry = None`, оценка равна нулю, а не «среднему».
+- Оценка: `2 × слоёв × row_bytes(kv_heads × head_dim) × контекст`. Сверена с
+  внешним замером Qwen3-8B на 32k: 4,50 / 2,39 / 1,27 ГиБ — совпадение до
+  второго знака.
+- Политика: `ALICE_LLM_KV_CACHE` (строгий разбор, неизвестное значение —
+  ошибка) → `q8_0` для моделей от 7 млрд → `f16`. `q4_0` только явно.
+- Три ограничения llama.cpp, которые политика соблюдает: квантованный V-кэш
+  требует `--flash-attn on`; `head_dim` должен делиться на 32 (иначе явная
+  просьба — ошибка, а значение по умолчанию откатывается на `f16`); типы K и V
+  всегда одинаковы (MLA-модели иных не допускают).
+- **Флага `--kv-cache-dtype` в llama.cpp не существует** — проверены ~50
+  тегов от b1317 до b9999 и master. Передаются `--cache-type-k` /
+  `--cache-type-v`.
+- Проверка вживую — `services/voice/bench_kv_cache.py`: сверяет
+  `KV buffer size = N MiB` из лога llama-server с аналитической оценкой и
+  печатает расхождение в процентах. Без запуска модели оценку показывает
+  `cargo run -p alice-ai --example gguf_probe -- --context 4096 <файл.gguf>`.
 
 ## 10. Безопасность
 

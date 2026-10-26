@@ -8,6 +8,7 @@
 use crate::catalog::ModelSpec;
 use crate::error::{AiError, Result};
 use crate::gguf::{self, GgufInfo};
+use crate::kv_cache;
 use crate::openai::OpenAiCompatProvider;
 use crate::provider::AiProvider;
 use alice_platform::job::ModelJob;
@@ -434,6 +435,24 @@ impl LlamaServer {
         // Метаданные модели: число слоёв (для `-ngl`) и словарь (для draft).
         let model_info = read_model_info(&model_path);
 
+        // План KV-кэша: тип квантования, флаги llama.cpp и оценка памяти.
+        // Тип задаётся политикой (`kv_cache`), а не зашит в код: по умолчанию
+        // q8_0 для крупных моделей, а q4_0 — только по явному указанию
+        // ALICE_LLM_KV_CACHE, потому что он экономит VRAM ценой качества.
+        let kv_override = std::env::var(kv_cache::KV_CACHE_ENV).ok();
+        let kv_plan = kv_cache::plan(
+            spec.parameters_b,
+            model_info.as_ref().and_then(|info| info.kv_geometry),
+            context,
+            kv_override.as_deref(),
+        )
+        .map_err(|reason| {
+            AiError::unavailable(
+                format!("KV-кэш модели '{}'", spec.id),
+                format!("выбор типа квантования не удался: {reason}"),
+            )
+        })?;
+
         // Размещение по слоям: сколько VRAM реально свободно сейчас.
         let offload = plan_offload(spec, model_info.as_ref(), snapshot);
         let use_gpu = offload.gpu_layers > 0;
@@ -464,16 +483,23 @@ impl LlamaServer {
 
         // Flash Attention: радикально снижает VRAM для KV-кэша больших моделей
         // и ускоряет prompt processing.
-        if spec.parameters_b >= 4.0 {
+        //
+        // Включается при двух условиях: крупная модель (ради памяти) либо
+        // квантованный KV-кэш (без него llama.cpp вообще не создаст
+        // контекст: «quantized V cache requires flash_attn to be enabled»).
+        if spec.parameters_b >= 4.0 || kv_plan.requires_flash_attention {
             command.arg("--flash-attn").arg("on");
         }
 
-        // KV-кэш в q8_0: вдвое меньше памяти, чем f16, при незаметной потере
-        // качества. Для 9B это ~0,5 ГиБ экономии VRAM — ровно столько, сколько
-        // нужно, чтобы модель влезла рядом с локальным TTS.
-        if large {
-            command.arg("--cache-type-k").arg("q8_0");
-            command.arg("--cache-type-v").arg("q8_0");
+        // KV-кэш: тип выбирается по политике (`kv_cache`), а не жёстко
+        // зашит в код. По умолчанию q8_0 для крупных моделей, f16 для
+        // мелких; q4_0 — только по явному указанию ALICE_LLM_KV_CACHE.
+        //
+        // Флаги именно `--cache-type-k` / `--cache-type-v`: общего флага
+        // `--kv-cache-dtype` в llama.cpp не существует, и сервер с ним
+        // не стартует.
+        for (flag, value) in kv_plan.args() {
+            command.arg(flag).arg(value);
         }
 
         // mlock: не давать ОС выгружать веса модели на диск (важно для 8B+).
@@ -481,8 +507,6 @@ impl LlamaServer {
             command.arg("--mlock");
         }
 
-        // Speculative decoding: маленькая модель (draft) генерирует токены-кандидаты,
-        // большая проверяет пачками. Ускоряет 8B/9B при том же качестве.
         // Speculative decoding: маленькая модель (draft) генерирует токены-кандидаты,
         // большая проверяет пачками.
         //
@@ -640,7 +664,11 @@ const DEFAULT_CONTEXT_CAP: usize = 8192;
 const LARGE_MODEL_CONTEXT_CAP: usize = 4096;
 
 /// Порог «большой» модели, для которого меняются параметры запуска.
-const LARGE_MODEL_THRESHOLD_B: f32 = 7.0;
+///
+/// Единственный источник истины — [`kv_cache::QUANTIZED_THRESHOLD_B`]: и
+/// потолок контекста, и `--mlock`, и квантование KV-кэша включаются для
+/// одних и тех же моделей. Два разных порога разъехались бы молча.
+const LARGE_MODEL_THRESHOLD_B: f32 = kv_cache::QUANTIZED_THRESHOLD_B;
 
 /// Контекст модели с учётом потолка (`ALICE_LLM_CONTEXT` переопределяет).
 fn context_limit(spec: &ModelSpec) -> usize {
@@ -853,6 +881,7 @@ mod tests {
             block_count: layers,
             vocab_size: Some(248_320),
             metadata_pairs: 100,
+            kv_geometry: None,
         }
     }
 
@@ -934,6 +963,57 @@ mod tests {
         let snap = snapshot_with_used(12 * 1024 * 1024 * 1024, 11 * 1024 * 1024 * 1024);
         let plan = plan_offload(&spec, Some(&info_with_layers(32)), &snap);
         assert_eq!(plan.gpu_layers, 0);
+    }
+
+    /// Порог «большой модели» один на всё: потолок контекста, `--mlock` и
+    /// квантование KV-кэша должны включаться для одних и тех же моделей.
+    #[test]
+    fn large_model_threshold_is_shared_with_the_kv_cache_policy() {
+        assert_eq!(LARGE_MODEL_THRESHOLD_B, kv_cache::QUANTIZED_THRESHOLD_B);
+        // На пороге и выше — уже «большая»: 7B получает и q8_0, и потолок 4k.
+        assert_eq!(
+            kv_cache::choose_dtype(LARGE_MODEL_THRESHOLD_B, None),
+            Ok(kv_cache::KvCacheDtype::Q8_0)
+        );
+        assert_eq!(
+            kv_cache::choose_dtype(LARGE_MODEL_THRESHOLD_B - 0.1, None),
+            Ok(kv_cache::KvCacheDtype::F16)
+        );
+    }
+
+    /// Запуск крупной модели обязан получить флаги, которые llama.cpp
+    /// действительно понимает, и Flash Attention вместе с ними.
+    #[test]
+    fn large_model_launch_args_are_valid_for_llama_cpp() {
+        let spec = find("qwen3.5-9b-instruct-q4").expect("модель");
+        let geometry = crate::gguf::KvGeometry {
+            layers: 32,
+            kv_heads: 8,
+            head_dim: 128,
+        };
+        let plan = kv_cache::plan(
+            spec.parameters_b,
+            Some(geometry),
+            context_limit(&spec),
+            None,
+        )
+        .expect("план");
+
+        // Квантованный V-кэш без Flash Attention llama.cpp не запустит.
+        assert!(plan.requires_flash_attention, "нужен flash-attn");
+        assert!(
+            spec.parameters_b >= 4.0,
+            "флаг --flash-attn ставится и по этому условию"
+        );
+
+        let args = plan.args();
+        assert_eq!(args.len(), 2, "K и V задаются отдельными флагами");
+        for (flag, _) in &args {
+            assert!(
+                *flag == "--cache-type-k" || *flag == "--cache-type-v",
+                "llama.cpp не знает флага {flag}"
+            );
+        }
     }
 
     #[test]

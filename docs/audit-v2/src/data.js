@@ -251,7 +251,7 @@ export const featuresToAdopt = [
 export const modelOptimizations = [
   { tech: "Маршрутизация по сложности (tiering)", current: "AiRouter есть, но 9B используется широко", action: "Простые команды → 4B/1.5B, 9B — только для сложных диалогов/планирования. Классификатор сложности.", effect: "VRAM и латентность на 80 % простых запросов; 9B выгружается, когда не нужна", prio: "P0" },
   { tech: "Speculative decoding (диагностика)", current: "4B-драфт выключен: прироста нет (39,4 vs 38,5–40,3 ток/с)", action: "См. отдельную карточку ниже — проверить токенизатор, длину драфта, температуру", effect: "Если не чинится — честно выключить и не тратить VRAM на драфт", prio: "P1" },
-  { tech: "Квантование KV-кэша", current: "KV q8_0", action: "Попробовать KV q4_0 (llama.cpp `--kv-cache-dtype q4_0`)", effect: "Освобождает ~1–1,5 ГБ VRAM — критично для сосуществования 9B + TTS", prio: "P0" },
+  { tech: "Квантование KV-кэша", current: "KV q8_0 (по умолчанию); q4_0 через ALICE_LLM_KV_CACHE", action: "Флаги llama.cpp — `--cache-type-k q4_0 --cache-type-v q4_0` (флага `--kv-cache-dtype` не существует), обязателен `--flash-attn on`", effect: "При контексте 4096 освобождает ~144 МиБ, а не 1–1,5 ГБ: те цифры верны для 32k. Цена — ~1 % перплексии", prio: "P2" },
   { tech: "Квантование TTS", current: "RTF 0,93 на быстром цикле, VRAM 4,9 ГБ", action: "int8/ONNX-экспорт Qwen3-TTS; стриминг чанков уже частично есть", effect: "VRAM TTS ~4,9 → ~2,5 ГБ; 9B+TTS умещаются параллельно", prio: "P1" },
   { tech: "Prefix caching", current: "Плейбуки и RAG дописываются в system → инвалидируют KV-префикс", action: "Стабильный префикс первым; промпт-кэш по префиксу (llama.cpp кэширует KV автоматически)", effect: "TTFT стабилен при RAG/плейбуках (сейчас 132 мс замерены без RAG)", prio: "P0" },
   { tech: "STT: faster-whisper резидентный", current: "Vosk 0,69 с; whisper 1,52 с + 1,52 с загрузка (CPU)", action: "Докладка cublas64_12.dll + int8 + резидентный воркер (гейт D5)", effect: "Качество выше (пунктуация), ~0,3–0,5 с на фразу", prio: "P1" },
@@ -601,7 +601,7 @@ export const detailedPlan = {
       exit: "VramArbiter с лизами; состояния cold/warm/loaded в system_state.",
       tasks: [
         { title: "ResourceLease + VramArbiter", desc: "RAII-лизи; приоритеты interactive>voice>background; вытеснение", est: "3–4 дня", deps: ["Крейт alice-contract"] },
-        { title: "KV-кэш q4_0", desc: "llama.cpp --kv-cache-dtype q4_0; замер VRAM", est: "0.5 дня", deps: [] },
+        { title: "KV-кэш q4_0", desc: "llama.cpp --cache-type-k/-v q4_0 (не --kv-cache-dtype: такого флага нет) + --flash-attn on; замер VRAM через services/voice/bench_kv_cache.py", est: "0.5 дня", deps: [] },
         { title: "Маршрутизация 4B/1.5B", desc: "классификатор сложности; 9B остаётся основной", est: "2–3 дня", deps: ["VramArbiter"] },
         { title: "Переписать критерий этапа 15", desc: "«параллельно TTS+LLM+CV» → «последовательный режим + измеренная деградация»", est: "0.5 дня", deps: [] },
       ],

@@ -24,6 +24,7 @@ pub mod catalog;
 pub mod context;
 pub mod error;
 pub mod gguf;
+pub mod kv_cache;
 pub mod local;
 pub mod message;
 pub mod model_registry;
@@ -36,6 +37,11 @@ pub mod tools;
 pub use catalog::{builtin_catalog, find as find_model, ModelSpec, Rating};
 pub use context::{fit, ContextBudget, Fitted};
 pub use error::{AiError, Result};
+pub use gguf::{GgufInfo, KvGeometry};
+pub use kv_cache::{
+    choose_dtype, estimate, estimate_bytes, plan as plan_kv_cache, KvCacheDtype, KvCacheEstimate,
+    KvCachePlan, KV_CACHE_ENV,
+};
 pub use local::{
     default_root, stop_stale_servers, LlamaServer, LocalRuntime, MODELS_ENV, SERVER_ENV,
 };

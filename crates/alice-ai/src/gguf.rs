@@ -28,6 +28,10 @@ pub struct GgufInfo {
     pub vocab_size: Option<u32>,
     /// Число пар метаданных.
     pub metadata_pairs: u64,
+    /// Геометрия KV-кэша: число KV-голов и размерность головы.
+    ///
+    /// Нужна, чтобы оценить занимаемый VRAM честно, а не «по среднему».
+    pub kv_geometry: Option<KvGeometry>,
 }
 
 impl GgufInfo {
@@ -44,6 +48,17 @@ impl GgufInfo {
             _ => true,
         }
     }
+}
+
+/// Геометрия KV-кэша, прочитанная из метаданных GGUF.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KvGeometry {
+    /// Число слоёв (блоков) модели.
+    pub layers: u32,
+    /// Число голов KV (меньше числа голов внимания при GQA).
+    pub kv_heads: u32,
+    /// Размерность одной головы.
+    pub head_dim: u32,
 }
 
 /// Ошибка чтения GGUF.
@@ -142,16 +157,68 @@ pub fn read_gguf_info(path: &Path) -> Result<GgufInfo, GgufError> {
         }
     });
 
+    let block_count = if max_block >= 0 {
+        max_block as u32 + 1
+    } else {
+        0
+    };
+    let kv_geometry = read_kv_geometry(&metadata, &architecture, block_count);
+
     Ok(GgufInfo {
         architecture,
-        block_count: if max_block >= 0 {
-            max_block as u32 + 1
-        } else {
-            0
-        },
+        block_count,
         vocab_size,
         metadata_pairs: metadata_count,
+        kv_geometry,
     })
+}
+
+/// Прочитать геометрию KV-кэша из метаданных.
+///
+/// Ключи зависят от архитектуры и пишутся с её префиксом:
+/// `qwen3.attention.head_count_kv`, `qwen3.attention.head_count`,
+/// `qwen3.embedding_length`. Размерность головы берётся из
+/// `attention.key_length`, если он объявлен, иначе считается как
+/// `embedding_length / head_count`.
+///
+/// Если хотя бы одного из этих чисел нет, геометрия неизвестна: выдумывать
+/// её по «типичной GQA-конфигурации» значило бы считать VRAM по вранью.
+fn read_kv_geometry(
+    metadata: &BTreeMap<String, MetaValue>,
+    architecture: &str,
+    block_count: u32,
+) -> Option<KvGeometry> {
+    if architecture.is_empty() {
+        return None;
+    }
+    let kv_heads = read_u32_meta(metadata, &format!("{architecture}.attention.head_count_kv"))?;
+    let head_count = read_u32_meta(metadata, &format!("{architecture}.attention.head_count"))?;
+    let embedding_length = read_u32_meta(metadata, &format!("{architecture}.embedding_length"))?;
+    // Размерность головы: явный `attention.key_length`, иначе —
+    // `embedding_length / head_count`. Нулевое число голов даёт `None`
+    // (деления на ноль нет), и геометрия остаётся неизвестной.
+    let head_dim = read_u32_meta(metadata, &format!("{architecture}.attention.key_length"))
+        .or_else(|| embedding_length.checked_div(head_count))?;
+
+    if kv_heads == 0 || head_dim == 0 || block_count == 0 {
+        return None;
+    }
+    Some(KvGeometry {
+        layers: block_count,
+        kv_heads,
+        head_dim,
+    })
+}
+
+/// Прочитать беззнаковое 32-битное значение метаданных по ключу.
+fn read_u32_meta(metadata: &BTreeMap<String, MetaValue>, key: &str) -> Option<u32> {
+    match metadata.get(key) {
+        Some(MetaValue::U32(value)) => Some(*value),
+        Some(MetaValue::U64(value)) => Some(*value as u32),
+        Some(MetaValue::I32(value)) if *value >= 0 => Some(*value as u32),
+        Some(MetaValue::I64(value)) if *value >= 0 => Some(*value as u32),
+        _ => None,
+    }
 }
 
 /// Значение метаданных GGUF.
@@ -392,6 +459,75 @@ fn write_test_gguf_with_huge_string(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Записать GGUF с архитектурой, словарём, геометрией KV и слоями.
+///
+/// Нужен тестам чтения метаданных: без настоящих ключей
+/// `attention.head_count_kv` геометрия KV была бы «неизвестна», и оценка
+/// VRAM молча обнулилась бы.
+#[cfg(test)]
+fn write_test_gguf_with_kv(
+    path: &Path,
+    architecture: &str,
+    blocks: u32,
+    vocab: u32,
+    kv_heads: u32,
+    head_count: u32,
+    embedding_length: u32,
+) -> std::io::Result<()> {
+    use std::io::Write;
+
+    let mut file = File::create(path)?;
+    file.write_all(b"GGUF")?;
+    file.write_all(&3u32.to_le_bytes())?; // версия
+    file.write_all(&(blocks as u64).to_le_bytes())?; // число тензоров
+    file.write_all(&5u64.to_le_bytes())?; // число пар метаданных
+
+    let write_string_meta = |file: &mut File, key: &str, value: &str| -> std::io::Result<()> {
+        file.write_all(&(key.len() as u64).to_le_bytes())?;
+        file.write_all(key.as_bytes())?;
+        file.write_all(&8u32.to_le_bytes())?; // тип: строка
+        file.write_all(&(value.len() as u64).to_le_bytes())?;
+        file.write_all(value.as_bytes())
+    };
+    let write_u32_meta = |file: &mut File, key: &str, value: u32| -> std::io::Result<()> {
+        file.write_all(&(key.len() as u64).to_le_bytes())?;
+        file.write_all(key.as_bytes())?;
+        file.write_all(&4u32.to_le_bytes())?; // тип: uint32
+        file.write_all(&value.to_le_bytes())
+    };
+
+    write_string_meta(&mut file, "general.architecture", architecture)?;
+    write_u32_meta(&mut file, "tokenizer.ggml.tokens.length", vocab)?;
+    write_u32_meta(
+        &mut file,
+        &format!("{architecture}.attention.head_count_kv"),
+        kv_heads,
+    )?;
+    write_u32_meta(
+        &mut file,
+        &format!("{architecture}.attention.head_count"),
+        head_count,
+    )?;
+    write_u32_meta(
+        &mut file,
+        &format!("{architecture}.embedding_length"),
+        embedding_length,
+    )?;
+
+    // Тензоры нужны только ради номеров блоков: по ним считается число слоёв.
+    for index in 0..blocks {
+        let name = format!("blk.{index}.attn_norm.weight");
+        file.write_all(&(name.len() as u64).to_le_bytes())?;
+        file.write_all(name.as_bytes())?;
+        file.write_all(&1u32.to_le_bytes())?; // размерностей
+        file.write_all(&1u64.to_le_bytes())?; // размер
+        file.write_all(&0u32.to_le_bytes())?; // тип
+        file.write_all(&0u64.to_le_bytes())?; // смещение
+    }
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -454,6 +590,31 @@ mod tests {
             }
             other => panic!("ожидался Format, получено {other:?}"),
         }
+    }
+
+    /// Геометрия KV читается из метаданных: без неё оценка VRAM молча
+    /// обнулилась бы, и «экономия» была бы выдуманной.
+    #[test]
+    fn kv_geometry_is_read_from_metadata() {
+        let dir = tempfile::tempdir().expect("каталог");
+        let path = dir.path().join("model.gguf");
+        // 36 слоёв, 8 KV-голов, 32 головы внимания, embedding 4096 → head_dim 128.
+        write_test_gguf_with_kv(&path, "qwen3", 36, 151_936, 8, 32, 4096).expect("запись");
+        let info = read_gguf_info(&path).expect("разбор");
+        let geometry = info.kv_geometry.expect("геометрия");
+        assert_eq!(geometry.layers, 36);
+        assert_eq!(geometry.kv_heads, 8);
+        assert_eq!(geometry.head_dim, 128);
+    }
+
+    /// Без метаданных геометрии — «неизвестно», а не догадка.
+    #[test]
+    fn kv_geometry_is_absent_without_metadata() {
+        let dir = tempfile::tempdir().expect("каталог");
+        let path = dir.path().join("model.gguf");
+        write_test_gguf(&path, "qwen3", 36, 151_936).expect("запись");
+        let info = read_gguf_info(&path).expect("разбор");
+        assert!(info.kv_geometry.is_none());
     }
 
     #[test]
