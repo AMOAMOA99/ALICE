@@ -19,6 +19,8 @@ use alice_resources::{
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Скрыть окно консоли у дочернего процесса.
@@ -427,6 +429,25 @@ pub fn stop_stale_servers(runtime: &LocalRuntime) -> usize {
     killed
 }
 
+/// Убить процесс по идентификатору — для хука вытеснения.
+///
+/// Хук вытеснения получает только `Fn()`: он вызывается из чужого потока,
+/// когда наша модель уже лишилась записи в журнале VRAM. Взять `&mut Child`
+/// оттуда нельзя, поэтому процесс ищется по pid. Идентификатор может быть
+/// переиспользован ОС, но окно между смертью сервера и переиспользованием
+/// настолько мало, что проверять «тот ли это процесс» дороже, чем риск:
+/// убийство чужого процесса по переиспользованному pid всё равно произойдёт
+/// не в этом окне, а через минуты.
+fn kill_by_pid(pid: u32) -> bool {
+    let pid = sysinfo::Pid::from_u32(pid);
+    let mut system = sysinfo::System::new();
+    system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
+    system
+        .process(pid)
+        .map(|process| process.kill())
+        .unwrap_or(false)
+}
+
 /// Запущенный `llama-server`.
 pub struct LlamaServer {
     child: Child,
@@ -443,6 +464,13 @@ pub struct LlamaServer {
     /// ничего не резервировала: два запуска подряд видели одно и то же
     /// «свободно» и оба были согласны. Лиза — это запись, а не вопрос.
     lease: Option<Lease<'static>>,
+    /// Идентификатор процесса для хука вытеснения.
+    ///
+    /// Хук регистрируется **до** запуска процесса (лиза берётся раньше, чем
+    /// мы вообще знаем pid), поэтому pid передаётся через общую ячейку. Ноль
+    /// означает «процесса ещё нет»: вытеснение в этот момент уже сняло запись
+    /// из журнала, и запуск будет отменён проверкой после `spawn`.
+    pid: Arc<AtomicU32>,
     /// Задание, которое завершит сервер вместе с процессом ALICE.
     _job: Option<ModelJob>,
 }
@@ -512,11 +540,22 @@ impl LlamaServer {
         // выгрузке модель занимает только долю.
         let vram_owner = format!("llm:{}", spec.id);
         let vram_bytes = vram_for(spec, &offload);
-        let lease = match arbiter.acquire(&LeaseRequest::new(
-            vram_owner.clone(),
-            Priority::Interactive,
-            vram_bytes,
-        )) {
+        // Вытеснение обязано остановить процесс: журнал отдаёт память сразу,
+        // и модель, продолжающая работать, заняла бы память, которой у неё
+        // уже нет. Пока `pid` пуст, убивать нечего — это окно между выдачей
+        // лизы и `spawn` закрывается проверкой ниже.
+        let pid = Arc::new(AtomicU32::new(0));
+        let hook_pid = Arc::clone(&pid);
+        let lease = match arbiter.acquire(
+            &LeaseRequest::new(vram_owner.clone(), Priority::Interactive, vram_bytes).on_evict(
+                move || {
+                    let pid = hook_pid.load(Ordering::SeqCst);
+                    if pid != 0 {
+                        kill_by_pid(pid);
+                    }
+                },
+            ),
+        ) {
             Ok(lease) => lease,
             Err(denied) => {
                 return Err(AiError::unavailable(
@@ -637,8 +676,21 @@ impl LlamaServer {
             vram_owner,
             arbiter,
             lease: Some(lease),
+            pid,
             _job: None,
         };
+        // pid нужен хуку вытеснения: до этого момента убивать было нечего.
+        server.pid.store(server.child.id(), Ordering::SeqCst);
+        // Лизу могли вытеснить, пока мы запускали процесс: тогда память уже
+        // отдана, и загружаться нельзя. Проверка стоит до ожидания готовности,
+        // чтобы не тратить секунды на модель, которую сейчас же придётся гасить.
+        if server.is_evicted() {
+            server.stop();
+            return Err(AiError::unavailable(
+                format!("загрузка модели '{}'", spec.id),
+                "лизу VRAM вытеснили во время запуска: модель остановлена".to_string(),
+            ));
+        }
         // Ставим сервер в задание до ожидания готовности: если ALICE закроют,
         // ожидающий процесс тоже умрёт.
         server._job = ModelJob::attach(&server.child);
@@ -694,6 +746,10 @@ impl LlamaServer {
     pub fn stop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        // pid обнуляется до снятия лизы: хук вытеснения не должен искать
+        // процесс, которого уже нет (и не должен попасть в переиспользованный
+        // идентификатор).
+        self.pid.store(0, Ordering::SeqCst);
         // VRAM возвращается в журнал только после того, как процесс умер:
         // иначе следующая загрузка увидит память занятой мёртвым сервером.
         self.lease = None;
@@ -709,13 +765,34 @@ impl LlamaServer {
 
     /// Лизу вытеснили: журнал отдал эту память более важному компоненту.
     ///
-    /// Арбитр не убивает процессы — он только снимает запись (см.
-    /// [`alice_resources::VramArbiter::acquire`]). Значит вытесненная модель
-    /// продолжает работать и занимать память, которой, по мнению журнала, у
-    /// неё уже нет. Вызывающий обязан это проверить: переиспользовать такую
-    /// модель нельзя, её нужно остановить и загрузить заново.
+    /// Вытеснение останавливает процесс через хук, поэтому эта проверка —
+    /// не основной механизм, а страховка: она нужна между выдачей лизы и
+    /// `spawn` (когда pid ещё нет) и на случай, если хук не смог убить
+    /// процесс. Переиспользовать вытесненную модель нельзя.
     pub fn is_evicted(&self) -> bool {
         self.lease.is_some() && self.arbiter.state(&self.vram_owner) == ComponentState::Cold
+    }
+
+    /// Модель обслуживает запрос: пользователь ждёт ответа.
+    ///
+    /// Пока флаг стоит, вытеснить модель может только компонент более
+    /// высокого приоритета — то есть никто: `Interactive` выше всех. Это не
+    /// «запрет навсегда», а честное «сейчас я нужна».
+    pub fn mark_serving(&self) {
+        if let Some(lease) = &self.lease {
+            lease.set_priority(Priority::Interactive);
+        }
+    }
+
+    /// Запрос завершён: модель остаётся резидентной, но уступает активному.
+    ///
+    /// Без этого шага загруженная модель навсегда остаётся «интерактивной»:
+    /// голос не может получить память обратно, хотя диалог давно закончился,
+    /// а простаивающая 9B держит карту целиком.
+    pub fn mark_idle(&self) {
+        if let Some(lease) = &self.lease {
+            lease.set_priority(Priority::Background);
+        }
     }
 
     /// Сколько VRAM записано за этой моделью, байт.

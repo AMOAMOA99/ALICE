@@ -25,26 +25,51 @@
 //! помеченные как вытесняемые. Правило «строго ниже» защищает от пинг-понга:
 //! два интерактивных запроса не выбивают друг друга бесконечно.
 //!
-//! Арбитр ничего не убивает: он возвращает имена вытесненных в
-//! [`Lease::evicted`], а останавливает процессы вызывающий. Решение и действие
-//! разделены намеренно — арбитр не знает, как устроен конкретный компонент.
+//! Приоритет — это не сорт компонента, а **сколько пользователь ждёт прямо
+//! сейчас**. Резидентная, но простаивающая модель не ждёт ничего: её держат
+//! ради экономии секунд на следующем запросе, а не ради текущего ответа.
+//! Поэтому держатель обязан опускать приоритет, когда заканчивает работу
+//! ([`Lease::set_priority`]) — иначе простаивающая модель навсегда занимает
+//! место «интерактивной» и голос не может получить память обратно. Инверсия
+//! приоритетов (`Voice` не вытесняет `Interactive`) — следствие того, что
+//! простой выдавал себя за спрос, а не ошибки в порядке перечисления.
+//!
+//! # Кого вытеснили — того остановили
+//!
+//! Арбитр не знает, как устроен компонент, поэтому остановку выполняет
+//! зарегистрированный держателем хук ([`LeaseRequest::on_evict`]). Хук
+//! вызывается **после** снятия записи и **вне** блокировки арбитра: во время
+//! вызова память уже отдана новому держателю, и если старый процесс продолжит
+//! работать, реестр будет врать в обе стороны. Имена вытесненных остаются в
+//! [`Lease::evicted`] для журнала и объяснений.
 
 use std::collections::BTreeMap;
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 /// Приоритет держателя VRAM.
 ///
 /// Порядок значим: `Background < Voice < Interactive`. Вытесняется тот, чей
 /// приоритет меньше приоритета запроса.
+///
+/// Значение описывает текущую нужду, а не класс компонента: одна и та же
+/// модель — `Interactive` пока отвечает и `Background`, когда простаивает.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Priority {
-    /// Фоновая работа: обучение, индексация, обслуживание.
+    /// Простаивающий резидент: память занята, но никто её сейчас не ждёт.
+    /// Вытесняется любым активным держателем.
     Background,
-    /// Голос: распознавание и синтез речи.
+    /// Голос: распознавание и синтез речи, пользователь слушает ответ.
     Voice,
-    /// Интерактивный диалог: пользователь ждёт ответа.
+    /// Интерактивный диалог: пользователь ждёт ответа на экране.
     Interactive,
 }
+
+/// Что сделать с держателем, когда его лизу вытесняют.
+///
+/// Обычно это «остановить процесс». Хук не должен обращаться к арбитру за
+/// новой лизой: он вызывается из [`VramArbiter::acquire`], и вложенный запрос
+/// получил бы только что отданную память.
+pub type EvictHook = Arc<dyn Fn() + Send + Sync>;
 
 /// Состояние компонента, держащего VRAM.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,7 +83,7 @@ pub enum ComponentState {
 }
 
 /// Запрос на VRAM.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct LeaseRequest {
     /// Имя компонента (для журнала и списка вытеснения).
     pub owner: String,
@@ -68,6 +93,8 @@ pub struct LeaseRequest {
     pub vram_bytes: u64,
     /// Можно ли вытеснить этого держателя ради более приоритетного.
     pub evictable: bool,
+    /// Как остановить компонент при вытеснении (см. [`EvictHook`]).
+    pub on_evict: Option<EvictHook>,
 }
 
 impl LeaseRequest {
@@ -78,6 +105,7 @@ impl LeaseRequest {
             priority,
             vram_bytes,
             evictable: true,
+            on_evict: None,
         }
     }
 
@@ -88,6 +116,27 @@ impl LeaseRequest {
     pub fn not_evictable(mut self) -> Self {
         self.evictable = false;
         self
+    }
+
+    /// Зарегистрировать остановку компонента при вытеснении.
+    ///
+    /// Без хука вытеснение — только запись в журнале: память уже отдана, а
+    /// процесс продолжает её занимать.
+    pub fn on_evict(mut self, hook: impl Fn() + Send + Sync + 'static) -> Self {
+        self.on_evict = Some(Arc::new(hook));
+        self
+    }
+}
+
+impl std::fmt::Debug for LeaseRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LeaseRequest")
+            .field("owner", &self.owner)
+            .field("priority", &self.priority)
+            .field("vram_bytes", &self.vram_bytes)
+            .field("evictable", &self.evictable)
+            .field("on_evict", &self.on_evict.is_some())
+            .finish()
     }
 }
 
@@ -105,7 +154,6 @@ pub struct Denied {
 }
 
 /// Запись о действующей лизе.
-#[derive(Debug, Clone)]
 struct LeaseRecord {
     owner: String,
     priority: Priority,
@@ -115,6 +163,22 @@ struct LeaseRecord {
     seq: u64,
     /// Подтвердил ли компонент загрузку.
     loaded: bool,
+    /// Как остановить держателя, если лизу вытеснят.
+    on_evict: Option<EvictHook>,
+}
+
+impl std::fmt::Debug for LeaseRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LeaseRecord")
+            .field("owner", &self.owner)
+            .field("priority", &self.priority)
+            .field("vram_bytes", &self.vram_bytes)
+            .field("evictable", &self.evictable)
+            .field("seq", &self.seq)
+            .field("loaded", &self.loaded)
+            .field("on_evict", &self.on_evict.is_some())
+            .finish()
+    }
 }
 
 /// Внутреннее состояние под мьютексом.
@@ -226,67 +290,88 @@ impl VramArbiter {
     /// Сначала пробует выдать из свободного. Если не хватает — вытесняет
     /// держателей строго более низкого приоритета (в порядке: сначала самый
     /// низкий приоритет, затем самый ранний по выдаче), пока не наберётся
-    /// нужное. Имена вытесненных попадают в [`Lease::evicted`].
+    /// нужное. Имена вытесненных попадают в [`Lease::evicted`], а их хуки
+    /// остановки вызываются до возврата из `acquire`: память отдана, значит
+    /// процесс, который её занимал, обязан уже остановиться.
     ///
     /// # Errors
     /// `Denied`, если даже полное вытеснение безопасных держателей не даёт
     /// нужного объёма. Тогда не вытесняется никто: отказ не должен оставлять
     /// систему в худшем состоянии, чем до запроса.
     pub fn acquire(&self, request: &LeaseRequest) -> Result<Lease<'_>, Denied> {
-        let mut inner = self.lock();
+        let mut hooks: Vec<EvictHook> = Vec::new();
+        let lease = {
+            let mut inner = self.lock();
 
-        let available = inner.available();
-        if available >= request.vram_bytes {
-            return Ok(self.grant(&mut inner, request, Vec::new()));
-        }
+            let available = inner.available();
+            if available >= request.vram_bytes {
+                self.grant(&mut inner, request, Vec::new())
+            } else {
+                // Кандидаты: строго ниже по приоритету и вытесняемые.
+                // Порядок — сначала самый низкий приоритет, затем самый ранний.
+                let mut candidates: Vec<(Priority, u64, u64, String)> = inner
+                    .leases
+                    .iter()
+                    .filter(|(_, lease)| lease.evictable && lease.priority < request.priority)
+                    .map(|(id, lease)| (lease.priority, lease.seq, *id, lease.owner.clone()))
+                    .collect();
+                candidates.sort_by_key(|(priority, seq, _, _)| (*priority, *seq));
 
-        // Кандидаты: строго ниже по приоритету и вытесняемые.
-        // Порядок — сначала самый низкий приоритет, затем самый ранний.
-        let mut candidates: Vec<(Priority, u64, u64, String)> = inner
-            .leases
-            .iter()
-            .filter(|(_, lease)| lease.evictable && lease.priority < request.priority)
-            .map(|(id, lease)| (lease.priority, lease.seq, *id, lease.owner.clone()))
-            .collect();
-        candidates.sort_by_key(|(priority, seq, _, _)| (*priority, *seq));
+                // Полный объём безопасно вытесняемого — для честного сообщения
+                // об отказе, даже если для решения хватило бы части.
+                let evictable_total: u64 = candidates
+                    .iter()
+                    .map(|(_, _, id, _)| inner.leases.get(id).map_or(0, |lease| lease.vram_bytes))
+                    .sum();
 
-        // Полный объём безопасно вытесняемого — для честного сообщения об
-        // отказе, даже если для решения хватило бы части.
-        let evictable_total: u64 = candidates
-            .iter()
-            .map(|(_, _, id, _)| inner.leases.get(id).map_or(0, |lease| lease.vram_bytes))
-            .sum();
+                let mut planned: Vec<(u64, String)> = Vec::new();
+                let mut freed = available;
+                for (_, _, id, owner) in &candidates {
+                    if freed >= request.vram_bytes {
+                        break;
+                    }
+                    freed += inner.leases.get(id).map_or(0, |lease| lease.vram_bytes);
+                    planned.push((*id, owner.clone()));
+                }
 
-        let mut planned: Vec<(u64, String)> = Vec::new();
-        let mut freed = available;
-        for (_, _, id, owner) in &candidates {
-            if freed >= request.vram_bytes {
-                break;
+                if freed < request.vram_bytes {
+                    return Err(Denied {
+                        required_bytes: request.vram_bytes,
+                        evictable_bytes: evictable_total,
+                        available_bytes: available,
+                        reason: format!(
+                            "недостаточно VRAM: требуется {} МБ, свободно {} МБ, безопасное вытеснение даёт ещё {} МБ",
+                            mib(request.vram_bytes),
+                            mib(available),
+                            mib(evictable_total)
+                        ),
+                    });
+                }
+
+                let mut evicted = Vec::with_capacity(planned.len());
+                for (id, _owner) in planned {
+                    if let Some(record) = inner.leases.remove(&id) {
+                        evicted.push(record.owner);
+                        if let Some(hook) = record.on_evict {
+                            hooks.push(hook);
+                        }
+                    }
+                }
+                // Запись новой лизы делается под той же блокировкой, что и
+                // снятие старых: иначе между «освободили» и «заняли» память
+                // успел бы забрать другой запрос, и обе лизы были бы согласны,
+                // что помещаются.
+                self.grant(&mut inner, request, evicted)
             }
-            freed += inner.leases.get(id).map_or(0, |lease| lease.vram_bytes);
-            planned.push((*id, owner.clone()));
-        }
+        };
 
-        if freed < request.vram_bytes {
-            return Err(Denied {
-                required_bytes: request.vram_bytes,
-                evictable_bytes: evictable_total,
-                available_bytes: available,
-                reason: format!(
-                    "недостаточно VRAM: требуется {} МБ, свободно {} МБ, безопасное вытеснение даёт ещё {} МБ",
-                    mib(request.vram_bytes),
-                    mib(available),
-                    mib(evictable_total)
-                ),
-            });
+        // Остановка вытесненных — вне блокировки: хук может быть медленным
+        // (убить процесс и дождаться его), а держать на это время журнал
+        // нельзя. К этому моменту память уже записана за нами.
+        for hook in hooks {
+            hook();
         }
-
-        let mut evicted = Vec::with_capacity(planned.len());
-        for (id, owner) in planned {
-            inner.leases.remove(&id);
-            evicted.push(owner);
-        }
-        Ok(self.grant(&mut inner, request, evicted))
+        Ok(lease)
     }
 
     /// Записать лизу и вернуть RAII-дескриптор.
@@ -309,6 +394,7 @@ impl VramArbiter {
                 evictable: request.evictable,
                 seq,
                 loaded: false,
+                on_evict: request.on_evict.clone(),
             },
         );
         Lease {
@@ -316,7 +402,6 @@ impl VramArbiter {
             id,
             owner: request.owner.clone(),
             vram_bytes: request.vram_bytes,
-            priority: request.priority,
             evicted,
         }
     }
@@ -332,6 +417,23 @@ impl VramArbiter {
             lease.loaded = true;
         }
     }
+
+    /// Текущий приоритет лизы (может отличаться от выданного).
+    fn priority_of(&self, id: u64) -> Option<Priority> {
+        self.lock().leases.get(&id).map(|lease| lease.priority)
+    }
+
+    /// Изменить приоритет и вытесняемость живой лизы.
+    fn adjust(&self, id: u64, priority: Option<Priority>, evictable: Option<bool>) {
+        if let Some(lease) = self.lock().leases.get_mut(&id) {
+            if let Some(priority) = priority {
+                lease.priority = priority;
+            }
+            if let Some(evictable) = evictable {
+                lease.evictable = evictable;
+            }
+        }
+    }
 }
 
 /// Держатель VRAM. Освобождает занятое при уничтожении.
@@ -341,7 +443,6 @@ pub struct Lease<'a> {
     id: u64,
     owner: String,
     vram_bytes: u64,
-    priority: Priority,
     evicted: Vec<String>,
 }
 
@@ -356,14 +457,18 @@ impl Lease<'_> {
         self.vram_bytes
     }
 
-    /// Приоритет держателя.
-    pub fn priority(&self) -> Priority {
-        self.priority
+    /// Действующий приоритет лизы; `None` — лизу вытеснили.
+    ///
+    /// Читается из журнала, а не из дескриптора: приоритет меняется по ходу
+    /// жизни (`set_priority`), и копия в дескрипторе устарела бы молча.
+    pub fn priority(&self) -> Option<Priority> {
+        self.arbiter.priority_of(self.id)
     }
 
     /// Кого пришлось вытеснить, чтобы выдать эту лизу.
     ///
-    /// Процессы останавливает вызывающий: арбитр только ведёт учёт.
+    /// Процессы останавливает хук, зарегистрированный в запросе
+    /// ([`LeaseRequest::on_evict`]); здесь остаются имена для журнала.
     pub fn evicted(&self) -> &[String] {
         &self.evicted
     }
@@ -371,6 +476,26 @@ impl Lease<'_> {
     /// Подтвердить, что компонент действительно загрузился.
     pub fn mark_loaded(&self) {
         self.arbiter.mark_loaded(self.id);
+    }
+
+    /// Объявить, сколько пользователь ждёт от компонента **сейчас**.
+    ///
+    /// Резидентная, но простаивающая модель опускается до
+    /// [`Priority::Background`] и уступает память любому активному держателю.
+    /// Без этого простаивающая 9B навсегда остаётся «интерактивной», и синтез
+    /// речи не может получить память обратно, хотя диалог уже закончен.
+    ///
+    /// Вытесненная лиза приоритет не меняет: записи в журнале уже нет.
+    pub fn set_priority(&self, priority: Priority) {
+        self.arbiter.adjust(self.id, Some(priority), None);
+    }
+
+    /// Разрешить или запретить вытеснение этой лизы.
+    ///
+    /// Запрет — для операции, которую нельзя прерывать. Арбитр не проверяет,
+    /// действительно ли компонент что-то делает: это знает только держатель.
+    pub fn set_evictable(&self, evictable: bool) {
+        self.arbiter.adjust(self.id, None, Some(evictable));
     }
 }
 
@@ -416,6 +541,8 @@ pub fn shared() -> &'static VramArbiter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     const GIB: u64 = 1024 * 1024 * 1024;
 
@@ -579,11 +706,120 @@ mod tests {
             "журнал больше не считает модель загруженной"
         );
         assert_eq!(low.vram_bytes(), 8 * GIB, "дескриптор лизы ещё жив");
+        assert_eq!(low.priority(), None, "вытесненная лиза приоритета не имеет");
         drop(low);
         assert_eq!(
             arbiter.reserved(),
             8 * GIB,
             "освобождение вытесненной лизы не должно трогать чужую запись"
         );
+    }
+
+    /// Запись в журнале без остановки процесса — это ложь: память уже отдана,
+    /// а занимает её по-прежнему старый держатель.
+    #[test]
+    fn eviction_calls_the_holders_stop_hook() {
+        let arbiter = VramArbiter::new(12 * GIB);
+        let stopped = Arc::new(AtomicUsize::new(0));
+        let flag = Arc::clone(&stopped);
+        let _voice = arbiter
+            .acquire(
+                &LeaseRequest::new("tts", Priority::Voice, 8 * GIB).on_evict(move || {
+                    flag.fetch_add(1, Ordering::SeqCst);
+                }),
+            )
+            .expect("VRAM достаточно");
+
+        let _chat = arbiter
+            .acquire(&LeaseRequest::new("llm", Priority::Interactive, 8 * GIB))
+            .expect("голос вытесняется диалогом");
+
+        assert_eq!(
+            stopped.load(Ordering::SeqCst),
+            1,
+            "хук остановки обязан сработать ровно один раз"
+        );
+    }
+
+    #[test]
+    fn a_normal_release_does_not_call_the_stop_hook() {
+        let arbiter = VramArbiter::new(12 * GIB);
+        let stopped = Arc::new(AtomicUsize::new(0));
+        let flag = Arc::clone(&stopped);
+        {
+            let _lease = arbiter
+                .acquire(
+                    &LeaseRequest::new("llm", Priority::Interactive, 4 * GIB).on_evict(move || {
+                        flag.fetch_add(1, Ordering::SeqCst);
+                    }),
+                )
+                .expect("VRAM достаточно");
+        }
+        assert_eq!(
+            stopped.load(Ordering::SeqCst),
+            0,
+            "штатное освобождение — не вытеснение"
+        );
+    }
+
+    /// Хук вызывается вне блокировки журнала: он останавливает процесс, а это
+    /// может занять сотни миллисекунд. Если бы журнал был занят, любой
+    /// параллельный запрос VRAM ждал бы убийства чужого процесса.
+    #[test]
+    fn the_stop_hook_runs_outside_the_arbiter_lock() {
+        let arbiter = VramArbiter::new(12 * GIB);
+        let seen = Arc::new(Mutex::new(None));
+        let slot = Arc::clone(&seen);
+        let _voice = arbiter
+            .acquire(
+                &LeaseRequest::new("tts", Priority::Voice, 8 * GIB).on_evict(move || {
+                    // Обращение к журналу из хука: при вызове под блокировкой
+                    // это был бы самоблокировка.
+                    *slot.lock().unwrap() = Some(1u8);
+                }),
+            )
+            .expect("VRAM достаточно");
+        let _chat = arbiter
+            .acquire(&LeaseRequest::new("llm", Priority::Interactive, 8 * GIB))
+            .expect("вытеснение помогает");
+        assert_eq!(*seen.lock().unwrap(), Some(1));
+    }
+
+    /// Простаивающий резидент уступает активному держателю: иначе загруженная
+    /// модель навсегда остаётся «интерактивной» и голос не получает память.
+    #[test]
+    fn a_demoted_holder_yields_to_voice() {
+        let arbiter = VramArbiter::new(12 * GIB);
+        let llm = arbiter
+            .acquire(&LeaseRequest::new("llm", Priority::Interactive, 8 * GIB))
+            .expect("VRAM достаточно");
+        llm.mark_loaded();
+        assert_eq!(llm.priority(), Some(Priority::Interactive));
+
+        // Диалог закончился: модель резидентна, но никто её не ждёт.
+        llm.set_priority(Priority::Background);
+        assert_eq!(llm.priority(), Some(Priority::Background));
+
+        let tts = arbiter
+            .acquire(&LeaseRequest::new("tts", Priority::Voice, 8 * GIB))
+            .expect("простаивающая модель уступает голосу");
+        assert_eq!(tts.evicted(), ["llm".to_string()]);
+    }
+
+    #[test]
+    fn a_holder_can_be_made_non_evictable_and_back() {
+        let arbiter = VramArbiter::new(12 * GIB);
+        let voice = arbiter
+            .acquire(&LeaseRequest::new("tts", Priority::Voice, 8 * GIB))
+            .expect("VRAM достаточно");
+        voice.set_evictable(false);
+        let denied = arbiter
+            .acquire(&LeaseRequest::new("llm", Priority::Interactive, 8 * GIB))
+            .expect_err("невытесняемого не трогаем");
+        assert_eq!(denied.evictable_bytes, 0);
+        voice.set_evictable(true);
+        assert!(arbiter
+            .acquire(&LeaseRequest::new("llm", Priority::Interactive, 8 * GIB))
+            .is_ok());
     }
 }

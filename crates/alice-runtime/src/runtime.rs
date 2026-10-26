@@ -126,7 +126,13 @@ impl Runtime {
         let prepared = model
             .as_ref()
             .ok_or_else(|| "модель не подготовлена".to_string())?;
-        self.ask_with(prepared.server.provider(), text)
+        // Пока идёт ответ, модель — «интерактивная»: её нельзя вытеснить
+        // голосом или фоном. Сразу после ответа приоритет опускается, иначе
+        // резидентная модель навсегда занимала бы карту как активная.
+        prepared.server.mark_serving();
+        let outcome = self.ask_with(prepared.server.provider(), text);
+        prepared.server.mark_idle();
+        outcome
     }
 
     /// То же, что [`Runtime::ask`], но рискованные действия могут быть
@@ -142,7 +148,10 @@ impl Runtime {
         } else {
             None
         };
-        self.ask_with_confirmer(prepared.server.provider(), text, confirmer)
+        prepared.server.mark_serving();
+        let outcome = self.ask_with_confirmer(prepared.server.provider(), text, confirmer);
+        prepared.server.mark_idle();
+        outcome
     }
 
     /// Ответить на просьбу, спрашивая пользователя о рискованных действиях.
@@ -161,7 +170,10 @@ impl Runtime {
         let prepared = model
             .as_ref()
             .ok_or_else(|| "модель не подготовлена".to_string())?;
-        self.ask_with_confirmer(prepared.server.provider(), text, Some(confirmer))
+        prepared.server.mark_serving();
+        let outcome = self.ask_with_confirmer(prepared.server.provider(), text, Some(confirmer));
+        prepared.server.mark_idle();
+        outcome
     }
 
     /// Вернуть живую модель, подняв её при первом обращении.
@@ -252,7 +264,10 @@ impl Runtime {
         let prepared = model
             .as_ref()
             .ok_or_else(|| "модель не подготовлена".to_string())?;
-        let (text, actions) = agent::run_agent_voice(prepared.server.provider(), text, confirmer)?;
+        prepared.server.mark_serving();
+        let outcome = agent::run_agent_voice(prepared.server.provider(), text, confirmer);
+        prepared.server.mark_idle();
+        let (text, actions) = outcome?;
         Ok(Answer { text, actions })
     }
 
