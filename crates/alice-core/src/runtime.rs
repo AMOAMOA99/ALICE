@@ -18,6 +18,10 @@ pub struct CoreRuntime {
     state: StateMachine,
     /// Разрешённая конфигурация (см. `config`).
     pub config: AppConfig,
+    /// Секреты из `secrets.toml`: загружены здесь, потому что файл лежит рядом
+    /// с пользовательским конфигом, и хранятся вне `AppConfig` (ADR-0007).
+    /// Значения никогда не логируются; наружу — только [`Self::secret`].
+    secrets: crate::layers::Secrets,
     /// Признак деградации при загрузке: повреждённая пользовательская
     /// конфигурация была заменена на default-слой (F-05) — штатный случай.
     degraded: bool,
@@ -64,7 +68,6 @@ impl CoreRuntime {
             .map(|d| d.join("secrets.toml"))
             .unwrap_or_else(|| Path::new("secrets.toml").to_path_buf());
         let (secrets, _existed) = crate::layers::Secrets::load(&secrets_path);
-
         // 2. Журналирование по уже разрешённой конфигурации.
         let guard = logging::init(&loaded.config).map_err(InitError::Logging)?;
 
@@ -84,6 +87,7 @@ impl CoreRuntime {
         let mut runtime = Self {
             state,
             config: loaded.config.clone(),
+            secrets,
             degraded: loaded.degraded,
             degradation_reason: loaded.reason,
         };
@@ -128,6 +132,16 @@ impl CoreRuntime {
     /// Причина деградации, если она есть.
     pub fn degradation_reason(&self) -> Option<&str> {
         self.degradation_reason.as_deref()
+    }
+
+    /// Значение секрета по имени.
+    ///
+    /// Единственный способ достать значение из `secrets.toml`: модули просят
+    /// ключ по имени (`remote_api_key` и т.п.), а не читают файл сами —
+    /// так значения не расползаются по кодовой базе и не могут попасть в
+    /// журнал мимо правила «секреты не логируются».
+    pub fn secret(&self, key: &str) -> Option<&str> {
+        self.secrets.get(key)
     }
 
     /// Диагностика состояния ядра (минимум для Шага 1.3; развивается в Этап 2).
@@ -178,4 +192,30 @@ impl CoreRuntime {
 /// Этап загрузки конфигурации с явным представлением результата.
 pub fn load_config_with_report(config_path: &Path) -> LoadedConfig {
     crate::config::load_config(config_path)
+}
+
+#[cfg(test)]
+mod tests {
+    #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
+
+    use super::*;
+
+    /// Секреты, загруженные ядром, отдаются по имени через единственную
+    /// точку доступа. Файл настоящий (временный), чтобы проверить путь
+    /// `CoreRuntime::init` хотя бы на уровне загрузки `Secrets`.
+    #[test]
+    fn secrets_are_reachable_by_name_through_the_runtime() {
+        let dir = tempfile::tempdir().expect("каталог");
+        let config_path = dir.path().join("alice.toml");
+        std::fs::write(&config_path, "").expect("пустой конфиг");
+        std::fs::write(
+            dir.path().join("secrets.toml"),
+            "remote_api_key = \"sk-test-123\"\n",
+        )
+        .expect("секреты");
+
+        let (runtime, _guard) = CoreRuntime::init(&config_path).expect("ядро");
+        assert_eq!(runtime.secret("remote_api_key"), Some("sk-test-123"));
+        assert_eq!(runtime.secret("нет_такого"), None);
+    }
 }

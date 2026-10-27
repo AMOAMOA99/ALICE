@@ -12,6 +12,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use tracing::{info, warn};
+
 use alice_ai::tools::{Confirmer, ToolBridge};
 use alice_core::CoreRuntime;
 use alice_resources::{Profile, SystemSnapshot};
@@ -97,6 +99,45 @@ impl Target {
     }
 }
 
+/// Настройки удалённого провайдера из `[modules.remote]` в `alice.toml`.
+///
+/// Один OpenAI-совместимый endpoint: OpenRouter (бесплатные модели с суффиксом
+/// `:free`), OpenCode Zen, Ollama на другой машине, любой агрегатор. Ключ API
+/// здесь не задаётся — он секрет, а по правилу конфигурации (ADR-0007) секреты
+/// живут в отдельном `secrets.toml` и попадают в модуль через
+/// [`CoreRuntime::secret`]. Имя ключа — [`REMOTE_API_KEY`]; часть бесплатных
+/// гейтвеев работает и без него. Запросы в облако — это передача текста
+/// третьей стороне: секция включается только явно, и это решение
+/// пользователя, а не ALICE.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteSettings {
+    /// Базовый URL OpenAI-совместимого API (без `/v1/chat/completions`).
+    pub base_url: String,
+    /// Имя модели у провайдера (`deepseek/deepseek-chat-v3.1:free` и т.п.).
+    pub model: String,
+}
+
+/// Имя секрета с API-ключом удалённого провайдера в `secrets.toml`.
+pub const REMOTE_API_KEY: &str = "remote_api_key";
+
+impl RemoteSettings {
+    /// Прочитать `[modules.remote]`; секции нет или она неполная — None.
+    ///
+    /// Не валидируем URL здесь: это делает [`OpenAiCompatProvider::with_options`],
+    /// и его ошибка дойдёт до журнала, а не превратится в молчаливое отключение.
+    fn from_modules(
+        modules: &std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
+    ) -> Option<Self> {
+        let section = modules.get("remote")?;
+        let base_url = section.get("base_url")?.trim().to_string();
+        let model = section.get("model")?.trim().to_string();
+        if base_url.is_empty() || model.is_empty() {
+            return None;
+        }
+        Some(Self { base_url, model })
+    }
+}
+
 /// Собранные части ALICE.
 pub struct Runtime {
     core: CoreRuntime,
@@ -105,6 +146,11 @@ pub struct Runtime {
     memory: alice_memory::MemoryDb,
     profile: String,
     memory_path: PathBuf,
+    /// Удалённый провайдер, если секция `[modules.remote]` заполнена.
+    /// Текстовые запросы уходят туда; при любой ошибке — откат на локальную
+    /// резидентную модель. Голос всегда локален: задержка сети в живом диалоге
+    /// не приемлема, и рядом с синтезом речи облаку делать нечего.
+    remote: Option<alice_ai::OpenAiCompatProvider>,
     /// Резидентная модель: поднимается при первом запросе и переиспользуется
     /// следующими. Раньше сервер жил только на время одного `ask`, поэтому
     /// каждый ход диалога заново загружал модель с диска.
@@ -144,6 +190,32 @@ impl Runtime {
     ) -> Result<Self, String> {
         let (core, guard) =
             CoreRuntime::init(config_path).map_err(|error| format!("ядро: {error}"))?;
+        let remote = RemoteSettings::from_modules(&core.config.modules).and_then(|settings| {
+            // Ключ — секрет и живёт в `secrets.toml`, не в `alice.toml`
+            // (ADR-0007): значение здесь единственный раз достаётся по имени
+            // и сразу уходит провайдеру, не попадая в журнал.
+            let api_key = core.secret(REMOTE_API_KEY).map(str::to_string);
+            match alice_ai::OpenAiCompatProvider::with_options(
+                &settings.base_url,
+                &settings.model,
+                api_key,
+                // Удалённая модель думает дольше локальной: 3 минуты.
+                std::time::Duration::from_secs(180),
+                8192,
+            ) {
+                Ok(provider) => {
+                    info!(
+                        "удалённый провайдер включён: {} ({}); текстовые запросы уходят в облако",
+                        settings.model, settings.base_url
+                    );
+                    Some(provider)
+                }
+                Err(error) => {
+                    warn!("удалённый провайдер не собран ({error}); работаем только локально");
+                    None
+                }
+            }
+        });
         let memory = alice_memory::MemoryDb::open(&memory_path)
             .map_err(|error| format!("память {}: {error}", memory_path.display()))?;
         let bridge = agent::build_tool_bridge()?;
@@ -154,6 +226,7 @@ impl Runtime {
             memory,
             profile: profile.to_string(),
             memory_path,
+            remote,
             model: std::sync::Mutex::new(None),
         })
     }
@@ -195,6 +268,17 @@ impl Runtime {
     /// модель (быстрый ответ), сложные — тяжёлая. Смена модели стоит загрузки,
     /// поэтому модель меняется только при реальной смене категории.
     pub fn ask(&self, text: &str) -> Result<Answer, String> {
+        // Удалённый провайдер первый, если включён: локальная резидентная
+        // модель — запасной путь. Любая ошибка облака (сеть, ключ, лимит
+        // бесплатного тарифа) не должна ронять ответ.
+        if let Some(remote) = &self.remote {
+            match self.ask_with(remote, text) {
+                Ok(answer) => return Ok(answer),
+                Err(error) => {
+                    warn!("удалённый провайдер не ответил ({error}); откат на локальную модель");
+                }
+            }
+        }
         let model = self.resident_model_for(model_tier(text))?;
         let resident = model
             .as_ref()
@@ -239,6 +323,14 @@ impl Runtime {
         text: &str,
         confirmer: Arc<dyn Confirmer>,
     ) -> Result<Answer, String> {
+        if let Some(remote) = &self.remote {
+            match self.ask_with_confirmer(remote, text, Some(confirmer.clone())) {
+                Ok(answer) => return Ok(answer),
+                Err(error) => {
+                    warn!("удалённый провайдер не ответил ({error}); откат на локальную модель");
+                }
+            }
+        }
         let model = self.resident_model_for(model_tier(text))?;
         let resident = model
             .as_ref()
@@ -751,6 +843,59 @@ mod tests {
             Target::Exact(alice_ai::VOICE_MODEL_ID).fallback(Profile::Performance),
             Target::Profile(Profile::Eco)
         );
+    }
+
+    /// Секция `[modules.remote]` разбирается по полям. Ключа API здесь нет и
+    /// быть не может: он секрет и живёт в `secrets.toml` (ADR-0007). Пустые
+    /// значения и пробелы отбрасываются.
+    #[test]
+    fn remote_settings_parse_from_modules() {
+        use std::collections::BTreeMap;
+
+        let section = |pairs: &[(&str, &str)]| {
+            let mut map = BTreeMap::new();
+            map.insert(
+                "remote".to_string(),
+                pairs
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect(),
+            );
+            map
+        };
+
+        // Нет секции — провайдера нет.
+        assert!(RemoteSettings::from_modules(&BTreeMap::new()).is_none());
+
+        // Секция без обязательных полей — провайдера нет.
+        assert!(RemoteSettings::from_modules(&section(&[("model", "a/b:free")])).is_none());
+        assert!(RemoteSettings::from_modules(&section(&[("base_url", "https://x")])).is_none());
+
+        // Пустые значения после обрезки — как отсутствие поля.
+        assert!(RemoteSettings::from_modules(&section(&[
+            ("base_url", "   "),
+            ("model", "a/b:free")
+        ]))
+        .is_none());
+
+        // Полная секция: пробелы по краям обрезаются.
+        let parsed = RemoteSettings::from_modules(&section(&[
+            ("base_url", " https://openrouter.ai/api/ "),
+            ("model", "deepseek/deepseek-chat-v3.1:free"),
+        ]))
+        .expect("разбор");
+        assert_eq!(parsed.base_url, "https://openrouter.ai/api/");
+        assert_eq!(parsed.model, "deepseek/deepseek-chat-v3.1:free");
+
+        // Ключ в секции игнорируется: даже если пользователь его туда
+        // вписал, секрет читается только из `secrets.toml`.
+        let parsed = RemoteSettings::from_modules(&section(&[
+            ("base_url", "https://api.opencode.com/"),
+            ("model", "qwen/qwen3-coder"),
+            ("api_key", "sk-should-be-ignored"),
+        ]))
+        .expect("разбор");
+        assert_eq!(parsed.model, "qwen/qwen3-coder");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
