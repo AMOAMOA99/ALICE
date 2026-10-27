@@ -81,6 +81,7 @@ fn dangerous_action_is_forbidden_by_policy() {
                 permissions: vec!["input.control".to_string()],
                 risk: RiskLevel::High,
                 confirmed: true,
+                postcondition: alice_tools::contract::Postcondition::InterfaceChange,
             };
             let outcome = run_step(&platform, &policy, &step, Duration::from_millis(300));
             assert!(outcome.is_denied(), "{outcome:?}");
@@ -137,7 +138,9 @@ fn no_effect_is_reported_as_no_effect_not_success() {
         assert!(
             matches!(
                 outcome,
-                StepOutcome::NoEffect | StepOutcome::Partial { .. } | StepOutcome::Success { .. }
+                StepOutcome::NoEffect { .. }
+                    | StepOutcome::Partial { .. }
+                    | StepOutcome::Success { .. }
             ),
             "{outcome:?}"
         );

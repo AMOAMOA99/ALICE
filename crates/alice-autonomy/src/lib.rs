@@ -41,7 +41,7 @@ pub use snapshot::{
 pub use target::{locate, Strategy, Target, TargetError, TargetQuery};
 pub use tools::{vision_contracted_tools, VISION_PERMISSIONS};
 pub use verify::{
-    verify_with_retry, wait_for_change, Changes, Observation, RetriedVerification, Verification,
-    VerifyRetryConfig,
+    verify_with_retry, wait_for_change, wait_for_content_promise, Changes, Observation,
+    PromiseVerdict, RetriedVerification, Verification, VerifyRetryConfig,
 };
 pub use web::{search, Browser, DocumentPage, Documents, WebError};

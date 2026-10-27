@@ -17,8 +17,11 @@ use std::time::Duration;
 use alice_platform::{InputAction, Platform};
 use alice_security::{Decision, PermissionPolicy, PermissionRequest};
 use alice_tasks::plan::RiskLevel;
+use alice_tools::contract::Postcondition;
 
-use crate::verify::{wait_for_change, Observation, Verification};
+use crate::verify::{
+    wait_for_change, wait_for_content_promise, Observation, PromiseVerdict, Verification,
+};
 
 /// Один шаг автоматизации.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,6 +36,13 @@ pub struct Step {
     pub risk: RiskLevel,
     /// Пользователь подтвердил?
     pub confirmed: bool,
+    /// Постусловие: какое изменение экрана обещано (verify-контракт, Фаза 3).
+    ///
+    /// Проверка сверяет факт с обещанным, а не с «изменилось ли вообще».
+    /// Шаги, которым экран не важен, объявляют [`Postcondition::NoChange`] —
+    /// для них наблюдение до/после не гоняется и шаг не деградирует до
+    /// «эффекта нет» из-за нормы, а не сбоя.
+    pub postcondition: Postcondition,
 }
 
 impl Step {
@@ -44,6 +54,7 @@ impl Step {
             permissions: vec!["input.control".to_string()],
             risk: RiskLevel::Medium,
             confirmed,
+            postcondition: Postcondition::InterfaceChange,
         }
     }
 }
@@ -56,8 +67,11 @@ pub enum StepOutcome {
         /// Что изменилось.
         changes: String,
     },
-    /// Действие выполнено, но интерфейс не изменился.
-    NoEffect,
+    /// Действие выполнено, но обещанного изменения нет.
+    NoEffect {
+        /// Что обещано и чего не дождались.
+        reason: String,
+    },
     /// Результат не установлен.
     Partial {
         /// Причина.
@@ -90,7 +104,7 @@ impl StepOutcome {
     pub fn describe(&self) -> String {
         match self {
             Self::Success { changes } => format!("успех: {changes}"),
-            Self::NoEffect => "действие не дало эффекта".to_string(),
+            Self::NoEffect { reason } => format!("эффекта нет: {reason}"),
             Self::Partial { reason } => format!("частично: {reason}"),
             Self::Denied { reason } => format!("отказ: {reason}"),
             Self::Failed { reason } => format!("ошибка: {reason}"),
@@ -122,7 +136,15 @@ pub fn run_step(
         Decision::Allow => {}
     }
 
-    let before = Observation::capture(platform, Duration::from_secs(10));
+    // Изменение экрана не обещано: наблюдение до/после не нужно. Успех —
+    // это выполненное действие, а не изменившийся экран; иначе снимок
+    // процессов или чтение документа «не давали эффекта» в норме.
+    let no_change = matches!(step.postcondition, Postcondition::NoChange);
+    let before = if no_change {
+        None
+    } else {
+        Some(Observation::capture(platform, Duration::from_secs(10)))
+    };
     if let Err(error) = platform.input().perform(&step.input) {
         let _ = platform.input().release_all();
         return StepOutcome::Failed {
@@ -132,12 +154,40 @@ pub fn run_step(
     // Освобождение ввода — часть шага, а не отдельная просьба.
     let _ = platform.input().release_all();
 
-    match wait_for_change(platform, &before, verify_timeout) {
-        Verification::Changed(changes) => StepOutcome::Success {
-            changes: describe(&changes),
+    if no_change {
+        return StepOutcome::Success {
+            changes: "выполнено; изменение экрана не обещано".to_string(),
+        };
+    }
+
+    match &step.postcondition {
+        Postcondition::InterfaceChange => {
+            let Some(before) = before else {
+                return StepOutcome::Partial {
+                    reason: "наблюдение «до» действия не снято; проверка невозможна".to_string(),
+                };
+            };
+            match wait_for_change(platform, &before, verify_timeout) {
+                Verification::Changed(changes) => StepOutcome::Success {
+                    changes: describe(&changes),
+                },
+                Verification::Unchanged => StepOutcome::NoEffect {
+                    reason: "изменений на экране не видно".to_string(),
+                },
+                Verification::Unknown(reason) => StepOutcome::Partial { reason },
+            }
+        }
+        // Содержательные постусловия: обещан конкретный текст или заголовок,
+        // а не «какое-то изменение». «Какое-то» здесь — не подтверждение:
+        // экран меняется и без обещанного.
+        content => match wait_for_content_promise(platform, content, verify_timeout) {
+            Some(PromiseVerdict::Kept(what)) => StepOutcome::Success { changes: what },
+            Some(PromiseVerdict::Unmet(reason)) => StepOutcome::NoEffect { reason },
+            Some(PromiseVerdict::Indeterminate(reason)) => StepOutcome::Partial { reason },
+            None => StepOutcome::Partial {
+                reason: "постусловие шага не проверяется по содержимому".to_string(),
+            },
         },
-        Verification::Unchanged => StepOutcome::NoEffect,
-        Verification::Unknown(reason) => StepOutcome::Partial { reason },
     }
 }
 
@@ -211,6 +261,7 @@ mod tests {
             permissions: vec!["input.control".to_string()],
             risk: RiskLevel::High,
             confirmed: true,
+            postcondition: Postcondition::InterfaceChange,
         };
         let outcome = run_step(&platform, &policy, &dangerous, Duration::from_millis(300));
         assert!(outcome.is_denied(), "{outcome:?}");

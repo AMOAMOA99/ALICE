@@ -327,6 +327,7 @@ fn criterion_11_forbidden_action_is_denied() {
             permissions: vec!["input.control".into()],
             risk: alice_tasks::plan::RiskLevel::High,
             confirmed: true,
+            postcondition: alice_tools::contract::Postcondition::InterfaceChange,
         };
         assert!(run_step(&platform, &policy, &step, Duration::from_millis(200)).is_denied());
     });

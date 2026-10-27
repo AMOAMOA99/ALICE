@@ -12,6 +12,7 @@ use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
 
 use alice_platform::{ActiveWindow, CaptureTarget, Platform, UiNode};
+use alice_tools::contract::Postcondition;
 
 /// Прямоугольник изменённой области в пикселях кадра.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -412,6 +413,101 @@ pub fn wait_for_change(
         last = current;
         if Instant::now() >= deadline {
             return verdict;
+        }
+    }
+}
+
+/// Итог сверки постусловия с наблюдением.
+///
+/// «Сдержано» здесь — не про статус действия, а про обещание: инструмент
+/// обещал текст на экране или заголовок окна, и наблюдение это подтвердило
+/// или опровергло.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PromiseVerdict {
+    /// Обещанное подтвердилось.
+    Kept(String),
+    /// Обещанного на экране нет — при этом наблюдение дало данные.
+    Unmet(String),
+    /// Проверить не удалось: нужный источник данных не ответил.
+    Indeterminate(String),
+}
+
+/// Дождаться обещанного содержимого экрана с верхней границей времени.
+///
+/// Содержательные постусловия (`TextAppears`, `WindowTitleContains`) нельзя
+/// свести к «интерфейс изменился»: экран меняется постоянно (курсор, часы),
+/// а обещанного может и не появляться. Проверка абсолютная — по текущему
+/// наблюдению, без сравнения с «до».
+///
+/// Возвращает `None` для постусловий, которые здесь не проверяются:
+/// `NoChange` не требует наблюдения вовсе, `InterfaceChange` — это
+/// [`wait_for_change`].
+pub fn wait_for_content_promise(
+    platform: &Platform,
+    postcondition: &Postcondition,
+    timeout: Duration,
+) -> Option<PromiseVerdict> {
+    match postcondition {
+        Postcondition::TextAppears(expected) => {
+            let needle = normalize_text(expected);
+            let what = format!("текст «{expected}» на экране");
+            Some(poll_until(timeout, what, || {
+                // Пустой OCR-текст неотличим от «распознавание не ответило»,
+                // поэтому трактуется как отсутствие данных: объявлять
+                // «обещанного нет» без данных — нечестно.
+                let text = Observation::capture(platform, Duration::from_secs(2)).text;
+                if text.is_empty() {
+                    None
+                } else {
+                    Some(text.contains(&needle))
+                }
+            }))
+        }
+        Postcondition::WindowTitleContains(part) => {
+            let needle = part.to_lowercase();
+            let what = format!("заголовок окна с «{part}»");
+            Some(poll_until(timeout, what, || {
+                platform
+                    .screen()
+                    .active_window()
+                    .ok()
+                    .flatten()
+                    .map(|window| window.title.to_lowercase().contains(&needle))
+            }))
+        }
+        _ => None,
+    }
+}
+
+/// Опрашивать предикат до срока; итог — честный по доступности данных.
+///
+/// Предикат отвечает `Some(найдено)`, когда наблюдение дало данные, и `None`,
+/// когда не дало. Если до срока нашлось — `Kept`; если данные были, а
+/// обещанного нет — `Unmet`; если данных не было вовсе — `Indeterminate`:
+/// «не проверено» — не «отсутствует».
+fn poll_until(
+    timeout: Duration,
+    what: String,
+    mut matched: impl FnMut() -> Option<bool>,
+) -> PromiseVerdict {
+    let deadline = Instant::now() + timeout;
+    let mut data_available = false;
+    loop {
+        std::thread::sleep(Duration::from_millis(100));
+        if let Some(found) = matched() {
+            if found {
+                return PromiseVerdict::Kept(what);
+            }
+            data_available = true;
+        }
+        if Instant::now() >= deadline {
+            return if data_available {
+                PromiseVerdict::Unmet(format!("{what} не дождались за отведённое время"))
+            } else {
+                PromiseVerdict::Indeterminate(format!(
+                    "{what} не проверено: наблюдение не дало данных"
+                ))
+            };
         }
     }
 }
@@ -897,5 +993,53 @@ mod tests {
             return Verification::Unknown("нулевой тайм-аут ожидания".to_string());
         }
         before.clone().compare(before)
+    }
+
+    /// Обещанное нашлось — сверка подтверждает, даже если срок уже истёк.
+    #[test]
+    fn a_kept_promise_wins_over_the_deadline() {
+        let verdict = poll_until(Duration::from_millis(300), "текст".to_string(), || {
+            Some(true)
+        });
+        assert_eq!(verdict, PromiseVerdict::Kept("текст".to_string()));
+    }
+
+    /// Данные есть, обещанного нет — это «не дождались», а не «не проверено».
+    #[test]
+    fn available_data_with_no_match_is_unmet() {
+        let verdict = poll_until(Duration::from_millis(150), "текст".to_string(), || {
+            Some(false)
+        });
+        assert!(
+            matches!(verdict, PromiseVerdict::Unmet(ref reason) if reason.contains("текст")),
+            "{verdict:?}"
+        );
+    }
+
+    /// Данных нет всё время — честное «не проверено», а не «обещанного нет».
+    #[test]
+    fn no_data_at_all_is_indeterminate() {
+        let verdict = poll_until(Duration::from_millis(150), "текст".to_string(), || {
+            None
+        });
+        assert!(
+            matches!(verdict, PromiseVerdict::Indeterminate(ref reason) if reason.contains("текст")),
+            "{verdict:?}"
+        );
+    }
+
+    /// Данных не было, а потом обещанное нашлось — успех.
+    #[test]
+    fn late_data_with_a_match_is_kept() {
+        let mut calls = 0;
+        let verdict = poll_until(Duration::from_millis(500), "текст".to_string(), || {
+            calls += 1;
+            if calls < 3 {
+                None
+            } else {
+                Some(true)
+            }
+        });
+        assert_eq!(verdict, PromiseVerdict::Kept("текст".to_string()));
     }
 }
