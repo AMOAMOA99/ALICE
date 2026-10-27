@@ -25,7 +25,7 @@ param(
     # "none" — не качать (тогда голос откатится на самую лёгкую модель).
     [ValidateSet("qwen3-4b", "qwen3.5-4b", "none")]
     [string]$VoiceModel = "qwen3-4b",
-    # Русская модель Vosk: крупные точнее, но весят больше (см. $voskModels).
+    # Русская модель Vosk: крупные точнее, но весят больше (см. $voskSpecs).
     [ValidateSet("small-ru-0.22", "ru-0.22", "ru-0.42")]
     [string]$VoskModel = "small-ru-0.22",
     # Пропустить необязательное (Piper, Tesseract).
@@ -75,7 +75,7 @@ $models = @{
 # ru-0.22 и ru-0.42 — 1.5–1.8 ГБ и точнее. Приложение само берёт самую
 # крупную из установленных, поэтому достаточно перезапустить скрипт с
 # -VoskModel, чтобы распознавание стало лучше.
-$voskModels = @{
+$voskSpecs = @{
     "small-ru-0.22" = @{
         Dir = "vosk-model-small-ru-0.22"
         Url = "https://alphacephei.com/vosk/models/vosk-model-small-ru-0.22.zip"
@@ -89,7 +89,7 @@ $voskModels = @{
         Url = "https://alphacephei.com/vosk/models/vosk-model-ru-0.42.zip"
     }
 }
-$voskModel = $voskModels[$VoskModel]
+$voskSpec = $voskSpecs[$VoskModel]
 
 function Write-Step($text) {
     Write-Host ""
@@ -136,7 +136,7 @@ if ($VoiceModel -ne "none") {
     $checks["модель голоса $VoiceModel"] = Test-Path (Join-Path $Root "models\$($models[$VoiceModel].File)")
 }
 $checks["Vosk libvosk"] = Test-Path (Join-Path $Root "vosk\wheel\vosk\libvosk.dll")
-$checks["Vosk модель $VoskModel"] = Test-Path (Join-Path $Root "vosk\$($voskModel.Dir)")
+$checks["Vosk модель $VoskModel"] = Test-Path (Join-Path $Root "vosk\$($voskSpec.Dir)")
 $checks["Silero v5_5"] = Test-Path (Join-Path $Root "silero\v5_5_ru.pt")
 $checks["Piper"] = Test-Path (Join-Path $Root "piper\piper\piper.exe")
 # Tesseract обычно ставится системно, а tessdata лежит в runtime.
@@ -265,11 +265,11 @@ if (-not $checks["Vosk модель $VoskModel"]) {
     Write-Step "Русская модель Vosk ($VoskModel)"
     $vosk = Join-Path $Root "vosk"
     New-Item -ItemType Directory -Force -Path $vosk | Out-Null
-    if (-not (Test-Path (Join-Path $vosk $voskModel.Dir))) {
+    if (-not (Test-Path (Join-Path $vosk $voskSpec.Dir))) {
         # Имя архива своё для каждой модели, чтобы смена модели не подхватила
         # уже скачанный архив другой модели.
-        $modelZip = Join-Path $vosk "$($voskModel.Dir).zip"
-        Get-Remote $voskModel.Url $modelZip 0 | Out-Null
+        $modelZip = Join-Path $vosk "$($voskSpec.Dir).zip"
+        Get-Remote $voskSpec.Url $modelZip 0 | Out-Null
         if (Test-Path $modelZip) {
             Expand-Archive -Path $modelZip -DestinationPath $vosk -Force
         }
@@ -320,7 +320,7 @@ $ok = (Test-Path (Join-Path $Root "cpu\llama-server.exe")) -and
 
 if ($ok) {
     Write-Host "Готово. Модель: $($models[$Model].File)" -ForegroundColor Green
-    Write-Host "Распознавание речи: $($voskModel.Dir)"
+    Write-Host "Распознавание речи: $($voskSpec.Dir)"
     Write-Host "Каталог: $Root"
     exit 0
 }
