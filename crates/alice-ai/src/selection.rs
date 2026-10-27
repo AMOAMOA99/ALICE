@@ -132,6 +132,22 @@ pub fn select_exact_available(
         ));
     }
 
+    // Модель есть в каталоге, но не скачана. Это не «не подходит» — это
+    // «не установлена», и лечится загрузкой, а не сменой требований. Разница
+    // важна: одно сообщение зовёт пользователя скачать файл, другое — молча
+    // отвечает другой моделью.
+    if !installed.iter().any(|model| model.id == id) {
+        let expected = catalog
+            .iter()
+            .find(|model| model.id == id)
+            .map(|model| model.file)
+            .unwrap_or("модели нет в каталоге");
+        return Err(AiError::unavailable(
+            format!("модель '{id}'"),
+            format!("файл не найден: {expected}"),
+        ));
+    }
+
     select_exact(&installed, requirements, snapshot, id)
 }
 
@@ -631,5 +647,31 @@ mod tests {
         assert!(error
             .to_string()
             .contains("qwen3-4b-instruct-2507-q4_k_m.gguf"));
+    }
+
+    /// Установлена другая модель — а запрошенной нет.
+    ///
+    /// Сообщение должно звать скачать файл, а не говорить «модель не подходит»:
+    /// лечение разное (загрузка против смены требований).
+    #[test]
+    fn a_missing_model_is_named_even_when_others_are_installed() {
+        let error = select_exact_available(
+            &builtin_catalog(),
+            &Requirements::default(),
+            &snapshot(Some(12 * GIB), 32 * GIB),
+            "qwen3-4b-instruct-2507-q4",
+            |model| model.id == "qwen3.5-9b-instruct-q4",
+        )
+        .expect_err("модель не установлена");
+        match error {
+            AiError::Unavailable { what, why } => {
+                assert!(
+                    what.contains("qwen3-4b-instruct-2507-q4"),
+                    "непонятно: {what}"
+                );
+                assert!(why.contains("qwen3-4b-instruct-2507-q4_k_m.gguf"));
+            }
+            other => panic!("ожидалась недоступность, получено {other:?}"),
+        }
     }
 }

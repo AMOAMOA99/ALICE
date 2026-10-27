@@ -20,6 +20,11 @@
 param(
     [ValidateSet("qwen3.5-9b", "qwen3.5-4b", "qwen3-4b", "qwen3-1.7b", "qwen2.5-1.5b")]
     [string]$Model = "qwen3.5-9b",
+    # Модель голоса. Отдельная от основной: синтез речи занимает ~4,8 ГиБ, и
+    # 9B рядом с ним на карте 12 ГиБ не помещается — голос идёт на 4B.
+    # "none" — не качать (тогда голос откатится на самую лёгкую модель).
+    [ValidateSet("qwen3-4b", "qwen3.5-4b", "none")]
+    [string]$VoiceModel = "qwen3-4b",
     # Русская модель Vosk: крупные точнее, но весят больше (см. $voskModels).
     [ValidateSet("small-ru-0.22", "ru-0.22", "ru-0.42")]
     [string]$VoskModel = "small-ru-0.22",
@@ -127,6 +132,9 @@ $checks["llama-server"] = Test-Path (Join-Path $Root "cpu\llama-server.exe")
 # 212 tok/s против 9,7 tok/s на prompt processing для Qwen3.5-9B).
 $checks["llama-server CUDA"] = Test-Path (Join-Path $Root "cuda\llama-server.exe")
 $checks["модель $Model"] = Test-Path (Join-Path $Root "models\$($models[$Model].File)")
+if ($VoiceModel -ne "none") {
+    $checks["модель голоса $VoiceModel"] = Test-Path (Join-Path $Root "models\$($models[$VoiceModel].File)")
+}
 $checks["Vosk libvosk"] = Test-Path (Join-Path $Root "vosk\wheel\vosk\libvosk.dll")
 $checks["Vosk модель $VoskModel"] = Test-Path (Join-Path $Root "vosk\$($voskModel.Dir)")
 $checks["Silero v5_5"] = Test-Path (Join-Path $Root "silero\v5_5_ru.pt")
@@ -226,6 +234,16 @@ if (-not $checks["llama-server CUDA"]) {
 if (-not $checks["модель $Model"]) {
     Write-Step "Модель $Model"
     $spec = $models[$Model]
+    $target = Join-Path $Root "models\$($spec.File)"
+    New-Item -ItemType Directory -Force -Path (Split-Path $target) | Out-Null
+    Get-Remote $spec.Url $target $spec.Size | Out-Null
+}
+
+# Модель голоса: отдельная от основной. Без неё голосовой ход откатывается
+# на самую лёгкую модель — она помещается рядом с синтезом, но отвечает слабо.
+if ($VoiceModel -ne "none" -and -not $checks["модель голоса $VoiceModel"]) {
+    Write-Step "Модель голоса $VoiceModel"
+    $spec = $models[$VoiceModel]
     $target = Join-Path $Root "models\$($spec.File)"
     New-Item -ItemType Directory -Force -Path (Split-Path $target) | Out-Null
     Get-Remote $spec.Url $target $spec.Size | Out-Null

@@ -19,6 +19,7 @@ alice-tools = { path = "../alice-tools" }
 serde_json = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
+tracing = { workspace = true }
 tracing-appender = { workspace = true }
 
 [dev-dependencies]

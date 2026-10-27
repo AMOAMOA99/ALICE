@@ -123,6 +123,11 @@ powershell -ExecutionPolicy Bypass -File scripts\fetch_runtime.ps1 -Check
 а также русскую модель Vosk:
 `-VoskModel small-ru-0.22 | ru-0.22 | ru-0.42`.
 
+Модель голоса качается отдельно от основной (`-VoiceModel`, по умолчанию
+`qwen3-4b`): синтез речи занимает ≈4,8 ГиБ, и 9B рядом с ним на карте 12 ГиБ не
+помещается — голосовой ход идёт на 4B. Без неё голос откатывается на самую
+лёгкую модель: `-VoiceModel none` качает только то, что нужно.
+
 Для синтеза нужен отдельный Python-venv с CUDA-сборкой PyTorch и пакетом
 `qwen_tts`; точные пути и переменные — в `docs/IMPLEMENTATION.md`.
 

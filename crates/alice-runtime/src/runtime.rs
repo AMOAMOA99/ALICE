@@ -38,6 +38,55 @@ pub struct Answer {
     pub actions: Vec<String>,
 }
 
+/// Что должно обслуживать запрос.
+///
+/// Два вида цели, и разница между ними — не в словах, а в том, кто решает:
+/// профиль выбирает модель по доступной памяти, а точное имя выбирает её
+/// безусловно. Второе нужно голосовому ходу: там модель задана требованием
+/// (4B, чтобы поместиться рядом с синтезом речи), и профиль для этого
+/// не годится — профиль умеет только «поменьше» и «побольше».
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Target {
+    /// Модель выбирается профилем: самая лёгкая или самая крупная подходящая.
+    Profile(Profile),
+    /// Конкретная модель каталога по идентификатору.
+    Exact(&'static str),
+}
+
+impl Target {
+    /// Профиль, под которым запускается сервер.
+    ///
+    /// Для точной модели профиль нужен только ради ограничений запуска
+    /// (`ResourceManager` смотрит на профиль, а не на идентификатор модели):
+    /// сколько тяжёлых задач можно держать одновременно. Сама модель при
+    /// этом выбрана точно и профилю не подчиняется.
+    fn launch_profile(self, configured: Profile) -> Profile {
+        match self {
+            Self::Profile(profile) => profile,
+            Self::Exact(_) => configured,
+        }
+    }
+
+    /// Куда откатываться, если цель не поднялась.
+    ///
+    /// Для профиля откат — профиль, заданный пользователем: тяжёлая модель
+    /// могла не поместиться в память. Для точной модели откат — самый лёгкий
+    /// профиль: точную модель выбрали именно потому, что тяжёлая рядом с
+    /// синтезом речи не помещается, и откат на неё ничего бы не дал.
+    fn fallback(self, configured: Profile) -> Target {
+        match self {
+            Self::Profile(profile) => {
+                if profile == configured {
+                    Self::Profile(profile)
+                } else {
+                    Self::Profile(configured)
+                }
+            }
+            Self::Exact(_) => Self::Profile(Profile::Eco),
+        }
+    }
+}
+
 /// Собранные части ALICE.
 pub struct Runtime {
     core: CoreRuntime,
@@ -136,7 +185,7 @@ impl Runtime {
     /// модель (быстрый ответ), сложные — тяжёлая. Смена модели стоит загрузки,
     /// поэтому модель меняется только при реальной смене категории.
     pub fn ask(&self, text: &str) -> Result<Answer, String> {
-        let model = self.resident_model_for(model_tier(text))?;
+        let model = self.resident_model_for(Target::Profile(model_tier(text)))?;
         let resident = model
             .as_ref()
             .ok_or_else(|| "модель не подготовлена".to_string())?;
@@ -180,7 +229,7 @@ impl Runtime {
         text: &str,
         confirmer: Arc<dyn Confirmer>,
     ) -> Result<Answer, String> {
-        let model = self.resident_model_for(model_tier(text))?;
+        let model = self.resident_model_for(Target::Profile(model_tier(text)))?;
         let resident = model
             .as_ref()
             .ok_or_else(|| "модель не подготовлена".to_string())?;
@@ -192,18 +241,18 @@ impl Runtime {
 
     /// Вернуть живую модель, подняв её при первом обращении.
     fn resident_model(&self) -> Result<std::sync::MutexGuard<'_, Option<Resident>>, String> {
-        self.resident_model_for(self.configured_profile())
+        self.resident_model_for(Target::Profile(self.configured_profile()))
     }
 
-    /// Модель под нужный профиль: при смене модели старый сервер гасится,
+    /// Модель под нужную цель: при смене модели старый сервер гасится,
     /// иначе две модели делили бы VRAM.
     ///
     /// Резидентность сравнивается по модели, а не по подписи профиля. Если
     /// тяжёлая модель не поднимается (нет места рядом с TTS), честно
-    /// откатываемся на профиль по умолчанию.
+    /// откатываемся на запасной вариант.
     fn resident_model_for(
         &self,
-        profile: Profile,
+        target: Target,
     ) -> Result<std::sync::MutexGuard<'_, Option<Resident>>, String> {
         let mut slot = self
             .model
@@ -224,7 +273,7 @@ impl Runtime {
         if alive {
             let serves = slot
                 .as_ref()
-                .map(|resident| serves(&resident.profiles, profile))
+                .map(|resident| serves(resident.ai.selection.chosen.id, &resident.profiles, target))
                 .unwrap_or(false);
             if serves {
                 return Ok(slot);
@@ -234,24 +283,28 @@ impl Runtime {
         if let Some(mut resident) = slot.take() {
             resident.ai.server.stop();
         }
-        match self.start_model(profile) {
+        match self.start_model(target) {
             Ok(resident) => {
                 *slot = Some(resident);
             }
             Err(error) => {
-                // Тяжёлая модель не влезла — работаем на профиле по умолчанию.
-                let fallback = self.configured_profile();
-                if profile == fallback {
+                // Тяжёлая модель не влезла — работаем на запасном варианте.
+                let fallback = target.fallback(self.configured_profile());
+                if fallback == target {
                     return Err(error);
                 }
+                // Откат не молчит: голос, ушедший на лёгкую модель, звучит
+                // заметно хуже, и пользователь должен узнать об этом из
+                // журнала, а не гадать, почему ALICE говорит ерундой.
+                tracing::warn!(
+                    "модель не поднялась ({error}); откат на {fallback:?}: качество ответа ниже"
+                );
                 match self.start_model(fallback) {
                     Ok(resident) => {
                         *slot = Some(resident);
                     }
                     Err(fallback_error) => {
-                        return Err(format!(
-                            "{error}; откат на профиль по умолчанию не удался: {fallback_error}"
-                        ));
+                        return Err(format!("{error}; откат не удался: {fallback_error}"));
                     }
                 }
             }
@@ -259,9 +312,9 @@ impl Runtime {
         Ok(slot)
     }
 
-    /// Поднять модель под профиль: выбрать, запустить сервер, запомнить, какие
+    /// Поднять модель под цель: выбрать, запустить сервер, запомнить, какие
     /// профили выбирают ту же модель.
-    fn start_model(&self, profile: Profile) -> Result<Resident, String> {
+    fn start_model(&self, target: Target) -> Result<Resident, String> {
         let runtime = alice_ai::LocalRuntime::discover().map_err(|error| {
             format!(
                 "движок llama.cpp не найден ({error}).\n\n\
@@ -288,10 +341,12 @@ impl Runtime {
 
         let requirements = model_requirements();
         let snapshot = SystemSnapshot::capture();
-        let ai = alice_ai::LocalAi::new(runtime, profile);
-        let selection = ai
-            .model_for(profile, &requirements, &snapshot)
-            .map_err(|error| format!("модель не выбрана: {error}"))?;
+        let ai = alice_ai::LocalAi::new(runtime, target.launch_profile(self.configured_profile()));
+        let selection = match target {
+            Target::Profile(profile) => ai.model_for(profile, &requirements, &snapshot),
+            Target::Exact(id) => ai.select_exact_in(&requirements, &snapshot, id),
+        }
+        .map_err(|error| format!("модель не выбрана: {error}"))?;
 
         let prepared = ai
             .start(&selection, &snapshot)
@@ -332,18 +387,21 @@ impl Runtime {
     ///
     /// Голос не отменяет правил: если действие рискованное, вопрос всё равно
     /// уходит человеку — просто в окно, а не в микрофон.
+    ///
+    /// Голос обслуживает **заданная модель**, а не профиль: `VOICE_MODEL_ID`
+    /// — 4B. Причина в памяти: синтез речи занимает ≈4,8 ГиБ, и 9B (6,2 ГиБ)
+    /// рядом с ним на карте 12 ГиБ не помещается — голосовой ход заканчивался
+    /// текстом без звука. 4B (3,0 ГиБ) помещается и отвечает втрое быстрее.
+    ///
+    /// Модель одна и та же для всех фраз, а не «лёгкая для простых, тяжёлая
+    /// для сложных»: смена модели означает перезапуск сервера, и чередование
+    /// «простая → сложная» превратилось бы в постоянную перезагрузку.
     pub fn ask_voice_with(
         &self,
         text: &str,
         confirmer: Option<Arc<dyn Confirmer>>,
     ) -> Result<Answer, String> {
-        // Голос — всегда быстрый путь: «тяжёлый» профиль в диалоге не
-        // используется, иначе ответ ждёт загрузку и не влезает рядом с TTS.
-        let profile = match model_tier(text) {
-            Profile::Eco => Profile::Eco,
-            _ => Profile::Balanced,
-        };
-        let model = self.resident_model_for(profile)?;
+        let model = self.resident_model_for(Target::Exact(alice_ai::VOICE_MODEL_ID))?;
         let resident = model
             .as_ref()
             .ok_or_else(|| "модель не подготовлена".to_string())?;
@@ -389,15 +447,18 @@ impl Runtime {
     }
 }
 
-/// Обслуживает ли поднятая модель запрос по этому профилю.
+/// Обслуживает ли поднятая модель запрошенную цель.
 ///
 /// Сравнение идёт по модели. Подпись профиля — это способ выбрать модель,
 /// а не сама модель: `Balanced` и `Performance` выбирают одну и ту же, и
 /// перезапуск сервера из-за смены подписи стоил бы лишней загрузки с диска.
 /// Поэтому у резидентной модели хранится список профилей, ведущих к ней же,
-/// и вопрос «подходит ли она» решается по этому списку.
-fn serves(resident_profiles: &[Profile], profile: Profile) -> bool {
-    resident_profiles.contains(&profile)
+/// а точная цель сравнивается с идентификатором модели напрямую.
+fn serves(resident_id: &str, resident_profiles: &[Profile], target: Target) -> bool {
+    match target {
+        Target::Exact(id) => resident_id == id,
+        Target::Profile(profile) => resident_profiles.contains(&profile),
+    }
 }
 
 /// Требования к модели диалога.
@@ -546,12 +607,88 @@ mod tests {
     #[test]
     fn a_profile_change_without_a_model_change_keeps_the_model() {
         // Резидентна 9B: её выбирают и `Balanced`, и `Performance`.
+        let resident_id = "qwen3.5-9b-instruct-q4";
         let resident_profiles = vec![Profile::Balanced, Profile::Performance];
-        assert!(serves(&resident_profiles, Profile::Performance));
-        assert!(serves(&resident_profiles, Profile::Balanced));
+        assert!(serves(
+            resident_id,
+            &resident_profiles,
+            Target::Profile(Profile::Performance)
+        ));
+        assert!(serves(
+            resident_id,
+            &resident_profiles,
+            Target::Profile(Profile::Balanced)
+        ));
         // Другая модель — перезапуск нужен.
-        assert!(!serves(&resident_profiles, Profile::Eco));
-        assert!(!serves(&resident_profiles, Profile::Adaptive));
+        assert!(!serves(
+            resident_id,
+            &resident_profiles,
+            Target::Profile(Profile::Eco)
+        ));
+    }
+
+    /// Точная модель сравнивается по имени, а не по профилю.
+    ///
+    /// Голосовая модель не совпадает ни с одним профилем: она выбрана
+    /// требованием (поместиться рядом с синтезом речи), а не размером.
+    #[test]
+    fn an_exact_target_matches_only_its_own_model() {
+        let resident_id = "qwen3-4b-instruct-2507-q4";
+        assert!(serves(
+            resident_id,
+            &[],
+            Target::Exact("qwen3-4b-instruct-2507-q4")
+        ));
+        assert!(!serves(
+            resident_id,
+            &[Profile::Performance],
+            Target::Exact("qwen3.5-9b-instruct-q4")
+        ));
+    }
+
+    /// Голосовая модель помещается рядом с синтезом речи, а 9B — нет.
+    ///
+    /// Проверка по каталогу, а не по памяти автора: цифры VRAM берутся из
+    /// спецификации модели, резерв под синтез — из того же места. Про занятые
+    /// другими процессами 1,6 ГиБ — замер на эталонной машине
+    /// (`docs/MASTER_PLAN.md` §14.1): без них 9B + TTS формально влезают в
+    /// 12 ГиБ, и требование к 4B выглядело бы пустым.
+    #[test]
+    fn the_voice_model_fits_beside_the_speech_synthesizer() {
+        const MIB: u64 = 1024 * 1024;
+        /// Занято другими процессами на эталонной машине (замер 2026-10-25).
+        const EXTERNAL_MIB: u64 = 1638;
+        /// Ёмкость карты эталонной машины — RTX 3060 12 ГиБ.
+        const CARD_MIB: u64 = 12 * 1024;
+
+        let voice = alice_ai::find_model(alice_ai::VOICE_MODEL_ID).expect("голосовая модель");
+        let reserve = alice_ai::tts_vram_reserve() / MIB;
+        let card = CARD_MIB;
+
+        assert!(
+            voice.vram_bytes / MIB + reserve + EXTERNAL_MIB < card,
+            "голосовая модель ({} МиБ) и синтез ({} МиБ) не помещаются в карту",
+            voice.vram_bytes / MIB,
+            reserve
+        );
+        // 9B в такую компанию не входит: это и была причина требования.
+        let main = alice_ai::find_model("qwen3.5-9b-instruct-q4").expect("основная модель");
+        assert!(
+            main.vram_bytes / MIB + reserve + EXTERNAL_MIB > card,
+            "9B помещается рядом с синтезом — тогда требование к 4B не нужно"
+        );
+    }
+
+    /// Точная цель откатывается на самый лёгкий профиль.
+    ///
+    /// Откат на тяжёлую модель не помог бы: её выбрали именно потому, что
+    /// рядом с синтезом она не помещается.
+    #[test]
+    fn an_exact_target_falls_back_to_the_lightest_profile() {
+        assert_eq!(
+            Target::Exact(alice_ai::VOICE_MODEL_ID).fallback(Profile::Performance),
+            Target::Profile(Profile::Eco)
+        );
     }
 
     /// Классификатор и профиль остаются на двух исходах.
