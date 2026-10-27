@@ -12,7 +12,7 @@ use crate::error::{AiError, Result};
 use crate::local::{LlamaServer, LocalRuntime};
 use crate::message::{ChatRequest, ChatResponse};
 use crate::provider::{AiProvider, Availability};
-use crate::selection::{select_available, Requirements, Selection};
+use crate::selection::{select_available, select_exact_available, Requirements, Selection};
 use alice_core::cancel::CancelScope;
 use alice_core::result::OperationResult;
 use alice_fault::{
@@ -333,14 +333,64 @@ impl LocalAi {
 
     /// Только выбрать модель, не загружая её (для отчётов и тестов).
     pub fn select(&self, requirements: &Requirements) -> Result<Selection> {
-        let snapshot = SystemSnapshot::capture();
+        self.select_in(requirements, &SystemSnapshot::capture())
+    }
+
+    /// Выбрать модель по готовому снимку ресурсов.
+    ///
+    /// Снимок передаётся снаружи, когда вызывающий уже снял его: повторный
+    /// вызов `nvidia-smi` стоит десятки миллисекунд, а решение о модели не
+    /// должно зависеть от того, снят снимок или нет. Особенно важно, когда
+    /// вызывающий сравнивает выбор с уже работающей моделью: два решения,
+    /// принятые по разным снимкам, могут разойтись.
+    pub fn select_in(
+        &self,
+        requirements: &Requirements,
+        snapshot: &SystemSnapshot,
+    ) -> Result<Selection> {
         select_available(
             &self.catalog,
             requirements,
-            &snapshot,
+            snapshot,
             self.profile,
             |model| self.runtime.is_installed(model),
         )
+    }
+
+    /// Выбрать конкретную установленную модель, не загружая её.
+    ///
+    /// Нужна голосовому ходу: модель выбирается не «побольше» и не «поменьше»,
+    /// а точно — иначе 9B рядом с синтезом речи не помещается.
+    pub fn select_exact(&self, requirements: &Requirements, id: &str) -> Result<Selection> {
+        self.select_exact_in(requirements, &SystemSnapshot::capture(), id)
+    }
+
+    /// Выбрать конкретную модель по готовому снимку ресурсов.
+    pub fn select_exact_in(
+        &self,
+        requirements: &Requirements,
+        snapshot: &SystemSnapshot,
+        id: &str,
+    ) -> Result<Selection> {
+        select_exact_available(&self.catalog, requirements, snapshot, id, |model| {
+            self.runtime.is_installed(model)
+        })
+    }
+
+    /// Выбрать модель под конкретный профиль по готовому снимку.
+    ///
+    /// Отдельный путь, а не профиль слоя: вызывающему нужно знать, какая модель
+    /// соответствует *другому* профилю, чтобы сравнить её с уже работающей и
+    /// не перезапускать сервер из-за смены подписи.
+    pub fn model_for(
+        &self,
+        profile: Profile,
+        requirements: &Requirements,
+        snapshot: &SystemSnapshot,
+    ) -> Result<Selection> {
+        select_available(&self.catalog, requirements, snapshot, profile, |model| {
+            self.runtime.is_installed(model)
+        })
     }
 
     /// Проверить ресурсы, выбрать модель и запустить сервер.
@@ -353,19 +403,28 @@ impl LocalAi {
             self.profile,
             |model| self.runtime.is_installed(model),
         )?;
+        self.start(&selection, &snapshot)
+    }
+
+    /// Запустить сервер для уже выбранной модели.
+    ///
+    /// Выбор и запуск разделены намеренно: вызывающему нужно знать
+    /// идентификатор модели **до** запуска, чтобы сравнить его с уже
+    /// работающей и не перезапускать сервер зря.
+    pub fn start(&self, selection: &Selection, snapshot: &SystemSnapshot) -> Result<PreparedAi> {
         let manager = ResourceManager::with_profile(self.profile);
         let server = LlamaServer::start(
             &self.runtime,
             &selection.chosen,
-            &snapshot,
+            snapshot,
             &manager,
             self.arbiter,
             Duration::from_secs(120),
         )?;
         Ok(PreparedAi {
-            selection,
+            selection: selection.clone(),
             server,
-            snapshot,
+            snapshot: snapshot.clone(),
         })
     }
 
@@ -659,5 +718,37 @@ mod tests {
         let local = LocalAi::new(runtime, Profile::Eco);
         let selection = local.select(&Requirements::default()).expect("выбор");
         assert_eq!(selection.chosen.id, "qwen2.5-1.5b-instruct-q4");
+    }
+
+    /// Выбор под чужой профиль даёт ту же модель, что и выбор под свой.
+    ///
+    /// Runtime перебирает профили, чтобы узнать, какие ведут к уже поднятой
+    /// модели; если пути расходятся, резидентность будет решаться неверно.
+    #[test]
+    fn a_model_can_be_chosen_for_another_profile() {
+        let root = tempfile::tempdir().expect("каталог");
+        let models = root.path().join("models");
+        std::fs::create_dir_all(&models).expect("каталог");
+        for id in ["qwen2.5-0.5b-instruct-q4", "qwen2.5-1.5b-instruct-q4"] {
+            let spec = find(id).expect("модель");
+            std::fs::write(models.join(spec.file), b"gguf").expect("файл");
+        }
+        let runtime = LocalRuntime::with_paths(root.path().join("llama-server.exe"), &models);
+        let local = LocalAi::new(runtime, Profile::Eco);
+        let snapshot = SystemSnapshot::capture();
+        let requirements = Requirements::default();
+        let own = local
+            .model_for(Profile::Eco, &requirements, &snapshot)
+            .expect("свой профиль");
+        let other = local
+            .model_for(Profile::Performance, &requirements, &snapshot)
+            .expect("чужой профиль");
+        // Профили различаются выбором, но путь один и тот же.
+        assert_eq!(own.chosen.id, "qwen2.5-0.5b-instruct-q4");
+        assert_eq!(other.chosen.id, "qwen2.5-1.5b-instruct-q4");
+        let again = local
+            .select_in(&requirements, &snapshot)
+            .expect("тот же выбор");
+        assert_eq!(again.chosen.id, own.chosen.id);
     }
 }

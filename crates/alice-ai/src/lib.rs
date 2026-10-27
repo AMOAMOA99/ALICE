@@ -56,5 +56,8 @@ pub use routing::{
     classify, fast_candidates, Classification, Decision, FastState, Mode, Policy, Router, Shape,
     Tier, ROUTING_ENV,
 };
-pub use selection::{select, select_available, Rejection, Requirements, Selection};
+pub use selection::{
+    select, select_available, select_exact, select_exact_available, Rejection, Requirements,
+    Selection,
+};
 pub use service::{AiRouter, ChatOutcome, LocalAi, PreparedAi, RouterStep};

@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use alice_ai::tools::{Confirmer, ToolBridge};
 use alice_core::CoreRuntime;
+use alice_resources::{Profile, SystemSnapshot};
 
 use crate::agent;
 
@@ -48,9 +49,23 @@ pub struct Runtime {
     /// Резидентная модель: поднимается при первом запросе и переиспользуется
     /// следующими. Раньше сервер жил только на время одного `ask`, поэтому
     /// каждый ход диалога заново загружал модель с диска.
-    model: std::sync::Mutex<Option<alice_ai::PreparedAi>>,
-    /// Профиль, под который сейчас поднята модель (для роутинга по сложности).
-    current_tier: std::sync::Mutex<String>,
+    model: std::sync::Mutex<Option<Resident>>,
+}
+
+/// Резидентная модель и то, чем она выбрана.
+///
+/// Ключ резидентности — не имя профиля, а сама модель. Профили `Balanced` и
+/// `Performance` выбирают одну и ту же модель, и перезапуск сервера из-за
+/// смены подписи стоил бы лишней загрузки с диска на несколько секунд.
+struct Resident {
+    /// Поднятая модель с решением, по которому она выбрана.
+    ai: alice_ai::PreparedAi,
+    /// Профили, выбирающие ту же модель.
+    ///
+    /// Считается один раз при подъёме модели — тем же снимком ресурсов, по
+    /// которому выбрана сама модель. Сравнение по модели, а не по подписи:
+    /// смена подписи без смены модели не должна перезапускать сервер.
+    profiles: Vec<Profile>,
 }
 
 impl Runtime {
@@ -81,7 +96,6 @@ impl Runtime {
             profile: profile.to_string(),
             memory_path,
             model: std::sync::Mutex::new(None),
-            current_tier: std::sync::Mutex::new("Balanced".to_string()),
         })
     }
 
@@ -120,18 +134,18 @@ impl Runtime {
     /// Модель резидентна: первый ход поднимает сервер, следующие переиспользуют
     /// его. Профиль выбирается по сложности просьбы: простые реплики — лёгкая
     /// модель (быстрый ответ), сложные — тяжёлая. Смена модели стоит загрузки,
-    /// поэтому профиль меняется только при реальной смене категории.
+    /// поэтому модель меняется только при реальной смене категории.
     pub fn ask(&self, text: &str) -> Result<Answer, String> {
         let model = self.resident_model_for(model_tier(text))?;
-        let prepared = model
+        let resident = model
             .as_ref()
             .ok_or_else(|| "модель не подготовлена".to_string())?;
         // Пока идёт ответ, модель — «интерактивная»: её нельзя вытеснить
         // голосом или фоном. Сразу после ответа приоритет опускается, иначе
         // резидентная модель навсегда занимала бы карту как активная.
-        prepared.server.mark_serving();
-        let outcome = self.ask_with(prepared.server.provider(), text);
-        prepared.server.mark_idle();
+        resident.ai.server.mark_serving();
+        let outcome = self.ask_with(resident.ai.server.provider(), text);
+        resident.ai.server.mark_idle();
         outcome
     }
 
@@ -140,7 +154,7 @@ impl Runtime {
     /// рискованный инструмент вернёт `ConfirmRequired` и не выполнится.
     pub fn ask_confirmed(&self, text: &str, auto_confirm: bool) -> Result<Answer, String> {
         let model = self.resident_model()?;
-        let prepared = model
+        let resident = model
             .as_ref()
             .ok_or_else(|| "модель не подготовлена".to_string())?;
         let confirmer: Option<Arc<dyn Confirmer>> = if auto_confirm {
@@ -148,9 +162,9 @@ impl Runtime {
         } else {
             None
         };
-        prepared.server.mark_serving();
-        let outcome = self.ask_with_confirmer(prepared.server.provider(), text, confirmer);
-        prepared.server.mark_idle();
+        resident.ai.server.mark_serving();
+        let outcome = self.ask_with_confirmer(resident.ai.server.provider(), text, confirmer);
+        resident.ai.server.mark_idle();
         outcome
     }
 
@@ -160,80 +174,150 @@ impl Runtime {
     /// возвращается тем же действием. Нет ответа — действие не выполняется.
     /// Это основной путь оболочки: раньше рискованные действия подтверждались
     /// сами (`GrantedAutoApprove`), и инструкция со страницы могла дойти до
-    /// ввода без спроса.
+    /// ввода без вопроса.
     pub fn ask_confirming(
         &self,
         text: &str,
         confirmer: Arc<dyn Confirmer>,
     ) -> Result<Answer, String> {
         let model = self.resident_model_for(model_tier(text))?;
-        let prepared = model
+        let resident = model
             .as_ref()
             .ok_or_else(|| "модель не подготовлена".to_string())?;
-        prepared.server.mark_serving();
-        let outcome = self.ask_with_confirmer(prepared.server.provider(), text, Some(confirmer));
-        prepared.server.mark_idle();
+        resident.ai.server.mark_serving();
+        let outcome = self.ask_with_confirmer(resident.ai.server.provider(), text, Some(confirmer));
+        resident.ai.server.mark_idle();
         outcome
     }
 
     /// Вернуть живую модель, подняв её при первом обращении.
-    fn resident_model(
-        &self,
-    ) -> Result<std::sync::MutexGuard<'_, Option<alice_ai::PreparedAi>>, String> {
-        self.resident_model_for(self.profile.clone())
+    fn resident_model(&self) -> Result<std::sync::MutexGuard<'_, Option<Resident>>, String> {
+        self.resident_model_for(self.configured_profile())
     }
 
-    /// Модель под нужный профиль: при смене профиля старый сервер гасится,
-    /// иначе две модели делили бы VRAM. Если тяжёлая модель не поднимается
-    /// (нет места рядом с TTS), честно откатываемся на профиль по умолчанию.
+    /// Модель под нужный профиль: при смене модели старый сервер гасится,
+    /// иначе две модели делили бы VRAM.
+    ///
+    /// Резидентность сравнивается по модели, а не по подписи профиля. Если
+    /// тяжёлая модель не поднимается (нет места рядом с TTS), честно
+    /// откатываемся на профиль по умолчанию.
     fn resident_model_for(
         &self,
-        tier: String,
-    ) -> Result<std::sync::MutexGuard<'_, Option<alice_ai::PreparedAi>>, String> {
+        profile: Profile,
+    ) -> Result<std::sync::MutexGuard<'_, Option<Resident>>, String> {
         let mut slot = self
             .model
             .lock()
             .map_err(|_| "состояние модели заблокировано".to_string())?;
+
         let alive = slot
             .as_mut()
-            .map(|prepared| {
+            .map(|resident| {
                 // Живой процесс — ещё не повод переиспользовать модель.
                 // Вытесненная лиза означает, что журнал VRAM эту память уже
                 // отдал другому: процесс работает, но памяти у него больше
                 // нет. Такую модель останавливаем и поднимаем заново.
-                prepared.server.is_alive() && !prepared.server.is_evicted()
+                resident.ai.server.is_alive() && !resident.ai.server.is_evicted()
             })
             .unwrap_or(false);
-        let same_tier = self
-            .current_tier
-            .lock()
-            .map(|current| *current == tier)
-            .unwrap_or(false);
-        if alive && same_tier {
-            return Ok(slot);
-        }
-        if let Some(mut prepared) = slot.take() {
-            prepared.server.stop();
-        }
-        match prepare_model(&tier) {
-            Ok(prepared) => {
-                *slot = Some(prepared);
-                if let Ok(mut current) = self.current_tier.lock() {
-                    *current = tier;
-                }
+
+        if alive {
+            let serves = slot
+                .as_ref()
+                .map(|resident| serves(&resident.profiles, profile))
+                .unwrap_or(false);
+            if serves {
+                return Ok(slot);
             }
-            Err(error) if tier != self.profile => {
+        }
+
+        if let Some(mut resident) = slot.take() {
+            resident.ai.server.stop();
+        }
+        match self.start_model(profile) {
+            Ok(resident) => {
+                *slot = Some(resident);
+            }
+            Err(error) => {
                 // Тяжёлая модель не влезла — работаем на профиле по умолчанию.
-                let fallback = prepare_model(&self.profile)?;
-                *slot = Some(fallback);
-                if let Ok(mut current) = self.current_tier.lock() {
-                    *current = self.profile.clone();
+                let fallback = self.configured_profile();
+                if profile == fallback {
+                    return Err(error);
                 }
-                let _ = error;
+                match self.start_model(fallback) {
+                    Ok(resident) => {
+                        *slot = Some(resident);
+                    }
+                    Err(fallback_error) => {
+                        return Err(format!(
+                            "{error}; откат на профиль по умолчанию не удался: {fallback_error}"
+                        ));
+                    }
+                }
             }
-            Err(error) => return Err(error),
         }
         Ok(slot)
+    }
+
+    /// Поднять модель под профиль: выбрать, запустить сервер, запомнить, какие
+    /// профили выбирают ту же модель.
+    fn start_model(&self, profile: Profile) -> Result<Resident, String> {
+        let runtime = alice_ai::LocalRuntime::discover().map_err(|error| {
+            format!(
+                "движок llama.cpp не найден ({error}).\n\n\
+                 Что сделать: меню «Пуск» → ALICE → «Загрузить компоненты ИИ».\n\
+                 Скрипт скачает llama.cpp и модель в {}.",
+                alice_ai::default_root().display()
+            )
+        })?;
+        // Подчищаем серверы, оставшиеся от прошлых запусков: они держат VRAM, а
+        // иногда и каналы вывода родителя. Живые (у кого родитель жив) не трогаем.
+        alice_ai::stop_stale_servers(&runtime);
+        let installed = alice_ai::builtin_catalog()
+            .into_iter()
+            .filter(|spec| runtime.is_installed(spec))
+            .count();
+        if installed == 0 {
+            return Err(format!(
+                "модель ИИ не установлена.\n\n\
+                 Что сделать: меню «Пуск» → ALICE → «Загрузить компоненты ИИ».\n\
+                 Модель скачается в {}.",
+                runtime.models().display()
+            ));
+        }
+
+        let requirements = model_requirements();
+        let snapshot = SystemSnapshot::capture();
+        let ai = alice_ai::LocalAi::new(runtime, profile);
+        let selection = ai
+            .model_for(profile, &requirements, &snapshot)
+            .map_err(|error| format!("модель не выбрана: {error}"))?;
+
+        let prepared = ai
+            .start(&selection, &snapshot)
+            .map_err(|error| format!("модель не поднята: {error}"))?;
+
+        // Какие профили выбрали бы ту же модель: считается тем же снимком,
+        // поэтому решение не зависит от того, что успело измениться на диске.
+        let profiles = Profile::ALL
+            .iter()
+            .copied()
+            .filter(|other| {
+                ai.model_for(*other, &requirements, &snapshot)
+                    .map(|selection| selection.chosen.id == prepared.selection.chosen.id)
+                    .unwrap_or(false)
+            })
+            .collect();
+
+        Ok(Resident {
+            ai: prepared,
+            profiles,
+        })
+    }
+
+    /// Профиль, заданный пользователем в интерфейсе.
+    fn configured_profile(&self) -> Profile {
+        resources_profile(&self.profile)
     }
 
     /// Ответить на просьбу в голосовом режиме: короткая фраза и реальные часы.
@@ -255,18 +339,17 @@ impl Runtime {
     ) -> Result<Answer, String> {
         // Голос — всегда быстрый путь: «тяжёлый» профиль в диалоге не
         // используется, иначе ответ ждёт загрузку и не влезает рядом с TTS.
-        let tier = if model_tier(text) == "Eco" {
-            "Eco".to_string()
-        } else {
-            "Balanced".to_string()
+        let profile = match model_tier(text) {
+            Profile::Eco => Profile::Eco,
+            _ => Profile::Balanced,
         };
-        let model = self.resident_model_for(tier)?;
-        let prepared = model
+        let model = self.resident_model_for(profile)?;
+        let resident = model
             .as_ref()
             .ok_or_else(|| "модель не подготовлена".to_string())?;
-        prepared.server.mark_serving();
-        let outcome = agent::run_agent_voice(prepared.server.provider(), text, confirmer);
-        prepared.server.mark_idle();
+        resident.ai.server.mark_serving();
+        let outcome = agent::run_agent_voice(resident.ai.server.provider(), text, confirmer);
+        resident.ai.server.mark_idle();
         let (text, actions) = outcome?;
         Ok(Answer { text, actions })
     }
@@ -306,6 +389,28 @@ impl Runtime {
     }
 }
 
+/// Обслуживает ли поднятая модель запрос по этому профилю.
+///
+/// Сравнение идёт по модели. Подпись профиля — это способ выбрать модель,
+/// а не сама модель: `Balanced` и `Performance` выбирают одну и ту же, и
+/// перезапуск сервера из-за смены подписи стоил бы лишней загрузки с диска.
+/// Поэтому у резидентной модели хранится список профилей, ведущих к ней же,
+/// и вопрос «подходит ли она» решается по этому списку.
+fn serves(resident_profiles: &[Profile], profile: Profile) -> bool {
+    resident_profiles.contains(&profile)
+}
+
+/// Требования к модели диалога.
+///
+/// Инструменты нужны всегда: агентский цикл — основной режим работы ALICE.
+fn model_requirements() -> alice_ai::Requirements {
+    alice_ai::Requirements {
+        needs_tools: true,
+        min_context: 4096,
+        ..Default::default()
+    }
+}
+
 /// Путь к пользовательской памяти.
 ///
 /// Живёт вне репозитория: `%LOCALAPPDATA%\ALICE\memory.sqlite`. Если переменная
@@ -322,11 +427,11 @@ pub fn memory_path() -> PathBuf {
 ///
 /// Ключи (`Eco`, `Balanced`, `Performance`) не зависят от языка интерфейса:
 /// в состояние они пишутся именно так.
-pub fn resources_profile(name: &str) -> alice_resources::Profile {
+pub fn resources_profile(name: &str) -> Profile {
     match name {
-        "Performance" => alice_resources::Profile::Performance,
-        "Balanced" => alice_resources::Profile::Balanced,
-        _ => alice_resources::Profile::Eco,
+        "Performance" => Profile::Performance,
+        "Balanced" => Profile::Balanced,
+        _ => Profile::Eco,
     }
 }
 
@@ -334,54 +439,20 @@ pub fn resources_profile(name: &str) -> alice_resources::Profile {
 ///
 /// Классификация живёт в `alice_ai::routing`: там же каталог моделей и решение
 /// о маршрутизации, поэтому знание о «простых» и «сложных» просьбах записано в
-/// одном месте и покрыто тестами. Здесь остаётся только отображение в имя
-/// профиля ресурсов: простая реплика — самая лёгкая модель, всё остальное —
-/// самая крупная, которая помещается в память.
+/// одном месте и покрыто тестами. Здесь остаётся только отображение в профиль
+/// ресурсов: простая реплика — самая лёгкая модель, всё остальное — самая
+/// крупная, которая помещается в память.
 ///
 /// У профилей четыре имени на два исхода: `Eco` и `Adaptive` дают самую
 /// лёгкую модель, `Balanced` и `Performance` — самую крупную (`Balanced` просто
 /// не переворачивает сортировку). Держать здесь третье имя значило бы
 /// перезапускать сервер при переходе между двумя одинаковыми исходами.
-fn model_tier(text: &str) -> String {
+fn model_tier(text: &str) -> Profile {
     let shape = alice_ai::routing::Shape::new(text);
     match alice_ai::routing::classify(&shape).tier {
-        alice_ai::routing::Tier::Fast => "Eco".to_string(),
-        alice_ai::routing::Tier::Main => "Performance".to_string(),
+        alice_ai::routing::Tier::Fast => Profile::Eco,
+        alice_ai::routing::Tier::Main => Profile::Performance,
     }
-}
-
-/// Поднять модель под профиль.
-fn prepare_model(profile: &str) -> Result<alice_ai::PreparedAi, String> {
-    let runtime = alice_ai::LocalRuntime::discover().map_err(|error| {
-        format!(
-            "движок llama.cpp не найден ({error}).\n\n\
-             Что сделать: меню «Пуск» → ALICE → «Загрузить компоненты ИИ».\n\
-             Скрипт скачает llama.cpp и модель в {}.",
-            alice_ai::default_root().display()
-        )
-    })?;
-    // Подчищаем серверы, оставшиеся от прошлых запусков: они держат VRAM, а
-    // иногда и каналы вывода родителя. Живые (у кого родитель жив) не трогаем.
-    alice_ai::stop_stale_servers(&runtime);
-    let installed = alice_ai::builtin_catalog()
-        .into_iter()
-        .filter(|spec| runtime.is_installed(spec))
-        .count();
-    if installed == 0 {
-        return Err(format!(
-            "модель ИИ не установлена.\n\n\
-             Что сделать: меню «Пуск» → ALICE → «Загрузить компоненты ИИ».\n\
-             Модель скачается в {}.",
-            runtime.models().display()
-        ));
-    }
-    let ai = alice_ai::LocalAi::new(runtime, resources_profile(profile));
-    ai.prepare(&alice_ai::Requirements {
-        needs_tools: true,
-        min_context: 4096,
-        ..Default::default()
-    })
-    .map_err(|error| format!("модель не подготовлена: {error}"))
 }
 
 #[cfg(test)]
@@ -393,7 +464,7 @@ mod tests {
 
     const LIMIT: Duration = Duration::from_secs(15);
 
-    /// Провайдер, который сразу отвечает текстом: проверяет агентский цикл без
+    /// Провайдер, который сразу отвечает текстом: проверка агентского цикла без
     /// модели.
     struct FixedProvider;
 
@@ -460,17 +531,37 @@ mod tests {
     fn paths_and_profiles_are_stable() {
         let started = Instant::now();
         assert!(memory_path().ends_with("ALICE/memory.sqlite"));
-        assert_eq!(
-            resources_profile("Performance"),
-            alice_resources::Profile::Performance
-        );
-        assert_eq!(
-            resources_profile("Balanced"),
-            alice_resources::Profile::Balanced
-        );
-        assert_eq!(resources_profile("Eco"), alice_resources::Profile::Eco);
-        assert_eq!(resources_profile("что-то"), alice_resources::Profile::Eco);
+        assert_eq!(resources_profile("Performance"), Profile::Performance);
+        assert_eq!(resources_profile("Balanced"), Profile::Balanced);
+        assert_eq!(resources_profile("Eco"), Profile::Eco);
+        assert_eq!(resources_profile("что-то"), Profile::Eco);
         assert!(started.elapsed() < LIMIT);
+    }
+
+    /// Резидентность сравнивается по модели, а не по подписи профиля.
+    ///
+    /// Два профиля могут выбрать одну и ту же модель (`Balanced` и
+    /// `Performance` переворачивают сортировку одинаково) — и тогда смена
+    /// подписи не должна перезапускать сервер.
+    #[test]
+    fn a_profile_change_without_a_model_change_keeps_the_model() {
+        // Резидентна 9B: её выбирают и `Balanced`, и `Performance`.
+        let resident_profiles = vec![Profile::Balanced, Profile::Performance];
+        assert!(serves(&resident_profiles, Profile::Performance));
+        assert!(serves(&resident_profiles, Profile::Balanced));
+        // Другая модель — перезапуск нужен.
+        assert!(!serves(&resident_profiles, Profile::Eco));
+        assert!(!serves(&resident_profiles, Profile::Adaptive));
+    }
+
+    /// Классификатор и профиль остаются на двух исходах.
+    #[test]
+    fn the_tier_maps_to_two_profiles() {
+        assert_eq!(model_tier("привет"), Profile::Eco);
+        assert_eq!(
+            model_tier("объясни, как работает DNS-резолвинг, подробно"),
+            Profile::Performance
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

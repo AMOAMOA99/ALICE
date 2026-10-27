@@ -102,6 +102,39 @@ pub fn select_available(
     select(&installed, requirements, snapshot, profile)
 }
 
+/// Выбрать конкретную установленную модель по идентификатору.
+///
+/// Как [`select_available`], но по точному идентификатору: профиль здесь
+/// бесполезен — он выбирает «самую большую» или «самую маленькую», а голосовому
+/// ходу нужна конкретная модель, которая помещается рядом с синтезом речи.
+pub fn select_exact_available(
+    catalog: &[ModelSpec],
+    requirements: &Requirements,
+    snapshot: &SystemSnapshot,
+    id: &str,
+    is_installed: impl Fn(&ModelSpec) -> bool,
+) -> Result<Selection> {
+    let installed = catalog
+        .iter()
+        .filter(|model| is_installed(model))
+        .cloned()
+        .collect::<Vec<_>>();
+
+    if installed.is_empty() {
+        let expected = catalog
+            .iter()
+            .map(|model| model.file)
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(AiError::unavailable(
+            "локальная модель",
+            format!("ни один файл модели не найден; ожидались: {expected}"),
+        ));
+    }
+
+    select_exact(&installed, requirements, snapshot, id)
+}
+
 /// Выбрать локальную модель.
 pub fn select(
     catalog: &[ModelSpec],
@@ -109,6 +142,80 @@ pub fn select(
     snapshot: &SystemSnapshot,
     profile: Profile,
 ) -> Result<Selection> {
+    let (mut candidates, rejected) = eligible(catalog, requirements, snapshot);
+
+    if candidates.is_empty() {
+        return Err(AiError::NoModel(rejection_reasons(&rejected)));
+    }
+
+    // Eco/Adaptive — минимальная достаточная модель; Performance — максимальная.
+    let smallest_first = matches!(profile, Profile::Eco | Profile::Adaptive);
+    candidates.sort_by(|left, right| {
+        left.parameters_b
+            .partial_cmp(&right.parameters_b)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    if !smallest_first {
+        candidates.reverse();
+    }
+
+    let chosen = candidates.remove(0);
+    let rationale = format!(
+        "профиль '{}' ({}): {}",
+        profile_name(profile),
+        if smallest_first {
+            "минимальная достаточно качественная модель"
+        } else {
+            "максимальная модель, которая помещается в память"
+        },
+        chosen.rationale()
+    );
+
+    Ok(Selection {
+        chosen,
+        rejected,
+        rationale,
+    })
+}
+
+/// Выбрать конкретную модель по идентификатору.
+///
+/// Отдельный путь, а не профиль: голосовой ход требует именно 4B, а профиль
+/// на машине с 12 ГиБ выбирает 9B — и рядом с синтезом речи 9B не помещается.
+/// Профиль здесь был бы способом сказать «не то».
+pub fn select_exact(
+    catalog: &[ModelSpec],
+    requirements: &Requirements,
+    snapshot: &SystemSnapshot,
+    id: &str,
+) -> Result<Selection> {
+    let (candidates, rejected) = eligible(catalog, requirements, snapshot);
+    let chosen = match candidates.into_iter().find(|model| model.id == id) {
+        Some(model) => model,
+        None => {
+            let reasons = rejection_reasons(&rejected);
+            return Err(AiError::NoModel(format!(
+                "{reasons}; запрошенная модель '{id}' не подходит"
+            )));
+        }
+    };
+    Ok(Selection {
+        rationale: format!("запрошенная модель '{id}': {}", chosen.rationale()),
+        chosen,
+        rejected,
+    })
+}
+
+/// Отделить подходящие модели от отклонённых.
+///
+/// Правила отказа одинаковы для любого выбора: способность, контекст,
+/// качество русского языка и память. Различается только то, какую из
+/// оставшихся моделей берут — и это делает вызывающий.
+fn eligible(
+    catalog: &[ModelSpec],
+    requirements: &Requirements,
+    snapshot: &SystemSnapshot,
+) -> (Vec<ModelSpec>, Vec<Rejection>) {
     let vram = snapshot.gpu.as_ref().and_then(|gpu| gpu.vram_bytes);
     let mut candidates = Vec::new();
     let mut rejected = Vec::new();
@@ -170,43 +277,16 @@ pub fn select(
         candidates.push(model.clone());
     }
 
-    if candidates.is_empty() {
-        let reasons = rejected
-            .iter()
-            .map(|item| format!("{}: {}", item.id, item.reason))
-            .collect::<Vec<_>>()
-            .join("; ");
-        return Err(AiError::NoModel(reasons));
-    }
+    (candidates, rejected)
+}
 
-    // Eco/Adaptive — минимальная достаточная модель; Performance — максимальная.
-    let smallest_first = matches!(profile, Profile::Eco | Profile::Adaptive);
-    candidates.sort_by(|left, right| {
-        left.parameters_b
-            .partial_cmp(&right.parameters_b)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    if !smallest_first {
-        candidates.reverse();
-    }
-
-    let chosen = candidates.remove(0);
-    let rationale = format!(
-        "профиль '{}' ({}): {}",
-        profile_name(profile),
-        if smallest_first {
-            "минимальная достаточно качественная модель"
-        } else {
-            "максимальная модель, которая помещается в память"
-        },
-        chosen.rationale()
-    );
-
-    Ok(Selection {
-        chosen,
-        rejected,
-        rationale,
-    })
+/// Причины отказа одной строкой.
+fn rejection_reasons(rejected: &[Rejection]) -> String {
+    rejected
+        .iter()
+        .map(|item| format!("{}: {}", item.id, item.reason))
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 fn profile_name(profile: Profile) -> &'static str {
@@ -457,5 +537,99 @@ mod tests {
         let text = selection.explain();
         assert!(text.contains("Отклонены"));
         assert!(find("qwen2.5-0.5b-instruct-q4").is_some());
+    }
+
+    /// Точный выбор берёт именно названную модель, а не «ту, что помещается».
+    #[test]
+    fn an_exact_choice_takes_the_named_model() {
+        let selection = select_exact(
+            &builtin_catalog(),
+            &Requirements::default(),
+            &snapshot(Some(12 * GIB), 32 * GIB),
+            "qwen3-4b-instruct-2507-q4",
+        )
+        .expect("выбор");
+        assert_eq!(selection.chosen.id, "qwen3-4b-instruct-2507-q4");
+        assert!(selection.rationale.contains("qwen3-4b-instruct-2507-q4"));
+    }
+
+    /// Профиль на той же машине выбрал бы 9B — и рядом с синтезом речи она
+    /// не поместилась бы. Точный выбор — это способ сказать «именно 4B».
+    #[test]
+    fn an_exact_choice_ignores_the_profile() {
+        let profile_choice = select(
+            &builtin_catalog(),
+            &Requirements::default(),
+            &snapshot(Some(12 * GIB), 32 * GIB),
+            Profile::Performance,
+        )
+        .expect("выбор по профилю");
+        let exact_choice = select_exact(
+            &builtin_catalog(),
+            &Requirements::default(),
+            &snapshot(Some(12 * GIB), 32 * GIB),
+            "qwen3-4b-instruct-2507-q4",
+        )
+        .expect("точный выбор");
+        assert_eq!(profile_choice.chosen.id, "qwen3.5-9b-instruct-q4");
+        assert_eq!(exact_choice.chosen.id, "qwen3-4b-instruct-2507-q4");
+    }
+
+    /// Несуществующее имя — ошибка с перечислением причин, а не тихая
+    /// подмена другой моделью.
+    #[test]
+    fn an_unknown_model_name_is_an_error() {
+        let error = select_exact(
+            &builtin_catalog(),
+            &Requirements::default(),
+            &snapshot(Some(12 * GIB), 32 * GIB),
+            "qwen9-nonexistent",
+        )
+        .expect_err("нет такой модели");
+        match error {
+            AiError::NoModel(reason) => {
+                assert!(reason.contains("qwen9-nonexistent"), "непонятно: {reason}");
+            }
+            other => panic!("ожидался NoModel, получено {other:?}"),
+        }
+    }
+
+    /// Draft-модель нельзя выбрать точно: она не отвечает пользователю.
+    #[test]
+    fn a_draft_model_cannot_be_chosen_exactly() {
+        let error = select_exact(
+            &builtin_catalog(),
+            &Requirements::default(),
+            &snapshot(Some(12 * GIB), 32 * GIB),
+            "qwen3.5-4b-instruct-q4",
+        )
+        .expect_err("draft не выбирается");
+        match error {
+            AiError::NoModel(reason) => {
+                assert!(
+                    reason.contains("qwen3.5-4b-instruct-q4"),
+                    "непонятно: {reason}"
+                );
+            }
+            other => panic!("ожидался NoModel, получено {other:?}"),
+        }
+    }
+
+    /// Точный выбор по установленным моделям: если на диске её нет — честная
+    /// ошибка со списком ожидаемых файлов.
+    #[test]
+    fn an_exact_choice_requires_an_installed_model() {
+        let error = select_exact_available(
+            &builtin_catalog(),
+            &Requirements::default(),
+            &snapshot(Some(12 * GIB), 32 * GIB),
+            "qwen3-4b-instruct-2507-q4",
+            |_| false,
+        )
+        .expect_err("модель не установлена");
+        assert!(matches!(error, AiError::Unavailable { .. }));
+        assert!(error
+            .to_string()
+            .contains("qwen3-4b-instruct-2507-q4_k_m.gguf"));
     }
 }
