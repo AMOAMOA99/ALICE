@@ -35,7 +35,9 @@ pub mod selection;
 pub mod service;
 pub mod tools;
 
-pub use catalog::{builtin_catalog, find as find_model, ModelSpec, Rating, VOICE_MODEL_ID};
+pub use catalog::{
+    builtin_catalog, find as find_model, ModelSpec, Rating, HEAVY_MODEL_ID, VOICE_MODEL_ID,
+};
 pub use context::{fit, ContextBudget, Fitted};
 pub use error::{AiError, Result};
 pub use gguf::{GgufInfo, KvGeometry};

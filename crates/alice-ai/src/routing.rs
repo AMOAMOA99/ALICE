@@ -271,6 +271,38 @@ fn contains_any(text: &str, markers: &[&'static str]) -> bool {
     markers.iter().any(|marker| text.contains(marker))
 }
 
+/// Признаки многошаговой работы, которой мало основной модели.
+const HEAVY_MARKERS: [&str; 8] = [
+    "докажи",
+    "пошагово реши",
+    "реши задачу",
+    "напиши программу",
+    "напиши функцию",
+    "напиши скрипт",
+    "реализуй",
+    "оптимизируй",
+];
+
+/// Нужна ли этому запросу тяжёлая модель (передача, `HEAVY_MODEL_ID`).
+///
+/// Отдельно от [`classify`]: tier отвечает «малая или основная», а тяжёлая —
+/// не «ещё более основная», а другой механизм: подъём по точному
+/// идентификатору с остановкой резидента и возвратом после ответа.
+///
+/// Правило сознательно узкое: маркер многошаговой работы И просьба не
+/// короткая. Одно слово на короткой реплике («докажи, что 2+2=4») передачи
+/// не заслуживает — подъём тяжёлой модели стоит десятки секунд, и ложные
+/// срабатывания дороже, чем у основной модели.
+pub fn wants_heavy(shape: &Shape<'_>) -> bool {
+    let trimmed = shape.text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let long_enough =
+        trimmed.chars().count() > SIMPLE_REQUEST_CHARS || shape.prompt_tokens > LARGE_PROMPT_TOKENS;
+    long_enough && contains_any(&trimmed.to_lowercase(), &HEAVY_MARKERS)
+}
+
 /// Политика маршрутизации.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Policy {

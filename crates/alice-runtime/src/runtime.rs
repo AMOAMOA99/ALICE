@@ -82,7 +82,17 @@ impl Target {
                     Self::Profile(configured)
                 }
             }
-            Self::Exact(_) => Self::Profile(Profile::Eco),
+            Self::Exact(id) => {
+                if id == alice_ai::HEAVY_MODEL_ID {
+                    // Сорванная передача возвращает основную модель: сложный
+                    // вопрос, отвеченный самой лёгкой моделью, хуже вопроса,
+                    // отвеченного основной.
+                    Self::Profile(configured)
+                } else {
+                    // Голос: рядом с синтезом речи помещается только лёгкая.
+                    Self::Profile(Profile::Eco)
+                }
+            }
         }
     }
 }
@@ -185,7 +195,7 @@ impl Runtime {
     /// модель (быстрый ответ), сложные — тяжёлая. Смена модели стоит загрузки,
     /// поэтому модель меняется только при реальной смене категории.
     pub fn ask(&self, text: &str) -> Result<Answer, String> {
-        let model = self.resident_model_for(Target::Profile(model_tier(text)))?;
+        let model = self.resident_model_for(model_tier(text))?;
         let resident = model
             .as_ref()
             .ok_or_else(|| "модель не подготовлена".to_string())?;
@@ -229,7 +239,7 @@ impl Runtime {
         text: &str,
         confirmer: Arc<dyn Confirmer>,
     ) -> Result<Answer, String> {
-        let model = self.resident_model_for(Target::Profile(model_tier(text)))?;
+        let model = self.resident_model_for(model_tier(text))?;
         let resident = model
             .as_ref()
             .ok_or_else(|| "модель не подготовлена".to_string())?;
@@ -496,23 +506,28 @@ pub fn resources_profile(name: &str) -> Profile {
     }
 }
 
-/// Профиль модели по сложности просьбы.
+/// Цель для текстового запроса.
 ///
 /// Классификация живёт в `alice_ai::routing`: там же каталог моделей и решение
-/// о маршрутизации, поэтому знание о «простых» и «сложных» просьбах записано в
-/// одном месте и покрыто тестами. Здесь остаётся только отображение в профиль
-/// ресурсов: простая реплика — самая лёгкая модель, всё остальное — самая
-/// крупная, которая помещается в память.
+/// о маршрутизации, поэтому знание о «простых», «сложных» и «тяжёлых» просьбах
+/// записано в одном месте и покрыто тестами. Здесь остаётся отображение в цель:
+/// простая реплика — самая лёгкая модель, обычный вопрос — самая крупная, а
+/// многошаговая работа — тяжёлая модель по точному идентификатору.
 ///
 /// У профилей четыре имени на два исхода: `Eco` и `Adaptive` дают самую
 /// лёгкую модель, `Balanced` и `Performance` — самую крупную (`Balanced` просто
-/// не переворачивает сортировку). Держать здесь третье имя значило бы
-/// перезапускать сервер при переходе между двумя одинаковыми исходами.
-fn model_tier(text: &str) -> Profile {
+/// не переворачивает сортировку). Держать здесь третье профильное имя значило
+/// бы перезапускать сервер при переходе между двумя одинаковыми исходами.
+/// Тяжёлая модель — не третий профиль, а точный идентификатор: она поднимается
+/// только для передачи и гасится первым же профильным запросом.
+fn model_tier(text: &str) -> Target {
     let shape = alice_ai::routing::Shape::new(text);
+    if alice_ai::routing::wants_heavy(&shape) {
+        return Target::Exact(alice_ai::HEAVY_MODEL_ID);
+    }
     match alice_ai::routing::classify(&shape).tier {
-        alice_ai::routing::Tier::Fast => Profile::Eco,
-        alice_ai::routing::Tier::Main => Profile::Performance,
+        alice_ai::routing::Tier::Fast => Target::Profile(Profile::Eco),
+        alice_ai::routing::Tier::Main => Target::Profile(Profile::Performance),
     }
 }
 
@@ -691,13 +706,50 @@ mod tests {
         );
     }
 
-    /// Классификатор и профиль остаются на двух исходах.
+    /// Классификатор и профиль остаются на двух исходах, передача — на третьем.
     #[test]
     fn the_tier_maps_to_two_profiles() {
-        assert_eq!(model_tier("привет"), Profile::Eco);
+        assert_eq!(model_tier("привет"), Target::Profile(Profile::Eco));
         assert_eq!(
             model_tier("объясни, как работает DNS-резолвинг, подробно"),
-            Profile::Performance
+            Target::Profile(Profile::Performance)
+        );
+    }
+
+    /// Многошаговая работа на длинной просьбе уходит на тяжёлую модель,
+    /// а то же слово на короткой реплике — нет: подъём 27B стоит десятков
+    /// секунд, ложные срабатывания дороже выигрыша.
+    #[test]
+    fn heavy_handoff_needs_a_marker_and_length() {
+        let long = "Докажи корректность алгоритма Дейкстры для произвольных \
+                    неотрицательных весов и объясни, почему он ломается на отрицательных \
+                    рёбрах, с пошаговым разбором контрпримера.";
+        assert_eq!(model_tier(long), Target::Exact(alice_ai::HEAVY_MODEL_ID));
+        assert_eq!(
+            model_tier("докажи, что 2+2=4"),
+            Target::Profile(Profile::Performance)
+        );
+        // Длинная просьба без маркеров многошаговой работы — основная модель.
+        let long_plain = "объясни, как работает DNS-резолвинг, подробно ".repeat(3);
+        assert_eq!(
+            model_tier(&long_plain),
+            Target::Profile(Profile::Performance)
+        );
+    }
+
+    /// Сорванная передача возвращается на настроенный профиль (основную
+    /// модель), а не на самую лёгкую: сложный вопрос, отвеченный 0.5B, хуже
+    /// вопроса, отвеченного основной моделью.
+    #[test]
+    fn a_failed_heavy_handoff_falls_back_to_the_main_model() {
+        assert_eq!(
+            Target::Exact(alice_ai::HEAVY_MODEL_ID).fallback(Profile::Performance),
+            Target::Profile(Profile::Performance)
+        );
+        // Голос при срыве остаётся на лёгкой: рядом с TTS помещается только она.
+        assert_eq!(
+            Target::Exact(alice_ai::VOICE_MODEL_ID).fallback(Profile::Performance),
+            Target::Profile(Profile::Eco)
         );
     }
 

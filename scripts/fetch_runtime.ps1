@@ -18,7 +18,7 @@
 #   powershell -ExecutionPolicy Bypass -File scripts\fetch_runtime.ps1 -VoskModel ru-0.42
 
 param(
-    [ValidateSet("qwen3.5-9b", "qwen3.5-4b", "qwen3-4b", "qwen3-1.7b", "qwen2.5-1.5b")]
+    [ValidateSet("qwen3.5-9b", "qwen3.8-27b", "qwen3.5-4b", "qwen3-4b", "qwen3-1.7b", "qwen2.5-1.5b")]
     [string]$Model = "qwen3.5-9b",
     # Модель голоса. Отдельная от основной: синтез речи занимает ~4,8 ГиБ, и
     # 9B рядом с ним на карте 12 ГиБ не помещается — голос идёт на 4B.
@@ -63,6 +63,14 @@ $models = @{
         File = "Qwen3-1.7B-Q4_K_M.gguf"
         Url  = "https://modelscope.cn/models/unsloth/Qwen3-1.7B-GGUF/resolve/master/Qwen3-1.7B-Q4_K_M.gguf"
         Size = 0
+    }
+    # Тяжёлая модель передачи: поднимается только на сложный запрос, когда
+    # резидентная модель гасится. Качается опционально — без неё передача
+    # молча откатывается на основную.
+    "qwen3.8-27b"  = @{
+        File = "Qwen3.8-27B-UD-Q2_K_XL.gguf"
+        Url  = "https://modelscope.cn/models/unsloth/Qwen3.8-27B-GGUF/resolve/master/Qwen3.8-27B-UD-Q2_K_XL.gguf"
+        Size = 9828981664
     }
     "qwen2.5-1.5b" = @{
         File = "qwen2.5-1.5b-instruct-q4_k_m.gguf"

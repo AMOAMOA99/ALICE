@@ -158,7 +158,7 @@ pub fn select(
     snapshot: &SystemSnapshot,
     profile: Profile,
 ) -> Result<Selection> {
-    let (mut candidates, rejected) = eligible(catalog, requirements, snapshot);
+    let (mut candidates, rejected) = eligible(catalog, requirements, snapshot, false);
 
     if candidates.is_empty() {
         return Err(AiError::NoModel(rejection_reasons(&rejected)));
@@ -205,7 +205,7 @@ pub fn select_exact(
     snapshot: &SystemSnapshot,
     id: &str,
 ) -> Result<Selection> {
-    let (candidates, rejected) = eligible(catalog, requirements, snapshot);
+    let (candidates, rejected) = eligible(catalog, requirements, snapshot, true);
     let chosen = match candidates.into_iter().find(|model| model.id == id) {
         Some(model) => model,
         None => {
@@ -231,6 +231,7 @@ fn eligible(
     catalog: &[ModelSpec],
     requirements: &Requirements,
     snapshot: &SystemSnapshot,
+    include_handoff: bool,
 ) -> (Vec<ModelSpec>, Vec<Rejection>) {
     let vram = snapshot.gpu.as_ref().and_then(|gpu| gpu.vram_bytes);
     let mut candidates = Vec::new();
@@ -239,9 +240,13 @@ fn eligible(
     for model in catalog {
         // Draft-модели не отвечают пользователю: они лишь предсказывают
         // токены, которые проверяет основная модель. В выбор диалога они
-        // не попадают.
-        if model.role != ModelRole::Dialogue {
-            continue;
+        // не попадают. Модели передачи выбираются только по точному
+        // идентификатору (`select_exact`): профиль не должен поднимать
+        // тяжёлую модель «повседневно».
+        match model.role {
+            ModelRole::Draft => continue,
+            ModelRole::Handoff if !include_handoff => continue,
+            _ => {}
         }
         if requirements.needs_tools && model.tool_calls < Rating::Good {
             rejected.push(Rejection {
@@ -567,6 +572,33 @@ mod tests {
         .expect("выбор");
         assert_eq!(selection.chosen.id, "qwen3-4b-instruct-2507-q4");
         assert!(selection.rationale.contains("qwen3-4b-instruct-2507-q4"));
+    }
+
+    /// Модель передачи не выбирается профилем — только по идентификатору.
+    ///
+    /// Она крупнейшая в каталоге: если бы профильная выборка её видела,
+    /// `Performance` поднимал бы 27B «повседневно», и отклик упал бы
+    /// с 40 до 11,5 ток/с на каждой реплике.
+    #[test]
+    fn a_handoff_model_is_exact_only() {
+        let snap = snapshot(Some(12 * GIB), 32 * GIB);
+        let profile_choice = select(
+            &builtin_catalog(),
+            &Requirements::default(),
+            &snap,
+            Profile::Performance,
+        )
+        .expect("выбор по профилю");
+        assert_ne!(profile_choice.chosen.id, "qwen3.8-27b-ud-q2-xl");
+
+        let exact = select_exact(
+            &builtin_catalog(),
+            &Requirements::default(),
+            &snap,
+            "qwen3.8-27b-ud-q2-xl",
+        )
+        .expect("точный выбор");
+        assert_eq!(exact.chosen.id, "qwen3.8-27b-ud-q2-xl");
     }
 
     /// Профиль на той же машине выбрал бы 9B — и рядом с синтезом речи она
