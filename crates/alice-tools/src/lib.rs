@@ -21,7 +21,7 @@ pub mod wrapper;
 
 pub use audit::{AuditLog, AuditRecord};
 pub use contract::{
-    ContractedTool, InputSchema, ResourceNeeds, ToolContract, TOOL_CONTRACT_VERSION,
+    ContractedTool, InputSchema, Postcondition, ResourceNeeds, ToolContract, TOOL_CONTRACT_VERSION,
 };
 pub use registry::{
     base_contracted_tools, base_contracted_tools_with_app_launcher, build_base_tools,

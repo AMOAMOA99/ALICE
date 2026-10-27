@@ -42,7 +42,7 @@ Workspace: 20 крейтов + `apps/core-daemon` (воспроизводимо�
 | `alice-modules` | Жизненный цикл модулей, граф зависимостей, реестр служб |
 | `alice-events` | Шина событий + Sentinel: `EventStore`, `Correlator`, `IntegrityMonitor`, `Guard`, нормализация |
 | `alice-tasks` | Task Manager, `Plan`/`ActionStep`, планировщик, `ToolExecutor` |
-| `alice-tools` | Реестр инструментов, манифест, dry-run, `allowed_permissions`, `preflight` |
+| `alice-tools` | Реестр инструментов, манифест, dry-run, `allowed_permissions`, `preflight`, постусловия (`Postcondition`) |
 | `alice-resources` | `SystemSnapshot`, бюджеты компонентов, профили, `ResourceManager`, `PressureController`, `MetricsLedger` |
 | `alice-telemetry` | Фоновый сэмплер CPU/RAM/диска/GPU для интерфейса |
 | `alice-fault` | Health, `run_chain`, `CircuitBreaker`, восстановление |

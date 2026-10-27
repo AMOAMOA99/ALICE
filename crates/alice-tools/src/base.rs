@@ -25,7 +25,7 @@ use alice_core::result::OperationResult;
 use alice_tasks::executor::ToolExecutor;
 use alice_tasks::plan::RiskLevel;
 
-use crate::contract::{ContractedTool, InputSchema, ResourceNeeds, ToolContract};
+use crate::contract::{ContractedTool, InputSchema, Postcondition, ResourceNeeds, ToolContract};
 use crate::safety::parse_args;
 
 // ─── запуск приложений ──────────────────────────────────────────────────────
@@ -155,6 +155,9 @@ impl ContractedTool for TimeTool {
     fn describe_action(&self, _args: &str) -> String {
         "показать текущее время".to_string()
     }
+    fn postcondition(&self) -> Postcondition {
+        Postcondition::NoChange
+    }
 }
 
 // ─── 2. системная информация ───────────────────────────────────────────────
@@ -213,6 +216,9 @@ impl ContractedTool for SysInfoTool {
     }
     fn describe_action(&self, _args: &str) -> String {
         "показать системную информацию".to_string()
+    }
+    fn postcondition(&self) -> Postcondition {
+        Postcondition::NoChange
     }
 }
 
@@ -649,6 +655,9 @@ impl ContractedTool for FileFindTool {
     fn describe_action(&self, _args: &str) -> String {
         "БУДЕТ выполнен поиск файла (только чтение)".to_string()
     }
+    fn postcondition(&self) -> Postcondition {
+        Postcondition::NoChange
+    }
 }
 
 // ─── 6. чтение документа ──────────────────────────────────────────────────
@@ -744,6 +753,9 @@ impl ContractedTool for DocReadTool {
     }
     fn describe_action(&self, _args: &str) -> String {
         "БУДЕТ прочитан документ (только чтение)".to_string()
+    }
+    fn postcondition(&self) -> Postcondition {
+        Postcondition::NoChange
     }
 }
 
@@ -870,6 +882,11 @@ impl ContractedTool for NoteCreateTool {
             }
             Err(_) => "БУДЕТ создана заметка (аргументы повреждены)".to_string(),
         }
+    }
+    fn postcondition(&self) -> Postcondition {
+        // Заметка пишется в файл, а не на экран: проверка смены интерфейса
+        // дала бы ложное «изменений не видно» при честно успешной записи.
+        Postcondition::NoChange
     }
 }
 
@@ -1021,6 +1038,9 @@ impl ContractedTool for ProcListTool {
     fn describe_action(&self, _args: &str) -> String {
         "БУДЕТ получен снимок списка процессов (только чтение)".to_string()
     }
+    fn postcondition(&self) -> Postcondition {
+        Postcondition::NoChange
+    }
 }
 
 #[cfg(test)]
@@ -1062,5 +1082,47 @@ mod tests {
         let text = outcome.data.unwrap_or_default();
         assert!(text.contains("окно поднято"), "{text}");
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    /// Инструменты, которым экран не важен, обязаны обещать `NoChange`.
+    ///
+    /// Проверка результата сравнивает фактическое изменение с обещанным
+    /// постусловием. Если инструмент, которому экран не важен, обещает смену
+    /// интерфейса, проверка будет гоняться впустую — а иногда и давать ложный
+    /// `Partial`: снимок процессов экран не меняет, и «изменений не видно»
+    /// было бы не сбоем, а нормой. Набор задан поимённо, чтобы новый
+    /// инструмент не проскочил молча.
+    #[test]
+    fn screen_agnostic_tools_promise_no_change() {
+        let dir = tempfile::tempdir().expect("каталог");
+        let tools = crate::registry::base_contracted_tools(
+            vec![dir.path().to_path_buf()],
+            dir.path().join("notes"),
+        );
+        let screen_agnostic = [
+            "time.get",
+            "sys.info",
+            "file.find",
+            "doc.read",
+            "proc.list",
+            "note.create",
+        ];
+        for tool in &tools {
+            let name = tool.contract().name;
+            let postcondition = tool.postcondition();
+            if screen_agnostic.contains(&name.as_str()) {
+                assert_eq!(
+                    postcondition,
+                    Postcondition::NoChange,
+                    "инструмент {name} не меняет экран и должен обещать NoChange"
+                );
+            } else {
+                assert_ne!(
+                    postcondition,
+                    Postcondition::NoChange,
+                    "инструмент {name} меняет интерфейс и не должен обещать NoChange"
+                );
+            }
+        }
     }
 }
