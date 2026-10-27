@@ -122,7 +122,7 @@ impl StepRunner {
                                 step.index
                             ),
                         );
-                        StepVerdict::RolledBack(committed.len())
+                        Self::rollback(task, step, tools, cancel).await
                     }
                 };
             }
@@ -156,5 +156,57 @@ impl StepRunner {
                 .clone()
                 .unwrap_or_else(|| format!("status={:?}", result.status)),
         ))
+    }
+
+    /// Откат шага: выполнить объявленную компенсацию (Фаза 3, `Action::inverse`).
+    ///
+    /// Откатывается именно провалившийся шаг: у него объявлено, чем его
+    /// действие отменяется. Уже завершённые шаги откатываются только если
+    /// у них тоже объявлена компенсация — иначе это были бы догадки.
+    ///
+    /// Итог — число шагов, которые компенсация **действительно** отменила.
+    /// Прежде здесь возвращалось число выполненных шагов, то есть обещание
+    /// отката, которого не происходило.
+    async fn rollback(
+        task: &mut Task,
+        step: &ActionStep,
+        tools: &dyn ToolLookupOnly,
+        cancel: &CancellationToken,
+    ) -> StepVerdict {
+        let Some(inverse) = &step.inverse else {
+            task.record_error(
+                step.index,
+                "откат не выполнен: обратное действие не объявлено",
+                format!("step {} has no declared inverse", step.index),
+            );
+            return StepVerdict::RolledBack(0);
+        };
+        let Some(executor) = tools.lookup(inverse.tool.as_str()) else {
+            task.record_error(
+                step.index,
+                "откат не выполнен: инструмент компенсации недоступен",
+                format!("inverse tool '{}' not registered", inverse.tool),
+            );
+            return StepVerdict::RolledBack(0);
+        };
+        let result = executor.execute(&inverse.args, cancel).await;
+        if result.is_success() {
+            task.record_compensation(step.index, &inverse.tool);
+            StepVerdict::RolledBack(1)
+        } else {
+            task.record_error(
+                step.index,
+                "откат не удался: компенсация не выполнена",
+                format!(
+                    "inverse '{}' failed: {}",
+                    inverse.tool,
+                    result
+                        .technical_reason
+                        .clone()
+                        .unwrap_or_else(|| format!("status={:?}", result.status))
+                ),
+            );
+            StepVerdict::RolledBack(0)
+        }
     }
 }

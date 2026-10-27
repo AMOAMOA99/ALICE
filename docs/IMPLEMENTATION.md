@@ -479,6 +479,13 @@ OBSERVE → INTERPRET → PLAN → VALIDATE → EXECUTE → VERIFY → (RECOVER)
 который знает контекст, может подставить свою компенсацию через
 `Step::with_inverse`.
 
+На уровне плана то же правило: `ActionStep::inverse` объявляет компенсацию
+инструментом (`InverseAction{tool, args}`), `validate_plan` требует, чтобы этот
+инструмент был зарегистрирован (иначе откат был бы обещанием), а
+`OnError::Rollback` выполняет компенсацию и фиксирует её в задаче
+(`Task::compensated_steps`). Без объявленной компенсации отката нет, и это
+запись в журнале задачи, а не молчание.
+
 ### 6.5. OCR и UIA
 
 - OCR — Tesseract CLI, `rus+eng`, TSV; BMP во временный файл; тайм-аут 30 с.

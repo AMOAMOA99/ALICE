@@ -51,6 +51,20 @@ pub enum OnError {
     Rollback,
 }
 
+/// Компенсация шага: обратное действие (Фаза 3, `Action::inverse`).
+///
+/// Объявляется планировщиком, который знает контекст: у шага есть отменяющее
+/// действие — другой инструмент с другими аргументами («создать файл» против
+/// «удалить файл»). Без объявленной компенсации откат не выполняется, а
+/// фиксируется честной записью: необратимый шаг нельзя откатить «как-нибудь».
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InverseAction {
+    /// Имя инструмента-компенсации.
+    pub tool: String,
+    /// Аргументы инструмента-компенсации.
+    pub args: String,
+}
+
 /// Типизированное действие плана.
 #[derive(Debug, Clone)]
 pub struct ActionStep {
@@ -73,6 +87,11 @@ pub struct ActionStep {
     /// Предусловия: индексы шагов, которые обязаны быть успешно завершены
     /// до исполнения этого шага. Ссылка на несуществующий шаг — нарушение.
     pub preconditions: Vec<usize>,
+    /// Компенсация шага: что выполнить, чтобы отменить его действие.
+    ///
+    /// Используется при `OnError::Rollback`: без неё откат не выполняется,
+    /// и это фиксируется в журнале задачи, а не остаётся обещанием.
+    pub inverse: Option<InverseAction>,
 }
 
 /// Условие завершения шага.
@@ -199,6 +218,17 @@ pub fn validate_plan(plan: &Plan, tools: &dyn ToolLookup) -> PlanCheck {
                 step.index, step.tool
             ));
         }
+        // Компенсация — такой же вызов инструмента: неизвестный инструмент
+        // означает, что откат шага не выполнится. Проверяем заранее, а не в
+        // момент отката, когда уже поздно.
+        if let Some(inverse) = &step.inverse {
+            if !tools.has_tool(&inverse.tool) {
+                reasons.push(format!(
+                    "шаг {}: компенсация ссылается на неизвестный инструмент '{}'",
+                    step.index, inverse.tool
+                ));
+            }
+        }
         // Пункт 4: потенциально опасные операции.
         if step.risk == RiskLevel::High {
             dangerous.push(step.index);
@@ -297,6 +327,7 @@ mod tests {
             on_error: OnError::StopTask,
             retry: RetryPolicy::Idempotent { max_retries: 1 },
             preconditions: Vec::new(),
+            inverse: None,
         }
     }
 

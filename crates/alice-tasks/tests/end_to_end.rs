@@ -90,6 +90,7 @@ async fn multi_step_task_full_cycle_with_progress() {
             on_error: OnError::Skip,
             retry: RetryPolicy::Idempotent { max_retries: 2 },
             preconditions: Vec::new(),
+            inverse: None,
         },
         ActionStep {
             index: 1,
@@ -101,6 +102,7 @@ async fn multi_step_task_full_cycle_with_progress() {
             on_error: OnError::StopTask,
             retry: RetryPolicy::Idempotent { max_retries: 1 },
             preconditions: Vec::new(),
+            inverse: None,
         },
         ActionStep {
             index: 2,
@@ -114,6 +116,7 @@ async fn multi_step_task_full_cycle_with_progress() {
                 request_id: "report-finalize".to_string(),
             },
             preconditions: Vec::new(),
+            inverse: None,
         },
     ]);
 
@@ -167,6 +170,7 @@ async fn cancellation_mid_flight_reports_fact() {
                 request_id: "late-run".to_string(),
             },
             preconditions: Vec::new(),
+            inverse: None,
         }],
     };
 

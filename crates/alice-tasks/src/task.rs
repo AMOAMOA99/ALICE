@@ -95,6 +95,15 @@ pub struct TaskError {
     pub technical_reason: String,
 }
 
+/// Запись о выполненной компенсации (откат шага, Фаза 3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Compensation {
+    /// Индекс отменённого шага плана.
+    pub step: usize,
+    /// Инструмент, которым действие шага было отменено.
+    pub tool: String,
+}
+
 /// Задача (Шаг 4.1).
 #[derive(Debug, Clone)]
 pub struct Task {
@@ -112,6 +121,8 @@ pub struct Task {
     pub completed_steps: Vec<usize>,
     /// Пропущенные шаги (`OnError::Skip`): план продолжен, но шаг не выполнен.
     pub skipped_steps: Vec<usize>,
+    /// Выполненные компенсации: какие шаги отменены и чем (Фаза 3).
+    pub compensated_steps: Vec<Compensation>,
     /// Результат задачи (Result-модель ядра).
     pub result: Option<OperationResult<String>>,
     /// Накопленные ошибки.
@@ -142,6 +153,7 @@ impl Task {
             priority,
             completed_steps: Vec::new(),
             skipped_steps: Vec::new(),
+            compensated_steps: Vec::new(),
             result: None,
             errors: Vec::new(),
             deadline: None,
@@ -227,6 +239,23 @@ impl Task {
     /// Шаг уже обработан (выполнен или пропущен).
     pub fn is_step_processed(&self, index: usize) -> bool {
         self.is_step_completed(index) || self.is_step_skipped(index)
+    }
+
+    /// Фиксация выполненной компенсации (откат шага, Фаза 3).
+    ///
+    /// Откат — это отдельное действие, и в журнале задачи он виден как
+    /// отдельная запись: «шаг 2 отменён инструментом X». Без этой записи
+    /// откат неотличим от обещания отката.
+    pub fn record_compensation(&mut self, index: usize, tool: &str) {
+        self.compensated_steps.push(Compensation {
+            step: index,
+            tool: tool.to_string(),
+        });
+    }
+
+    /// Шаги, чьи действия были отменены компенсацией.
+    pub fn compensated_steps(&self) -> &[Compensation] {
+        &self.compensated_steps
     }
 
     /// Фиксация ошибки шага.

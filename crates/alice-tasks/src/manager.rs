@@ -421,6 +421,7 @@ mod tests {
                     on_error: OnError::StopTask,
                     retry: RetryPolicy::Idempotent { max_retries: 1 },
                     preconditions: Vec::new(),
+                    inverse: None,
                 },
                 ActionStep {
                     index: 1,
@@ -432,6 +433,7 @@ mod tests {
                     on_error: OnError::StopTask,
                     retry: RetryPolicy::Idempotent { max_retries: 1 },
                     preconditions: Vec::new(),
+                    inverse: None,
                 },
                 ActionStep {
                     index: 2,
@@ -443,6 +445,7 @@ mod tests {
                     on_error: OnError::StopTask,
                     retry: RetryPolicy::Idempotent { max_retries: 1 },
                     preconditions: Vec::new(),
+                    inverse: None,
                 },
             ],
             ..Plan::new(Vec::new())
@@ -485,6 +488,7 @@ mod tests {
                 on_error: OnError::StopTask,
                 retry: RetryPolicy::Idempotent { max_retries: 2 },
                 preconditions: Vec::new(),
+                inverse: None,
             }],
             ..Plan::new(Vec::new())
         };
@@ -522,6 +526,7 @@ mod tests {
                     on_error: OnError::Skip,
                     retry: RetryPolicy::Idempotent { max_retries: 0 },
                     preconditions: Vec::new(),
+                    inverse: None,
                 },
                 ActionStep {
                     index: 1,
@@ -533,6 +538,7 @@ mod tests {
                     on_error: OnError::StopTask,
                     retry: RetryPolicy::Idempotent { max_retries: 0 },
                     preconditions: Vec::new(),
+                    inverse: None,
                 },
             ],
             ..Plan::new(Vec::new())
@@ -586,6 +592,7 @@ mod tests {
                     on_error: OnError::Skip,
                     retry: RetryPolicy::Idempotent { max_retries: 0 },
                     preconditions: Vec::new(),
+                    inverse: None,
                 },
                 ActionStep {
                     index: 1,
@@ -597,6 +604,7 @@ mod tests {
                     on_error: OnError::StopTask,
                     retry: RetryPolicy::Idempotent { max_retries: 0 },
                     preconditions: vec![0],
+                    inverse: None,
                 },
             ],
             ..Plan::new(Vec::new())
@@ -658,6 +666,7 @@ mod tests {
                 on_error: OnError::StopTask,
                 retry: RetryPolicy::Idempotent { max_retries: 0 },
                 preconditions: Vec::new(),
+                inverse: None,
             }],
             ..Plan::new(Vec::new())
         };

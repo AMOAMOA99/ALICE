@@ -86,6 +86,7 @@ async fn custom_tool_runs_through_scheduler_unchanged() {
             request_id: "greet-1".to_string(),
         },
         preconditions: Vec::new(),
+        inverse: None,
     }]);
     let plan = Plan {
         approval: alice_tasks::plan::PlanApproval::Approved,
