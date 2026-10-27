@@ -303,6 +303,7 @@ version = "0.12.0"
 dependencies = [
  "alice-core",
  "alice-platform",
+ "alice-resources",
  "serde_json",
  "tempfile",
  "thiserror 1.0.69",

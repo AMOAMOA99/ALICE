@@ -10,6 +10,7 @@ description = "ALICE: голосовой ввод — микрофон, VAD, р�
 [dependencies]
 alice-core = { path = "../alice-core" }
 alice-platform = { path = "../alice-platform" }
+alice-resources = { path = "../alice-resources" }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 whatlang = "0.18"

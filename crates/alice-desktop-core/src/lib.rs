@@ -420,9 +420,11 @@ fn voice_settings(desktop: &Arc<Desktop>) -> VoiceSettings {
 /// синтез лениво загрузит модель. Silero останавливает свой адаптер; WAV в
 /// WebView останавливает интерфейс отдельно.
 fn stop_speech(desktop: &Arc<Desktop>) -> Result<(), String> {
-    #[cfg(windows)]
-    if let Some(qwen) = &desktop.qwen {
-        let _ = qwen.stop();
+    // Через обёртку: `stop` останавливает воркер **и** возвращает лизу VRAM.
+    // Голый воркер вернул бы только процесс, а память осталась бы записанной
+    // за мёртвым движком.
+    if let Some(tts) = &desktop.tts {
+        let _ = tts.stop();
     }
     if let Some(engines) = &desktop.speech {
         let _ = engines.primary.stop();
@@ -441,6 +443,12 @@ fn warm_voice(desktop: &Arc<Desktop>) -> Result<bool, String> {
     if let Some(qwen) = &desktop.qwen {
         if qwen.is_loaded() {
             return Ok(false);
+        }
+        // Лиза — до предзагрузки: модель займёт VRAM сразу, а не «когда-то
+        // потом, при первом синтезе».
+        if let Some(tts) = &desktop.tts {
+            tts.reserve()
+                .map_err(|error| format!("Предзагрузка голоса отклонена: {error}"))?;
         }
         qwen.warm_in_background();
         return Ok(true);
@@ -663,19 +671,15 @@ fn qwen_tts_model_label() -> &'static str {
 
 /// Единственный голосовой движок — Qwen3-TTS с клонированным голосом.
 /// Резервного TTS нет: если он недоступен, синтез возвращает явную ошибку.
+/// Движок синтеза для вызовов: обёрнутый в учёт VRAM, а не голый воркер.
+///
+/// Лиза VRAM — часть контракта синтеза, а не отдельная проверка перед ним:
+/// забыть её так же невозможно, как забыть освободить память вручную.
 fn qwen_engine(desktop: &Desktop) -> Option<Arc<dyn SpeechService>> {
-    #[cfg(windows)]
-    {
-        desktop
-            .qwen
-            .as_ref()
-            .map(|qwen| Arc::clone(qwen) as Arc<dyn SpeechService>)
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = desktop;
-        None
-    }
+    desktop
+        .tts
+        .as_ref()
+        .map(|tts| Arc::clone(tts) as Arc<dyn SpeechService>)
 }
 
 /// Референс клонирования для текущих настроек. Файл обязателен: без него
@@ -763,6 +767,13 @@ pub struct Desktop {
     /// доступны панели.
     #[cfg(windows)]
     qwen: Option<Arc<QwenSpeechService>>,
+    /// Тот же движок, но с записью в журнале VRAM (Фаза 2).
+    ///
+    /// `qwen` — сам воркер (предзагрузка, метрики), `tts` — он же в обёртке,
+    /// которая берёт лизу до загрузки модели и убивает воркер при вытеснении.
+    /// Две ссылки на один движок намеренно: учёт памяти не должен протекать в
+    /// метрики, а метрики — в учёт.
+    tts: Option<Arc<alice_voice::MeteredSpeech>>,
     /// Единый диспетчер ресурсов (профиль, тяжёлые задачи, бюджеты).
     resources: Mutex<alice_resources::ResourceManager>,
     /// Результат последнего гейта ресурсов для TTS.
@@ -815,6 +826,19 @@ impl Desktop {
         // Другого голосового движка нет: резервный Silero не подставляется.
         #[cfg(windows)]
         let qwen = qwen_tts::available().then(|| Arc::new(QwenSpeechService::new()));
+        // Учёт VRAM вокруг того же движка: лиза берётся до загрузки модели, а
+        // вытеснение останавливает воркер. Без этого «свободно» считалось по
+        // драйверу, и загруженный синтез не был записан нигде.
+        #[cfg(windows)]
+        let tts: Option<Arc<alice_voice::MeteredSpeech>> = qwen.as_ref().map(|qwen| {
+            Arc::new(alice_voice::MeteredSpeech::new(
+                Arc::clone(qwen) as Arc<dyn alice_platform::SpeechService>,
+                "tts:qwen3",
+                alice_resources::ComponentBudget::tts().vram_bytes,
+            ))
+        });
+        #[cfg(not(windows))]
+        let tts: Option<Arc<alice_voice::MeteredSpeech>> = None;
         // Предзагрузка модели Qwen3-TTS в фоне (этап 6): убирает ~28 с
         // холодной загрузки с критического пути первого синтеза. Включается
         // переменной ALICE_QWEN3_PRELOAD=1; по умолчанию выключена, чтобы не
@@ -825,6 +849,11 @@ impl Desktop {
                 .map(|v| v == "1")
                 .unwrap_or(false)
             {
+                // Лиза — до предзагрузки: иначе модель займёт VRAM, о которой
+                // журнал не знает.
+                if let Some(tts) = &tts {
+                    let _ = tts.reserve();
+                }
                 qwen.warm_in_background();
             }
         }
@@ -855,6 +884,7 @@ impl Desktop {
             speech,
             #[cfg(windows)]
             qwen,
+            tts,
             resources: Mutex::new(alice_resources::ResourceManager::with_profile(
                 resource_profile,
             )),
@@ -1254,25 +1284,27 @@ async fn synthesize_speech(
             "Нейроголос недоступен: Qwen3-TTS Base не установлен. Другого голоса нет.".to_string(),
         );
     };
-    // Единое управление ресурсами: перед загрузкой TTS проверяем, что модель
-    // умещается в свободную VRAM/RAM (общая минус уже занятая — например,
-    // резидентная LLM). Если модель уже загружена (предзагрузка или прошлый
-    // синтез), место под неё уже занято — повторно требовать его нельзя.
-    #[cfg(windows)]
+    // Единое управление ресурсами. VRAM проверяет журнал (`VramArbiter`), а не
+    // диспетчер: `decide_launch` смотрит на драйвер, то есть не различает нашу
+    // загруженную модель и чужой процесс. Поэтому бюджет для диспетчера
+    // объявляет только RAM и CPU, а память под модель берётся лизой.
+    //
+    // Если модель уже загружена (предзагрузка или прошлый синтез), место под
+    // неё занято — лиза уже выдана, и требовать его повторно нельзя.
     let tts_loaded = desktop
-        .qwen
+        .tts
         .as_ref()
-        .map(|engine| engine.is_loaded() || engine.is_warming())
+        .map(|tts| tts.vram_state() != alice_resources::ComponentState::Cold)
         .unwrap_or(false);
-    #[cfg(not(windows))]
-    let tts_loaded = false;
     if !tts_loaded {
+        let mut budget = alice_resources::ComponentBudget::tts();
+        budget.vram_bytes = 0;
         let mut manager = desktop
             .resources
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let snapshot = alice_resources::SystemSnapshot::capture();
-        match manager.decide_launch(&alice_resources::ComponentBudget::tts(), &snapshot, &[]) {
+        match manager.decide_launch(&budget, &snapshot, &[]) {
             alice_resources::LaunchPlan::Approved { .. } => {
                 manager.mark_running();
                 *desktop
@@ -1299,6 +1331,25 @@ async fn synthesize_speech(
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) =
             Some("модель уже загружена или загружается: гейт загрузки не требуется".to_string());
+    }
+    // Лиза VRAM: берётся до загрузки модели. Отказ означает, что память занята
+    // более важным компонентом (идёт ответ модели) — это не сбой синтеза, а
+    // честное «сейчас не помещается».
+    if let Some(tts) = &desktop.tts {
+        if let Err(error) = tts.reserve() {
+            *desktop
+                .last_resource_gate
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(error.to_string());
+            return Err(format!("Озвучка не начата: {error}"));
+        }
+        *desktop
+            .last_resource_gate
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(format!(
+            "лиза VRAM выдана: {} МБ",
+            tts.vram_bytes() / (1024 * 1024)
+        ));
     }
     // Точка «голосовой ввод»: гейт пройден, синтез будет запущен. Пишем
     // фактическую RAM процесса и системы — не оценку.
