@@ -34,7 +34,7 @@ cargo run --release -p alice-memory --example memory_bench -- 10000
 
 ## 2. Крейты
 
-Workspace: 20 крейтов + `apps/core-daemon` (воспроизводимое ядро для оболочек).
+Workspace: 21 крейт + `apps/core-daemon` (воспроизводимое ядро для оболочек).
 
 | Крейт | Ответственность |
 |---|---|
@@ -47,7 +47,7 @@ Workspace: 20 крейтов + `apps/core-daemon` (воспроизводимо�
 | `alice-telemetry` | Фоновый сэмплер CPU/RAM/диска/GPU для интерфейса |
 | `alice-fault` | Health, `run_chain`, `CircuitBreaker`, восстановление |
 | `alice-memory` | SQLite, миграции, домены, FTS5, hashing-поиск, Learning Core |
-| `alice-intent` | Правила, слоты, уверенность, контекст, исправления (подключение к runtime частичное) |
+| `alice-intent` | Правила, слоты, уверенность, контекст, исправления (крейт собран, но не подключён: потребителей нет) |
 | `alice-plugins` | Манифест, загрузка, изоляция, ресурсы плагина |
 | `alice-platform` | Windows/Linux-адаптеры, единственный модуль Win32 FFI, экран/ввод/UIA/OCR/буфер, микрофон, горячие клавиши, Qwen TTS-адаптер |
 | `alice-ai` | `AiProvider`, каталог моделей, выбор, `llama-server`, контекст, вызов инструментов |
@@ -93,7 +93,11 @@ TypeScript-контракте, в тесте паритета и текстом 
   `--check` ничего не пишет и падает при расхождении — это шаг CI.
 - `crates/alice-contract/tests/doc_lint.rs` сверяет сгенерированные файлы,
   белый список Electron в обе стороны, число команд в `docs/IMPLEMENTATION.md`
-  и в тесте паритета, версию схемы.
+  и в тесте паритета, версию схемы, **состав таблицы команд §3** (каждая
+  команда реестра названа в тексте), **число крейтов** (против `members` в
+  `Cargo.toml`) и **версию схемы памяти** (против `SCHEMA_VERSION` в
+  `alice-memory`). Числа-дубли больше не остаются в покое: расхождение
+  ломает CI, а не всплывает через полгода.
 - `crates/alice-contract/tests/invariants.rs` читает `cargo metadata` и
   проверяет: слои зависимостей идут только вниз, циклов нет (обход в глубину),
   `alice-contract` — лист, `unsafe` только в `alice-platform` (ADR-0008),
@@ -110,10 +114,11 @@ TypeScript-контракте, в тесте паритета и текстом 
 | Голос | `synthesize_speech`, `transcribe_audio`, `stop_speech`, `warm_voice`, `voice_settings`, `set_voice_setting` |
 | Память | `memory_entries`, `memory_similar`, `memory_remember`, `memory_forget`, `memory_set_entry_disabled`, `memory_set_domain`, `memory_import_json`, `memory_prune`, `memory_export_json`, `memory_duplicates` |
 | Sentinel | `sentinel_history`, `sentinel_integrity`, `sentinel_defender`, `sentinel_policy` |
-| Обучение | `learning_skills`, `learning_experiments`, `learning_candidates`, `learning_dataset`, `learning_skill_transition`, `learning_skill_rollback`, `learning_rules`, `learning_evaluate_rule`, `learning_record_experiment`, `learning_sources`, `learning_source_add`, `learning_source_remove`, `learning_source_set_status`, `learning_index_source`, `learning_search`, `learning_experience`, `learning_idle_maintenance` |
+| Обучение | `learning_skills`, `learning_experiments`, `learning_candidates`, `evolution_snapshot`, `learning_dataset`, `learning_skill_transition`, `learning_skill_rollback`, `learning_rules`, `learning_evaluate_rule`, `learning_record_experiment`, `learning_sources`, `learning_source_add`, `learning_source_remove`, `learning_source_set_status`, `learning_index_source`, `learning_search`, `learning_experience`, `learning_idle_maintenance` |
 | Метрики | `performance_metrics` |
+| Обновления | `update_check`, `update_install` |
 | Медиа/погода | `media_now_playing`, `weather` |
-| Безопасность | `permission_history`, `permission_clear`, `guard_metrics`, `guard_classify` |
+| Безопасность | `permission_history`, `permission_clear`, `guard_metrics`, `guard_classify`, `permission_pending`, `permission_answer` |
 
 `stop_speech` реально останавливает синтез: убивает CUDA-воркер Qwen; следующий
 синтез лениво загружает модель заново. UI вызывает `bridge.stopSpeech()` и
@@ -498,7 +503,7 @@ OBSERVE → INTERPRET → PLAN → VALIDATE → EXECUTE → VERIFY → (RECOVER)
 ### 7.1. Хранилище
 
 - SQLite, `bundled`, WAL, `synchronous=NORMAL`, `busy_timeout` 5 с.
-- Миграции версионируются; текущая схема — v7.
+- Миграции версионируются; текущая схема — v8.
 - `PRAGMA integrity_check` при открытии.
 - Бэкапы `VACUUM INTO`, `MAX_BACKUPS=5`.
 
@@ -590,8 +595,10 @@ Defender: `sentinel_defender` вызывает PowerShell `Get-MpComputerStatus`
 - `ResourceManager`: оценка → минимумы → выбор лёгкой модели → выгрузка →
   запуск → измерение → статистика.
 - `PressureController`: порог 15 % доступной RAM, 3 отказа → cooldown 60 с.
-- Admission control в `synthesize_speech`: бюджет TTS + свободная VRAM
-  (общая − занятая), `mark_running`/`mark_stopped`.
+- Admission control в `synthesize_speech`: лиза `Voice` (`alice-voice`) с
+  приоритетом, а не «бюджет TTS + свободная VRAM (общая − занятая)» и не
+  `mark_running`/`mark_stopped`: удержание памяти — через лизу арбитра,
+  второй контроллер допуска снят (см. §9).
 - `MetricsLedger`: до 512 точек, категории startup/idle/voice/model/multi-task.
 - `VramArbiter` (`alice-resources/src/arbiter.rs`, Фаза 2): RAII-лизы поверх
   собственных держателей VRAM, отдельно от `external_used` (чужие процессы).

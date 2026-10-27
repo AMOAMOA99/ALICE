@@ -130,6 +130,85 @@ fn parity_test_and_registry_agree() {
     );
 }
 
+/// Каждая команда реестра названа в таблице документации.
+///
+/// Проверка числа команд ловила только количество, но не состав: пять команд
+/// (`permission_pending`, `permission_answer`, `evolution_snapshot`,
+/// `update_check`, `update_install`) отсутствовали в таблице §3, и расхождение
+/// проходило зелёным. Теперь сверяется именно состав.
+#[test]
+fn documentation_lists_every_command() {
+    let implementation = read("docs/IMPLEMENTATION.md");
+    // Таблица команд — между заголовком §3 и §4.
+    let table = implementation
+        .split("## 3. Команды")
+        .nth(1)
+        .and_then(|rest| rest.split("## 4.").next())
+        .expect("раздел §3 в docs/IMPLEMENTATION.md");
+    for name in COMMAND_NAMES {
+        assert!(
+            table.contains(&format!("`{name}`")),
+            "команды {name} нет в таблице §3 docs/IMPLEMENTATION.md"
+        );
+    }
+}
+
+/// Число крейтов в документации равно числу членов workspace.
+///
+/// Ещё один дубль числа, который расходился с кодом (в тексте было «20
+/// крейтов» при 21 крейте в workspace).
+#[test]
+fn documentation_crate_count_matches_the_workspace() {
+    let manifest = read("Cargo.toml");
+    let members = manifest
+        .split("members = [")
+        .nth(1)
+        .and_then(|rest| rest.split(']').next())
+        .expect("список members в Cargo.toml");
+    let crates = members
+        .split(',')
+        .map(|member| member.trim().trim_matches('"'))
+        .filter(|member| member.starts_with("crates/"))
+        .count();
+
+    let implementation = read("docs/IMPLEMENTATION.md");
+    let stated = implementation
+        .split("Workspace:")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|word| {
+            word.trim_end_matches(|c: char| !c.is_ascii_digit())
+                .parse::<usize>()
+                .ok()
+        })
+        .expect("число крейтов в docs/IMPLEMENTATION.md");
+    assert_eq!(
+        stated, crates,
+        "в docs/IMPLEMENTATION.md сказано «{stated} крейт», в workspace — {crates}"
+    );
+}
+
+/// Версия схемы памяти в документации равна версии в коде.
+///
+/// `SCHEMA_VERSION` в `alice-memory` — это версия схемы SQLite, а не версия
+/// контракта команд: в тексте стояло «v7» при `SCHEMA_VERSION = 8`.
+#[test]
+fn documentation_memory_schema_version_matches_the_code() {
+    let db = read("crates/alice-memory/src/db.rs");
+    let version = db
+        .split("SCHEMA_VERSION: i64 = ")
+        .nth(1)
+        .and_then(|rest| rest.split(';').next())
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .expect("SCHEMA_VERSION в crates/alice-memory/src/db.rs");
+
+    let implementation = read("docs/IMPLEMENTATION.md");
+    assert!(
+        implementation.contains(&format!("схема — v{version}")),
+        "в docs/IMPLEMENTATION.md нет «схема — v{version}»: обновите версию схемы"
+    );
+}
+
 #[test]
 fn schema_version_is_declared_everywhere() {
     // Версия схемы показывается в интерфейсе: расхождение версий значит,

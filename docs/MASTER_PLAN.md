@@ -56,7 +56,9 @@ Unavailable/Partial, разрешения вне LLM. Проект НЕ упир
    pre-electron-0.12.0. Документы не должны называть их «удалены из репозитория».
 2. Гейт D2 (9B): закрыт частично — 9B установлена, CUDA, проверена по качеству (n=10 арифметики).
    НЕ закрыты: tool-calls, RU/EN-набор, лицензия весов, откат на 4B одной настройкой.
-3. Updater: реализовано только скачивание + SHA-256. Staging, откат, манифест, подпись — НЕТ.
+3. Updater: сделано скачивание, SHA-256, staging, миграции, активация, health-check, откат
+   (`alice-platform::updater`) и подписанный манифест minisign (`update_source::parse_signed_manifest`).
+   НЕ сделано: автоматическая проверка и установка в фоне без участия пользователя.
 4. Evolution Engine: профиль/навыки/опыт есть; дерево компетенций/XP/квесты/Lab — частично или нет.
 5. Ground-truth: есть набор 16 запросов (accuracy 50 %, recall 20 %); полноценного ground-truth нет.
 6. Полный прогон: 949 passed — промежуточный; финальный — после заморозки (ADR-0022).
@@ -71,16 +73,17 @@ Unavailable/Partial, разрешения вне LLM. Проект НЕ упир
 
 ## 4. Целевая архитектура
 
-Крейты (17): alice-contract, alice-domain, alice-kernel, alice-runtime, alice-ai, alice-autonomy,
-alice-tasks, alice-memory (только SQL), alice-learning (навыки/опыт/XP), alice-security (PDP/PEP),
-alice-resources (VramArbiter), alice-events (journal), alice-sentinel, alice-observability,
-alice-platform, alice-win32 (единственный allow unsafe), alice-update.
+Крейты (21): alice-contract, alice-core, alice-modules, alice-events, alice-tasks, alice-tools,
+alice-resources, alice-telemetry, alice-fault, alice-memory (только SQL), alice-intent,
+alice-plugins, alice-platform (единственный allow unsafe), alice-ai, alice-voice, alice-autonomy,
+alice-security (PDP/PEP), alice-runtime, alice-cli, alice-services, alice-desktop-core.
+Плюс `apps/core-daemon` — воспроизводимое ядро для оболочек.
 
-Инварианты (проверяются тестом по cargo metadata):
+Инварианты (проверяются тестом по cargo metadata, `crates/alice-contract/tests/invariants.rs`):
 - Зависимости только вниз, циклы запрещены.
-- unsafe_code = deny с одним allow в alice-win32.
-- rusqlite — только в alice-memory.
-- tokio — не в alice-domain.
+- unsafe_code = deny с единственным allow в alice-platform (ADR-0008) — Win32 FFI живёт там.
+- rusqlite — только в alice-memory и alice-events.
+- alice-contract — лист: от него не зависят другие крейты.
 - Один планировщик; один писатель в GPU-очередь.
 
 Топология процессов (runtime): alice-core-daemon (ядро), Electron main/renderer, llama-server (9B),
