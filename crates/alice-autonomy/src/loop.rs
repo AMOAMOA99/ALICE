@@ -43,11 +43,23 @@ pub struct Step {
     /// для них наблюдение до/после не гоняется и шаг не деградирует до
     /// «эффекта нет» из-за нормы, а не сбоя.
     pub postcondition: Postcondition,
+    /// Компенсация: обратные действия, если они точно известны (Фаза 3,
+    /// `Action::inverse`). Пустой список — шаг необратим; компенсация для
+    /// таких шагов существует только в контексте собирающего её планировщика,
+    /// а не в виде декларации «отменить как-нибудь».
+    pub inverse: Vec<InputAction>,
 }
 
 impl Step {
     /// Шаг ввода с разрешением `input.control`.
+    ///
+    /// Компенсация выводится из действия: прокрутка и набор текста обратимы
+    /// точно (`InputAction::inverse`), остальное — нет. Для шага с известным
+    /// контекстом объявленную компенсацию можно заменить через
+    /// [`Step::with_inverse`].
     pub fn input(action: impl Into<String>, input: InputAction, confirmed: bool) -> Self {
+        // Компенсация вычисляется до перемещения действия в структуру.
+        let inverse = input.inverse().unwrap_or_default();
         Self {
             action: action.into(),
             input,
@@ -55,7 +67,15 @@ impl Step {
             risk: RiskLevel::Medium,
             confirmed,
             postcondition: Postcondition::InterfaceChange,
+            inverse,
         }
+    }
+
+    /// Заменить выведенную компенсацию объявленной: планировщик знает контекст
+    /// (например, «клик по чекбоксу» повторным кликом снимается).
+    pub fn with_inverse(mut self, inverse: Vec<InputAction>) -> Self {
+        self.inverse = inverse;
+        self
     }
 }
 
@@ -208,6 +228,68 @@ fn describe(changes: &crate::verify::Changes) -> String {
     parts.join(", ")
 }
 
+/// Выполнить компенсацию шага: обратные действия, объявленные в
+/// [`Step::inverse`] (Фаза 3, `Action::inverse`).
+///
+/// Правила те же, что у шага: разрешение проверяется, неподтверждённый откат
+/// не выполняется. Отличие от [`run_step`] в постусловии: компенсация обязана
+/// вернуть видимое изменение (то, что сделал шаг), поэтому экран проверяется
+/// как `InterfaceChange`. Шаг без объявленной компенсации — `Denied` с честной
+/// причиной: «необратимо» не превращается в «отменили как-нибудь».
+pub fn compensate(
+    platform: &Platform,
+    policy: &PermissionPolicy,
+    step: &Step,
+    verify_timeout: Duration,
+) -> StepOutcome {
+    if step.inverse.is_empty() {
+        return StepOutcome::Denied {
+            reason: "обратное действие не объявлено: шаг необратим".to_string(),
+        };
+    }
+    let request = PermissionRequest::new(
+        format!("откат: {}", step.action),
+        step.permissions.clone(),
+        step.risk,
+        step.confirmed,
+        false,
+    );
+    match policy.decide(&request) {
+        Decision::Deny { reason } => return StepOutcome::Denied { reason },
+        Decision::Confirm { reason } => {
+            return StepOutcome::Denied {
+                reason: format!("требуется подтверждение: {reason}"),
+            }
+        }
+        Decision::Allow => {}
+    }
+
+    let before = Observation::capture(platform, Duration::from_secs(10));
+    for action in &step.inverse {
+        if let Err(error) = platform.input().perform(action) {
+            let _ = platform.input().release_all();
+            return StepOutcome::Failed {
+                reason: format!("компенсация не выполнена: {error}"),
+            };
+        }
+    }
+    let _ = platform.input().release_all();
+
+    match wait_for_change(platform, &before, verify_timeout) {
+        Verification::Changed(changes) => StepOutcome::Success {
+            changes: format!(
+                "откат шага «{}»; изменилось: {}",
+                step.action,
+                describe(&changes)
+            ),
+        },
+        Verification::Unchanged => StepOutcome::NoEffect {
+            reason: "компенсация выполнена, изменений на экране не видно".to_string(),
+        },
+        Verification::Unknown(reason) => StepOutcome::Partial { reason },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used))]
@@ -262,8 +344,89 @@ mod tests {
             risk: RiskLevel::High,
             confirmed: true,
             postcondition: Postcondition::InterfaceChange,
+            inverse: Vec::new(),
         };
         let outcome = run_step(&platform, &policy, &dangerous, Duration::from_millis(300));
         assert!(outcome.is_denied(), "{outcome:?}");
+    }
+
+    /// Компенсация выводится из действия: прокрутка и текст обратимы точно,
+    /// клики и одиночные клавиши — нет.
+    #[test]
+    fn inverse_is_derived_from_the_input() {
+        let scroll = Step::input("прокрутка", InputAction::Scroll { amount: -3 }, true);
+        assert_eq!(scroll.inverse, vec![InputAction::Scroll { amount: 3 }]);
+
+        let typed = Step::input(
+            "набор",
+            InputAction::TypeText {
+                text: "тест".to_string(),
+            },
+            true,
+        );
+        assert_eq!(typed.inverse.len(), 4);
+
+        assert!(Step::input(
+            "клик",
+            InputAction::Click {
+                button: alice_platform::MouseButton::Left,
+                count: 1
+            },
+            true
+        )
+        .inverse
+        .is_empty());
+
+        // Объявленную компенсацию планировщик может заменить своей.
+        let override_step = Step::input("клик", InputAction::KeyPress { key: 0x41 }, true)
+            .with_inverse(vec![InputAction::KeyPress { key: 0x41 }]);
+        assert_eq!(override_step.inverse.len(), 1);
+    }
+
+    /// Необратимый шаг не компенсируется «как-нибудь»: честный отказ.
+    #[test]
+    fn compensation_of_an_irreversible_step_is_denied() {
+        let platform = Platform::current().expect("платформа");
+        let policy = PermissionPolicy::new(["input.control".to_string()]);
+        let click = Step::input(
+            "клик",
+            InputAction::Click {
+                button: alice_platform::MouseButton::Left,
+                count: 1,
+            },
+            true,
+        );
+        let outcome = compensate(&platform, &policy, &click, Duration::from_millis(200));
+        assert!(
+            matches!(&outcome, StepOutcome::Denied { reason } if reason.contains("необратим")),
+            "{outcome:?}"
+        );
+    }
+
+    /// Неподтверждённый откат не выполняется: компенсация — то же действие
+    /// ввода со всеми правилами.
+    #[test]
+    fn unconfirmed_compensation_is_denied() {
+        let platform = Platform::current().expect("платформа");
+        let policy = PermissionPolicy::new(["input.control".to_string()]);
+        let scroll = Step::input("прокрутка", InputAction::Scroll { amount: -3 }, false);
+        let outcome = compensate(&platform, &policy, &scroll, Duration::from_millis(200));
+        assert!(outcome.is_denied(), "{outcome:?}");
+        assert!(outcome.describe().contains("подтверждение"), "{outcome:?}");
+    }
+
+    /// Подтверждённая компенсация выполняется с проверкой разрешения; итог
+    /// зависит от живого интерфейса, но не Denied и не Failed.
+    #[test]
+    fn confirmed_compensation_is_allowed_to_execute() {
+        let platform = Platform::current().expect("платформа");
+        let policy = PermissionPolicy::new(["input.control".to_string()]);
+        let scroll = Step::input("прокрутка", InputAction::Scroll { amount: 1 }, true);
+        let outcome = compensate(&platform, &policy, &scroll, Duration::from_millis(300));
+        assert!(!outcome.is_denied(), "{outcome:?}");
+        assert!(
+            !matches!(outcome, StepOutcome::Failed { .. }),
+            "{outcome:?}"
+        );
     }
 }

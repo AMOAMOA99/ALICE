@@ -1247,6 +1247,34 @@ impl InputAction {
         }
         Ok(())
     }
+
+    /// Обратное действие — компенсация, если она точно известна (verify-контракт,
+    /// Фаза 3: `Action::inverse`).
+    ///
+    /// Обратимость объявляется только там, где она точная, а не «примерно
+    /// похожая»: прокрутка отменяется противоположной прокруткой, набор текста —
+    /// удалением набранных символов (Backspace по числу символов, фокус должен
+    /// остаться на том же поле). Клики, перетаскивания и одиночные клавиши
+    /// необратимы честно: от «открытого меню» или «снятой галочки» нет
+    /// декларативного отката — компенсацию для таких шагов объявляет тот, кто
+    /// шаг собирает, зная контекст.
+    pub fn inverse(&self) -> Option<Vec<Self>> {
+        match self {
+            Self::Scroll { amount } => Some(vec![Self::Scroll { amount: -amount }]),
+            Self::TypeText { text } => {
+                let deletes = text.chars().count();
+                Some(vec![Self::KeyPress { key: 0x08 }; deletes]) // VK_BACK
+            }
+            Self::MoveTo { .. }
+            | Self::Click { .. }
+            | Self::ButtonDown { .. }
+            | Self::ButtonUp { .. }
+            | Self::KeyDown { .. }
+            | Self::KeyUp { .. }
+            | Self::KeyPress { .. }
+            | Self::Drag { .. } => None,
+        }
+    }
 }
 
 /// Управление мышью и клавиатурой (Шаг 12.6.1.3).
@@ -1313,6 +1341,53 @@ mod tests {
         assert_eq!(request.app, "demo");
         assert_eq!(request.args, vec!["--flag".to_string()]);
         assert!(request.wait);
+    }
+
+    /// Обратное действие объявляется только там, где оно точное: прокрутка и
+    /// набор текста. Всё остальное — честное None.
+    #[test]
+    fn inverse_is_declared_only_where_it_is_exact() {
+        let down = InputAction::Scroll { amount: -5 };
+        assert_eq!(
+            down.inverse(),
+            Some(vec![InputAction::Scroll { amount: 5 }])
+        );
+        // Ноль прокрутки остаётся нулём — компенсация безопасна в любом случае.
+        let zero = InputAction::Scroll { amount: 0 };
+        assert_eq!(
+            zero.inverse(),
+            Some(vec![InputAction::Scroll { amount: 0 }])
+        );
+
+        // Набранный текст удаляется по числу символов (Backspace, VK_BACK).
+        let typed = InputAction::TypeText {
+            text: "привет".to_string(),
+        };
+        assert_eq!(
+            typed.inverse(),
+            Some(vec![InputAction::KeyPress { key: 0x08 }; 6])
+        );
+
+        assert_eq!(
+            InputAction::Click {
+                button: MouseButton::Left,
+                count: 1
+            }
+            .inverse(),
+            None
+        );
+        assert_eq!(InputAction::KeyPress { key: 0x41 }.inverse(), None);
+        assert_eq!(InputAction::KeyDown { key: 0x41 }.inverse(), None);
+        assert_eq!(
+            InputAction::Drag {
+                to_x: 1,
+                to_y: 2,
+                button: MouseButton::Left
+            }
+            .inverse(),
+            None
+        );
+        assert_eq!(InputAction::MoveTo { x: 1, y: 2 }.inverse(), None);
     }
 
     #[test]

@@ -82,6 +82,7 @@ fn dangerous_action_is_forbidden_by_policy() {
                 risk: RiskLevel::High,
                 confirmed: true,
                 postcondition: alice_tools::contract::Postcondition::InterfaceChange,
+                inverse: Vec::new(),
             };
             let outcome = run_step(&platform, &policy, &step, Duration::from_millis(300));
             assert!(outcome.is_denied(), "{outcome:?}");
