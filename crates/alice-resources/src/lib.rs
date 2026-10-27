@@ -36,7 +36,10 @@ pub mod pressure;
 pub mod profile;
 pub mod system;
 
-pub use arbiter::{ComponentState, Denied, Lease, LeaseRequest, Priority, VramArbiter};
+pub use arbiter::{
+    ComponentState, Denied, HolderSnapshot, Lease, LeaseRequest, Priority, VramArbiter,
+    VramSnapshot,
+};
 pub use budget::{ComponentBudget, Precision};
 pub use manager::{LaunchPlan, ResourceManager};
 pub use metrics::{MeasurePoint, MeasurePointKind, MetricsLedger};

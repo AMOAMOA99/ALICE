@@ -14,6 +14,8 @@ const state: SystemState = {
     model: "Qwen3-4B",
     mode: "local",
     note: null,
+    vramState: "loaded",
+    vramMb: 3000,
   },
   voice: {
     tts: "ready",
@@ -45,6 +47,20 @@ const state: SystemState = {
     { id: "media", name: "Медиа", status: "ready", note: "SMTC" },
   ],
   learning: { status: "unavailable", note: "этап не начат" },
+  vram: {
+    capacityMib: 12288,
+    externalMib: 1600,
+    reservedMib: 3000,
+    availableMib: 7688,
+    holders: [
+      {
+        owner: "llm:qwen3-4b-instruct-2507-q4",
+        priority: "interactive",
+        state: "loaded",
+        mib: 3000,
+      },
+    ],
+  },
   capturedAt: 1700000000000,
 };
 

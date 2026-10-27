@@ -198,7 +198,7 @@ TypeScript-контракте, в тесте паритета и текстом 
 | `voice` — Голос | `voice_settings`, `set_voice_setting`, `synthesize_speech`, `stop_speech` |
 | `learning` — Обучение | `learning_skills`, `learning_experiments`, `learning_candidates`, `learning_rules`, `learning_dataset`, `learning_skill_transition`, `learning_skill_rollback`, `learning_evaluate_rule`, `learning_sources`, `learning_source_add`, `learning_source_remove`, `learning_source_set_status`, `learning_index_source`, `learning_search`, `learning_experience` |
 | `vision` — Зрение | `system_state.vision` |
-| `models` — Модели | `system_state.ai` |
+| `models` — Модели | `system_state.ai`, `system_state.vram` |
 | `integrations` — Интеграции | `system_state.integrations` |
 | `settings` — Настройки | `sentinel_history`, `sentinel_integrity`, `sentinel_policy`, `sentinel_defender`, `performance_metrics`, `permission_history`, `permission_clear`, `guard_metrics`, `guard_classify`, `system_state` |
 | `mail` / `calendar` / `notes` | нет команд: честная страница «Не подключено», без фиктивных данных |
@@ -746,6 +746,37 @@ Defender: `sentinel_defender` вызывает PowerShell `Get-MpComputerStatus`
   `--fast`), а не для выбранной модели: для Qwen3-4B-Instruct-2507 замеров на
   эталонной машине пока нет. Вывод «4B втрое быстрее 9B» переносится на любую
   4B, конкретная цифра — нет.
+
+### 9.5. Состояния VRAM наружу: `system_state.vram` (Фаза 2)
+
+Журнал арбитра был доступен только внутри процесса: `LlamaServer::vram_state()`
+знал про `Cold/Warming/Loaded`, но `system_state` показывал «Модель запускается
+при первом запросе» даже когда модель уже держала память. Интерфейс не мог
+отличить загруженную модель от вытесненной.
+
+- **Что отдаётся.** `VramArbiter::snapshot()` собирает снимок одной блокировкой:
+  `capacity`, `external_used`, `reserved`, `available` и `holders` — имя,
+  приоритет, размер и состояние каждой лизы. `system_state` переводит байты в
+  МиБ и отдаёт как `vram`; `ai.model`, `ai.vramState`, `ai.vramMb` берутся из
+  того же снимка.
+- **Почему одной блокировкой.** Снимок, собранный двумя вызовами, может
+  показать держателя, которого через строку уже вытеснили: сумма лиз не сойдётся
+  с `reserved`. Для экрана «Модели» это не косметика — он показал бы модель,
+  которой нет.
+- **Почему не через runtime.** `Runtime` держит мьютекс модели всё время ответа
+  (модель помечена `Interactive`, пока генерирует). Опрос состояния через
+  runtime ждал бы конца генерации; журнал отвечает сразу и знает и про модель,
+  и про синтез речи.
+- **Имя модели не угадывается.** Держатель называется `llm:<id>`
+  (`alice_ai::llm_owner`), и `system_state` разбирает его обратно
+  (`alice_ai::llm_model_id`). Префикс объявлен в одном месте: иначе формат,
+  который пишет `llama-server`, разошёлся бы с тем, что читает интерфейс.
+- **Единицы.** Журнал считает байтами, снимок отдаёт МиБ. Это то же число,
+  что у бюджета TTS (4898 МиБ): «МБ» в десятичном смысле уже приводил к гейту,
+  который одобрял загрузку, не помещавшуюся на карту.
+- **Интерфейс.** Страница «Модели» показывает состояние лизы и VRAM модели, а
+  панель «Память видеокарты» — ёмкость, чужие процессы, лизи ALICE, свободное и
+  список держателей. Пустой журнал отображается честно: «никто не держит VRAM».
 
 ## 10. Безопасность
 

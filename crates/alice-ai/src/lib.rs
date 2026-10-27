@@ -44,8 +44,8 @@ pub use kv_cache::{
     KvCachePlan, KV_CACHE_ENV,
 };
 pub use local::{
-    default_root, stop_stale_servers, tts_vram_reserve, LlamaServer, LocalRuntime, MODELS_ENV,
-    SERVER_ENV,
+    default_root, llm_model_id, llm_owner, stop_stale_servers, tts_vram_reserve, LlamaServer,
+    LocalRuntime, MODELS_ENV, SERVER_ENV,
 };
 pub use message::{
     ChatRequest, ChatResponse, FinishReason, Message, Role, ToolCall, ToolSpec, Usage,

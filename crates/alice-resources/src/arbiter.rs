@@ -64,6 +64,20 @@ pub enum Priority {
     Interactive,
 }
 
+impl Priority {
+    /// Подпись для снимка состояния (`system_state`).
+    ///
+    /// Строчными буквами — это формат JSON, а не текст для человека:
+    /// интерфейс переводит подпись сам, а не показывает английское слово.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Background => "background",
+            Self::Voice => "voice",
+            Self::Interactive => "interactive",
+        }
+    }
+}
+
 /// Что сделать с держателем, когда его лизу вытесняют.
 ///
 /// Обычно это «остановить процесс». Хук не должен обращаться к арбитру за
@@ -80,6 +94,53 @@ pub enum ComponentState {
     Warming,
     /// Компонент загружен и держит VRAM.
     Loaded,
+}
+
+impl ComponentState {
+    /// Подпись для снимка состояния (`system_state`).
+    ///
+    /// Строчными буквами — это формат JSON: интерфейс переводит подпись сам.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Cold => "cold",
+            Self::Warming => "warming",
+            Self::Loaded => "loaded",
+        }
+    }
+}
+
+/// Один держатель VRAM в снимке журнала.
+///
+/// Копия записи, а не ссылка: снимок собирается под блокировкой и отдаётся
+/// наружу, а держатель может исчезнуть в любой следующий момент.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HolderSnapshot {
+    /// Имя компонента (`llm:<id>`, `tts:qwen3`).
+    pub owner: String,
+    /// Текущая нужда держателя: простой, голос или интерактивный диалог.
+    pub priority: Priority,
+    /// Сколько VRAM записано за держателем, байт.
+    pub vram_bytes: u64,
+    /// Подтвердил ли держатель загрузку.
+    pub state: ComponentState,
+}
+
+/// Снимок журнала VRAM: ёмкость, чужие процессы, наши лизи.
+///
+/// Нужен `system_state`: без него интерфейс видит только «модель запускается
+/// по запросу», хотя журнал точно знает, кто держит память и на каком этапе.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VramSnapshot {
+    /// Ёмкость карты, байт.
+    pub capacity: u64,
+    /// Занято процессами вне ALICE, байт.
+    pub external_used: u64,
+    /// Занято лизами ALICE, байт.
+    pub reserved: u64,
+    /// Свободно с учётом чужих процессов и наших лиз, байт.
+    pub available: u64,
+    /// Действующие держатели в порядке выдачи.
+    pub holders: Vec<HolderSnapshot>,
 }
 
 /// Запрос на VRAM.
@@ -263,6 +324,36 @@ impl VramArbiter {
             .values()
             .map(|lease| (lease.owner.clone(), lease.priority, lease.vram_bytes))
             .collect()
+    }
+
+    /// Снимок журнала целиком: ёмкость, чужие процессы, лизи и их состояния.
+    ///
+    /// Читается одной блокировкой, поэтому сумма лиз в `holders` сходится с
+    /// `reserved`: снимок, собранный двумя вызовами, мог бы показать держателя,
+    /// которого уже нет. Для `system_state` это не косметика — интерфейс не
+    /// должен показывать модель, вытесненную между двумя строками.
+    pub fn snapshot(&self) -> VramSnapshot {
+        let inner = self.lock();
+        VramSnapshot {
+            capacity: inner.capacity,
+            external_used: inner.external_used,
+            reserved: inner.reserved(),
+            available: inner.available(),
+            holders: inner
+                .leases
+                .values()
+                .map(|lease| HolderSnapshot {
+                    owner: lease.owner.clone(),
+                    priority: lease.priority,
+                    vram_bytes: lease.vram_bytes,
+                    state: if lease.loaded {
+                        ComponentState::Loaded
+                    } else {
+                        ComponentState::Warming
+                    },
+                })
+                .collect(),
+        }
     }
 
     /// Состояние компонента по имени.
@@ -821,5 +912,57 @@ mod tests {
         assert!(arbiter
             .acquire(&LeaseRequest::new("llm", Priority::Interactive, 8 * GIB))
             .is_ok());
+    }
+
+    /// Пустой журнал: снимок честно говорит «ничего не занято», а не молчит.
+    #[test]
+    fn an_empty_journal_snapshot_is_explicit() {
+        let arbiter = VramArbiter::new(12 * GIB);
+        arbiter.set_external_used(GIB);
+
+        let snapshot = arbiter.snapshot();
+        assert_eq!(snapshot.capacity, 12 * GIB);
+        assert_eq!(snapshot.external_used, GIB);
+        assert_eq!(snapshot.reserved, 0);
+        assert_eq!(snapshot.available, 11 * GIB);
+        assert!(snapshot.holders.is_empty());
+    }
+
+    /// Снимок различает «лизу выдали» и «модель уже загружена»: интерфейс не
+    /// должен показывать Warming как готовую модель.
+    #[test]
+    fn a_snapshot_distinguishes_warming_from_loaded() {
+        let arbiter = VramArbiter::new(12 * GIB);
+        let warming = arbiter
+            .acquire(&LeaseRequest::new("tts", Priority::Voice, 4 * GIB))
+            .expect("VRAM достаточно");
+        let loaded = arbiter
+            .acquire(&LeaseRequest::new(
+                "llm:qwen3-4b",
+                Priority::Interactive,
+                3 * GIB,
+            ))
+            .expect("VRAM достаточно");
+        loaded.mark_loaded();
+
+        let snapshot = arbiter.snapshot();
+        assert_eq!(snapshot.reserved, 7 * GIB);
+        assert_eq!(snapshot.holders.len(), 2);
+
+        let tts = &snapshot.holders[0];
+        assert_eq!(tts.owner, "tts");
+        assert_eq!(tts.priority, Priority::Voice);
+        assert_eq!(tts.priority.as_str(), "voice");
+        assert_eq!(tts.state, ComponentState::Warming);
+        assert_eq!(tts.state.as_str(), "warming");
+
+        let llm = &snapshot.holders[1];
+        assert_eq!(llm.owner, "llm:qwen3-4b");
+        assert_eq!(llm.priority, Priority::Interactive);
+        assert_eq!(llm.state, ComponentState::Loaded);
+        assert_eq!(llm.vram_bytes, 3 * GIB);
+
+        drop(warming);
+        assert_eq!(arbiter.snapshot().holders.len(), 1);
     }
 }

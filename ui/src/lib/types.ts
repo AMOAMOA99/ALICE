@@ -67,6 +67,12 @@ export type Status =
 
 export type AiMode = "local" | "remote" | "unavailable";
 
+/** Состояние лизы VRAM: та же тройка, что у `alice_resources::ComponentState`. */
+export type LeaseState = "cold" | "warming" | "loaded";
+
+/** Текущая нужда держателя VRAM, а не сорт компонента. */
+export type LeasePriority = "background" | "voice" | "interactive";
+
 export interface CoreStatus {
   status: Status;
   degraded: boolean;
@@ -80,6 +86,29 @@ export interface AiStatus {
   model: string | null;
   mode: AiMode;
   note: string | null;
+  /** Состояние лизы VRAM языковой модели. */
+  vramState: LeaseState;
+  /** Сколько VRAM записано за моделью, МиБ. */
+  vramMb: number | null;
+}
+
+/** Держатель VRAM в журнале. */
+export interface VramLease {
+  /** Имя компонента: `llm:<id>` или `tts:qwen3`. */
+  owner: string;
+  priority: LeasePriority;
+  state: LeaseState;
+  /** Сколько VRAM записано, МиБ. */
+  mib: number;
+}
+
+/** Журнал VRAM: ёмкость карты, чужие процессы и лизи ALICE. */
+export interface VramStatus {
+  capacityMib: number;
+  externalMib: number;
+  reservedMib: number;
+  availableMib: number;
+  holders: VramLease[];
 }
 
 export interface VoiceStatus {
@@ -417,6 +446,8 @@ export interface SystemState {
   network: NetworkStatus;
   integrations: IntegrationStatus[];
   learning: LearningStatus;
+  /** Журнал VRAM: кто держит память и на каком этапе. */
+  vram: VramStatus;
   capturedAt: number;
 }
 

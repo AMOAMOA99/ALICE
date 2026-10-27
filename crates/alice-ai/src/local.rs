@@ -132,6 +132,23 @@ impl LocalRuntime {
     }
 }
 
+/// Имя держателя VRAM для языковой модели.
+///
+/// Журнал арбитра не знает, что такое модель, — он знает только имена
+/// держателей. Префикс отделяет диалоговую модель от синтеза речи, чтобы
+/// `system_state` мог показать «какая модель загружена», не угадывая по
+/// размеру лизы.
+pub fn llm_owner(model_id: &str) -> String {
+    format!("llm:{model_id}")
+}
+
+/// Идентификатор языковой модели из имени держателя VRAM.
+///
+/// `None` — держатель не языковая модель (`tts:qwen3` и т. п.).
+pub fn llm_model_id(owner: &str) -> Option<&str> {
+    owner.strip_prefix("llm:").filter(|id| !id.is_empty())
+}
+
 /// Каталог данных по умолчанию.
 pub fn default_root() -> PathBuf {
     #[cfg(windows)]
@@ -541,7 +558,7 @@ impl LlamaServer {
         // Лиза VRAM: сколько памяти модель займёт после загрузки. Считается по
         // тому же `offload`, а не по паспортному `vram_bytes` — при частичной
         // выгрузке модель занимает только долю.
-        let vram_owner = format!("llm:{}", spec.id);
+        let vram_owner = llm_owner(spec.id);
         let vram_bytes = vram_for(spec, &offload);
         // Вытеснение обязано остановить процесс: журнал отдаёт память сразу,
         // и модель, продолжающая работать, заняла бы память, которой у неё
@@ -946,6 +963,23 @@ mod tests {
             }),
             captured_at_millis: 0,
         }
+    }
+
+    /// Имя держателя и разбор имени — обратные операции.
+    ///
+    /// `system_state` узнаёт модель по префиксу; если бы формат был только в
+    /// `system_state`, он разошёлся бы с тем, что пишет `llama-server`.
+    #[test]
+    fn llm_owner_round_trips_through_the_journal_name() {
+        let owner = llm_owner("qwen3-4b-instruct-2507-q4");
+        assert_eq!(owner, "llm:qwen3-4b-instruct-2507-q4");
+        assert_eq!(
+            llm_model_id(&owner),
+            Some("qwen3-4b-instruct-2507-q4"),
+            "модель должна читаться из имени держателя"
+        );
+        assert_eq!(llm_model_id("tts:qwen3"), None);
+        assert_eq!(llm_model_id("llm:"), None, "пустое имя — не модель");
     }
 
     #[test]

@@ -40,6 +40,7 @@ import { bridge, hasCore } from "../lib/bridge";
 import { clockTime, engineLabel, formatBytes, statusLabel } from "../lib/format";
 import type {
   SystemState,
+  LeaseState,
   VoiceSettings,
   SentinelEvent,
   SentinelIntegrityEntry,
@@ -630,32 +631,90 @@ export function VisionPage({ state }: { state: SystemState | null }) {
 }
 
 export function ModelsPage({ state }: { state: SystemState | null }) {
+  const ai = state?.ai;
+  const vram = state?.vram;
+  const holders = vram?.holders ?? [];
   return (
     <div className="stack">
       <Panel
         title="Языковая модель"
         icon={<Cpu size={16} />}
-        aside={<StatusPill status={state?.ai.status ?? "initializing"} compact />}
+        aside={<StatusPill status={ai?.status ?? "initializing"} compact />}
       >
         <ul className="facts">
           <li>
             <span>Провайдер</span>
-            <strong>{state?.ai.provider ?? "не сообщён"}</strong>
+            <strong>{ai?.provider ?? "не сообщён"}</strong>
           </li>
           <li>
             <span>Модель</span>
-            <strong>{state?.ai.model ?? "запускается по запросу"}</strong>
+            <strong>{ai?.model ?? "запускается по запросу"}</strong>
           </li>
           <li>
             <span>Режим</span>
-            <strong>{modeLabel(state?.ai.mode ?? "unavailable")}</strong>
+            <strong>{modeLabel(ai?.mode ?? "unavailable")}</strong>
           </li>
           <li>
             <span>Состояние</span>
-            <strong>{statusLabel(state?.ai.status ?? "initializing")}</strong>
+            <strong>{statusLabel(ai?.status ?? "initializing")}</strong>
+          </li>
+          <li>
+            <span>В памяти</span>
+            <strong>{vramStateLabel(ai?.vramState ?? "cold")}</strong>
+          </li>
+          <li>
+            <span>VRAM модели</span>
+            <strong>{ai?.vramMb == null ? "—" : formatBytes(ai.vramMb * MIB)}</strong>
           </li>
         </ul>
-        <p className="note">{state?.ai.note ?? "Данные о модели ещё не получены."}</p>
+        <p className="note">{ai?.note ?? "Данные о модели ещё не получены."}</p>
+      </Panel>
+      <Panel
+        title="Память видеокарты"
+        icon={<Database size={16} />}
+        aside={<span className="tag">{holders.length}</span>}
+      >
+        {vram ? (
+          <>
+            <ul className="facts">
+              <li>
+                <span>Карта</span>
+                <strong>{formatBytes(vram.capacityMib * MIB)}</strong>
+              </li>
+              <li>
+                <span>Занято другими</span>
+                <strong>{formatBytes(vram.externalMib * MIB)}</strong>
+              </li>
+              <li>
+                <span>Держат лизи ALICE</span>
+                <strong>{formatBytes(vram.reservedMib * MIB)}</strong>
+              </li>
+              <li>
+                <span>Свободно</span>
+                <strong>{formatBytes(vram.availableMib * MIB)}</strong>
+              </li>
+            </ul>
+            {holders.length > 0 ? (
+              <ul className="facts">
+                {holders.map((lease) => (
+                  <li key={lease.owner}>
+                    <span>{leaseOwnerLabel(lease.owner)}</span>
+                    <strong>
+                      {vramStateLabel(lease.state)} · {formatBytes(lease.mib * MIB)}
+                    </strong>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="note">
+                Никто из компонентов ALICE сейчас не держит VRAM: модели
+                поднимаются при первом запросе.
+              </p>
+            )}
+          </>
+        ) : (
+          <p className="note">Журнал VRAM ещё не получен.</p>
+        )}
       </Panel>
       <div className="info-grid">
         <div className="info">
@@ -2816,6 +2875,32 @@ export function NotesPage() {
       detail="Заметки нельзя подменять памятью A.L.I.C.E. без модели доменов и прав. Решение будет принято отдельно, без второй базы данных."
     />
   );
+}
+
+/** МиБ: ядро отдаёт память в МиБ, а `formatBytes` ждёт байты. */
+const MIB = 1024 * 1024;
+
+/** Состояние лизы VRAM человеческим языком. */
+function vramStateLabel(state: LeaseState): string {
+  switch (state) {
+    case "cold":
+      return "не загружена";
+    case "warming":
+      return "загружается";
+    case "loaded":
+      return "загружена";
+  }
+}
+
+/** Имя держателя VRAM без служебного префикса. */
+function leaseOwnerLabel(owner: string): string {
+  if (owner.startsWith("llm:")) {
+    return `модель ${owner.slice("llm:".length)}`;
+  }
+  if (owner === "tts:qwen3") {
+    return "синтез речи";
+  }
+  return owner;
 }
 
 function modeLabel(mode: NonNullable<SystemState["ai"]["mode"]>): string {

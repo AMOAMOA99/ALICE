@@ -72,6 +72,35 @@ struct AiState {
     model: Option<String>,
     mode: &'static str,
     note: Option<String>,
+    /// Состояние лизы VRAM языковой модели: `cold`, `warming` или `loaded`.
+    vram_state: &'static str,
+    /// Сколько VRAM записано за моделью, МиБ.
+    vram_mb: Option<u64>,
+}
+
+/// Держатель VRAM в снимке `system_state`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LeaseState {
+    /// Имя компонента: `llm:<id>`, `tts:qwen3`.
+    owner: String,
+    /// `background`, `voice` или `interactive`.
+    priority: &'static str,
+    /// `cold`, `warming` или `loaded`.
+    state: &'static str,
+    /// Сколько VRAM записано, МиБ.
+    mib: u64,
+}
+
+/// Журнал VRAM целиком: ёмкость карты, чужие процессы и лизи ALICE.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VramState {
+    capacity_mib: u64,
+    external_mib: u64,
+    reserved_mib: u64,
+    available_mib: u64,
+    holders: Vec<LeaseState>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -266,6 +295,8 @@ struct SystemState {
     network: NetworkState,
     integrations: Vec<IntegrationState>,
     learning: LearningState,
+    /// Журнал VRAM: без него интерфейс не видит, кто держит память.
+    vram: VramState,
     captured_at: u64,
 }
 
@@ -946,6 +977,51 @@ impl Desktop {
 // Команды
 // ---------------------------------------------------------------------------
 
+/// Мебибайт: журнал считает байтами, интерфейс — МиБ.
+const MIB: u64 = 1024 * 1024;
+
+/// Снимок журнала VRAM для `system_state`.
+///
+/// Единицы — МиБ, а не байты: интерфейсу незачем видеть восемь цифр, а
+/// округление до мебибайта меньше погрешности самих оценок VRAM.
+fn journal_state(snapshot: &alice_resources::VramSnapshot) -> VramState {
+    VramState {
+        capacity_mib: snapshot.capacity / MIB,
+        external_mib: snapshot.external_used / MIB,
+        reserved_mib: snapshot.reserved / MIB,
+        available_mib: snapshot.available / MIB,
+        holders: snapshot
+            .holders
+            .iter()
+            .map(|holder| LeaseState {
+                owner: holder.owner.clone(),
+                priority: holder.priority.as_str(),
+                state: holder.state.as_str(),
+                mib: holder.vram_bytes / MIB,
+            })
+            .collect(),
+    }
+}
+
+/// Держатель языковой модели: загруженный важнее прогревающегося.
+///
+/// Один слот модели означает одного держателя, но журнал этого не гарантирует
+/// (прежняя лиза может быть ещё не снята при остановке процесса). Выбирается
+/// самое позднее состояние — то же правило, что у `VramArbiter::state`.
+fn language_model(
+    snapshot: &alice_resources::VramSnapshot,
+) -> Option<&alice_resources::HolderSnapshot> {
+    snapshot
+        .holders
+        .iter()
+        .filter(|holder| alice_ai::llm_model_id(&holder.owner).is_some())
+        .max_by_key(|holder| match holder.state {
+            alice_resources::ComponentState::Loaded => 2,
+            alice_resources::ComponentState::Warming => 1,
+            alice_resources::ComponentState::Cold => 0,
+        })
+}
+
 fn system_state(desktop: &Arc<Desktop>) -> SystemState {
     let (core, runtime_profile) = {
         let runtime = desktop.runtime.lock().ok();
@@ -993,6 +1069,16 @@ fn system_state(desktop: &Arc<Desktop>) -> SystemState {
     let profile = runtime_profile.unwrap_or_else(|| settings.profile.clone());
     let core_status = core.status;
 
+    // Журнал VRAM читается напрямую у арбитра, а не у runtime: runtime держит
+    // мьютекс модели на всё время ответа, и снимок состояния ждал бы конца
+    // генерации. Журнал — единственный источник, который отвечает сразу и
+    // знает и про модель, и про синтез речи.
+    let journal = alice_resources::arbiter::shared().snapshot();
+    let llm = language_model(&journal);
+    let vram = journal_state(&journal);
+    let llm_model = llm.and_then(|holder| alice_ai::llm_model_id(&holder.owner));
+    let llm_vram_state = llm.map(|holder| holder.state.as_str()).unwrap_or("cold");
+
     let ai = AiState {
         status: match core_status {
             "ready" | "degraded" => "ready",
@@ -1000,9 +1086,21 @@ fn system_state(desktop: &Arc<Desktop>) -> SystemState {
             _ => "initializing",
         },
         provider: Some("llama.cpp (локальный)".to_string()),
-        model: None,
+        model: llm_model.map(str::to_string),
         mode: "local",
-        note: Some("Модель запускается при первом запросе".to_string()),
+        note: Some(match (llm, llm_vram_state) {
+            (Some(holder), "loaded") => format!(
+                "Модель загружена и держит {} МиБ VRAM.",
+                holder.vram_bytes / MIB
+            ),
+            (Some(holder), _) => format!(
+                "Модель загружается: лиза {} МиБ выдана, ответа ещё нет.",
+                holder.vram_bytes / MIB
+            ),
+            _ => "Модель запускается при первом запросе".to_string(),
+        }),
+        vram_state: llm_vram_state,
+        vram_mb: llm.map(|holder| holder.vram_bytes / MIB),
     };
 
     let qwen = qwen_status(desktop);
@@ -1127,6 +1225,7 @@ fn system_state(desktop: &Arc<Desktop>) -> SystemState {
             note: "Реестр источников и ручная индексация есть; планировщик и обучение не реализованы (этап 19)"
                 .to_string(),
         },
+        vram,
         captured_at: now_ms(),
     }
 }
@@ -3168,6 +3267,97 @@ mod tests {
     use std::time::Duration;
 
     const TEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+    /// Снимок журнала переводит байты в МиБ и отдаёт держателей как есть.
+    ///
+    /// Это единственное место, где `system_state` узнаёт о лизах: если бы
+    /// перевод единиц жил в UI, интерфейс и ядро разошлись бы в трактовке
+    /// «МБ» (десятичные против мебибайт) — так уже было с бюджетом TTS.
+    #[test]
+    fn the_journal_snapshot_names_the_model_and_its_state() {
+        let snapshot = alice_resources::VramSnapshot {
+            capacity: 12 * 1024 * MIB,
+            external_used: 1600 * MIB,
+            reserved: 7800 * MIB,
+            available: 3888 * MIB,
+            holders: vec![
+                alice_resources::HolderSnapshot {
+                    owner: "tts:qwen3".to_string(),
+                    priority: alice_resources::Priority::Background,
+                    vram_bytes: 4800 * MIB,
+                    state: alice_resources::ComponentState::Loaded,
+                },
+                alice_resources::HolderSnapshot {
+                    owner: alice_ai::llm_owner("qwen3-4b-instruct-2507-q4"),
+                    priority: alice_resources::Priority::Interactive,
+                    vram_bytes: 3000 * MIB,
+                    state: alice_resources::ComponentState::Warming,
+                },
+            ],
+        };
+
+        let vram = journal_state(&snapshot);
+        assert_eq!(vram.capacity_mib, 12 * 1024);
+        assert_eq!(vram.holders.len(), 2);
+        assert_eq!(vram.holders[0].priority, "background");
+        assert_eq!(vram.holders[1].state, "warming");
+        assert_eq!(vram.holders[1].mib, 3000);
+
+        let llm = language_model(&snapshot).expect("модель в журнале");
+        assert_eq!(
+            alice_ai::llm_model_id(&llm.owner),
+            Some("qwen3-4b-instruct-2507-q4")
+        );
+        assert_eq!(llm.state.as_str(), "warming");
+    }
+
+    /// Загруженная лиза важнее прогревающейся: интерфейс не должен называть
+    /// готовую модель «загружается» из-за старой записи в журнале.
+    #[test]
+    fn a_loaded_model_lease_wins_over_a_stale_warming_one() {
+        let snapshot = alice_resources::VramSnapshot {
+            capacity: 12 * 1024 * MIB,
+            external_used: 0,
+            reserved: 6000 * MIB,
+            available: 6 * 1024 * MIB,
+            holders: vec![
+                alice_resources::HolderSnapshot {
+                    owner: alice_ai::llm_owner("qwen3-4b"),
+                    priority: alice_resources::Priority::Background,
+                    vram_bytes: 3000 * MIB,
+                    state: alice_resources::ComponentState::Loaded,
+                },
+                alice_resources::HolderSnapshot {
+                    owner: alice_ai::llm_owner("qwen3.5-9b"),
+                    priority: alice_resources::Priority::Background,
+                    vram_bytes: 3000 * MIB,
+                    state: alice_resources::ComponentState::Warming,
+                },
+            ],
+        };
+
+        let llm = language_model(&snapshot).expect("модель в журнале");
+        assert_eq!(alice_ai::llm_model_id(&llm.owner), Some("qwen3-4b"));
+        assert_eq!(llm.state.as_str(), "loaded");
+    }
+
+    /// Пустой журнал — это `cold`, а не отсутствие снимка: интерфейс должен
+    /// показать «не загружена», а не ждать данных.
+    #[test]
+    fn an_empty_journal_is_cold_but_still_reported() {
+        let snapshot = alice_resources::VramSnapshot {
+            capacity: 12 * 1024 * MIB,
+            external_used: 1600 * MIB,
+            reserved: 0,
+            available: 10 * 1024 * MIB,
+            holders: Vec::new(),
+        };
+
+        assert!(language_model(&snapshot).is_none());
+        let vram = journal_state(&snapshot);
+        assert_eq!(vram.external_mib, 1600);
+        assert!(vram.holders.is_empty());
+    }
 
     /// Регрессия: успешно выполненные действия нормализуются в паттерны
     /// опыта (последовательность + инструменты), а пустой список пуст.
