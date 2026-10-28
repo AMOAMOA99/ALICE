@@ -597,6 +597,31 @@ export interface KnowledgePath {
   neighbours: Array<{ entity: string; kind: string }>;
 }
 
+/**
+ * Шаг цепочки журнала запросов.
+ *
+ * `kind` — шаг контура: запрос → план → решение → действие → проверка →
+ * опыт → навык. Детали (`payload`) приходят только при разборе одной цепочки.
+ */
+export interface JournalStep {
+  seq: number;
+  kind: string;
+  atMs: number;
+  actor: string;
+  subject: string;
+  status: string;
+  provenance: string;
+  payload?: unknown;
+}
+
+/** Цепочка журнала: одна просьба и всё, что из неё вышло. */
+export interface JournalChainView {
+  id: string;
+  steps: JournalStep[];
+  verified: boolean;
+  denied: boolean;
+}
+
 export interface Telemetry {
   cpuRatio: number;
   cpuCores: number;

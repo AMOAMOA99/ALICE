@@ -62,7 +62,7 @@ Workspace: 23 крейт + `apps/core-daemon` (воспроизводимое я
 | `apps/electron` | Electron-оболочка: main, sandbox-preload, IPC-контракт; ядро отдельным процессом |
 | `apps/core-daemon` | Процесс ядра: JSON-RPC 2.0 по stdio, общий `dispatch` |
 | `ixi-contract` | Реестр команд ядра: имена, аргументы, типы; генерация TS-контракта и JSON Schema (Фаза 1) |
-| `ixi-desktop-core` | Состояние оболочки и 57 команды без Electron (этап 13 + 18) |
+| `ixi-desktop-core` | Состояние оболочки и 59 команды без Electron (этап 13 + 18) |
 
 Правило зависимостей: только вниз по слоям, без циклов. `ui → runtime → {ai,
 autonomy, memory, resources, tools, core}`; обратных зависимостей нет.
@@ -74,7 +74,7 @@ autonomy, memory, resources, tools, core}`; обратных зависимос�
 `null`; ошибка — `{ "ok": false, "error": "..." }`.
 
 Единый `dispatch` из `ixi-desktop-core` используется обоими процессами:
-`apps/core-daemon` (JSON-RPC по stdio) и Electron IPC. Набор (57 команды) —
+`apps/core-daemon` (JSON-RPC по stdio) и Electron IPC. Набор (59 команды) —
 реестр `ixi-contract::COMMANDS`; из него генерируется белый список IPC в
 `apps/electron/src/core-contract.ts`, поэтому renderer не может вызвать ничего
 вне него, а расхождение списков ломает сборку, а не работу у пользователя.
@@ -111,7 +111,7 @@ TypeScript-контракте, в тесте паритета и текстом 
 
 | Группа | Команды |
 |---|---|
-| Состояние | `system_state`, `telemetry`, `events`, `tasks` |
+| Состояние | `system_state`, `telemetry`, `events`, `journal_recent`, `journal_chain`, `tasks` |
 | Диалог | `send_command` |
 | Голос | `synthesize_speech`, `transcribe_audio`, `voice_stream`, `stop_speech`, `warm_voice`, `voice_settings`, `set_voice_setting` |
 | Память | `memory_entries`, `memory_similar`, `memory_remember`, `memory_forget`, `memory_set_entry_disabled`, `memory_set_domain`, `memory_import_json`, `memory_prune`, `memory_export_json`, `memory_duplicates` |
@@ -148,7 +148,7 @@ TypeScript-контракте, в тесте паритета и текстом 
 `ixi-core-daemon`; Electron не запускает Rust внутри себя.
 
 - `crates/ixi-desktop-core` — состояние `Desktop`, снимки, голос, память,
-  Sentinel, обучение, медиа и погода; 57 команды, аргументы `camelCase`.
+  Sentinel, обучение, медиа и погода; 59 команды, аргументы `camelCase`.
 - `apps/core-daemon` — JSON-RPC 2.0 поверх stdio: одна строка — запрос, одна
   строка — ответ; в stdout только протокол, диагностика в stderr. Запросы
   выполняются параллельно; при закрытии stdin ядро дожидается ответов и
@@ -161,7 +161,7 @@ TypeScript-контракте, в тесте паритета и текстом 
   `nodeIntegration=false`, `webviewTag=false`, меню убрано;
 - `ui/dist` раздаётся по схеме `ixi://app/`; CSP ставится заголовком на каждый
   ответ, `file://` не используется;
-- IPC: `ixi:invoke` проверяет имя команды по белому списку (57) и отклоняет
+- IPC: `ixi:invoke` проверяет имя команды по белому списку (59) и отклоняет
   неизвестную; ответ — `{ok:true,value}` / `{ok:false,error}`, поэтому renderer
   получает чистый текст ошибки;
 - навигация и новые окна запрещены, браузерные разрешения (микрофон, камера,
@@ -187,7 +187,7 @@ TypeScript-контракте, в тесте паритета и текстом 
   падает, если страница пуста или показала `.notice--error`. В отчёт входит
   `shell: {tray, shortcut, notifications}` и `walk: {pages, failures}`.
 - `apps/core-daemon/tests/parity.rs` — паритет команд: поднимает настоящий
-  daemon с изолированным `LOCALAPPDATA`, проверяет все 57 команды по JSON-RPC
+  daemon с изолированным `LOCALAPPDATA`, проверяет все 59 команды по JSON-RPC
   (формы ответов, память round-trip, импорт с подтверждением, обучение, голос,
   отказ неизвестной команде и неверным аргументам). Живые `send_command` и
   `synthesize_speech` в тесте не вызываются: им нужны модель и Qwen-TTS.
@@ -200,7 +200,7 @@ TypeScript-контракте, в тесте паритета и текстом 
 | `chat` — Диалог | `send_command`, `synthesize_speech`, `stop_speech` (голос) |
 | `tasks` — Планировщик | `tasks`, `system_state` |
 | `monitoring` — Мониторинг | `telemetry`, `system_state` |
-| `events` — Журнал | `events` |
+| `events` — Журнал | `events`, `journal_recent`, `journal_chain` |
 | `memory` — Память | `memory_entries`, `memory_similar`, `memory_remember`, `memory_forget`, `memory_set_entry_disabled`, `memory_set_domain`, `memory_export_json`, `memory_import_json`, `memory_prune`, `memory_duplicates` |
 | `voice` — Голос | `voice_settings`, `set_voice_setting`, `synthesize_speech`, `stop_speech` |
 | `learning` — Обучение | `learning_skills`, `learning_experiments`, `learning_candidates`, `learning_rules`, `learning_dataset`, `learning_skill_transition`, `learning_skill_rollback`, `learning_evaluate_rule`, `learning_sources`, `learning_source_add`, `learning_source_remove`, `learning_source_set_status`, `learning_index_source`, `learning_search`, `learning_experience`, `knowledge_graph`, `knowledge_path` |
@@ -715,6 +715,13 @@ OBSERVE → INTERPRET → PLAN → VALIDATE → EXECUTE → VERIFY → (RECOVER)
 - **Без приёмника цепочка ничего не пишет и не мешает** (`Chain::detached`):
   журнал — свидетельство, а не условие работы. Ошибка записи не роняет
   ответ пользователю.
+- **Чтение — проекцией.** `journal_chain(id)` собирает цепочку с итогом
+  (`verified`, `was_denied`), `journal_recent_chains(limit)` — последние
+  цепочки (идентификаторы по `MAX(seq)`, потом сами цепочки: один запрос с
+  оконной функцией вернул бы строки, а не цепочки, и собирать их всё равно
+  пришлось бы на границе выборки). Команды `journal_recent` и
+  `journal_chain`; неизвестный идентификатор — ошибка, а не пустая цепочка.
+  Панель «Цепочки запросов» на странице «Журнал»: итог, разбор, детали шага.
 
 ### 7.2. Поиск
 

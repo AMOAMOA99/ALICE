@@ -230,6 +230,32 @@ impl MemoryDb {
         let conn = self.lock();
         Ok(conn.query_row("SELECT COUNT(*) FROM journal", [], |row| row.get(0))?)
     }
+
+    /// Последние цепочки: по одной на просьбу, свежие сверху.
+    ///
+    /// Читается двумя запросами: сначала идентификаторы (по последнему
+    /// событию цепочки), потом сами цепочки. Один запрос с оконной функцией
+    /// вернул бы строки, а не цепочки, и собирать их всё равно пришлось бы
+    /// здесь же — только с риском потерять шаг на границе выборки.
+    ///
+    /// # Errors
+    /// Ошибки SQLite и неизвестный шаг в базе.
+    pub fn journal_recent_chains(&self, limit: usize) -> Result<Vec<JournalChain>, DbError> {
+        let limit = limit.clamp(1, 50);
+        let ids: Vec<String> = self.with_conn(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT correlation_id FROM journal
+                 GROUP BY correlation_id ORDER BY MAX(seq) DESC LIMIT ?1",
+            )?;
+            let rows = statement.query_map([limit as i64], |row| row.get::<_, String>(0))?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
+        })?;
+        let mut chains = Vec::with_capacity(ids.len());
+        for id in ids {
+            chains.push(self.journal_chain(&id)?);
+        }
+        Ok(chains)
+    }
 }
 
 /// Реализация порта журнала: запись в SQLite.
@@ -412,6 +438,34 @@ mod tests {
         let id = new_correlation_id();
         JournalSink::record(&db, &id, &note(JournalKind::Request, "ok")).unwrap();
         assert_eq!(db.journal_chain(&id).unwrap().entries.len(), 1);
+    }
+
+    /// Список цепочек — это цепочки, а не строки: свежие сверху, шаги
+    /// внутри в порядке записи.
+    ///
+    /// Плоский список событий пришлось бы группировать в интерфейсе, и там
+    /// же пришлось бы решать, что считать одной просьбой. Решение остаётся
+    /// за проекцией.
+    #[test]
+    fn recent_chains_are_grouped_newest_first() {
+        let db = MemoryDb::open_in_memory().unwrap();
+        let first = new_correlation_id();
+        let second = new_correlation_id();
+        db.journal_record(&first, &note(JournalKind::Request, "ok"))
+            .unwrap();
+        db.journal_record(&first, &note(JournalKind::Plan, "ok"))
+            .unwrap();
+        db.journal_record(&second, &note(JournalKind::Request, "ok"))
+            .unwrap();
+
+        let chains = db.journal_recent_chains(10).unwrap();
+        assert_eq!(chains.len(), 2, "две просьбы — две цепочки");
+        assert_eq!(chains[0].correlation_id, second, "свежая сверху");
+        assert_eq!(chains[1].entries.len(), 2);
+        assert_eq!(chains[1].entries[0].kind, JournalKind::Request);
+        assert_eq!(chains[1].entries[1].kind, JournalKind::Plan);
+
+        assert_eq!(db.journal_recent_chains(1).unwrap().len(), 1);
     }
 
     #[test]

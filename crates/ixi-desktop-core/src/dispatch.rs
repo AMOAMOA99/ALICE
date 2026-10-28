@@ -57,6 +57,8 @@ pub async fn dispatch(desktop: &Arc<Desktop>, command: &str, args: Value) -> Res
         "system_state" => to_json(system_state(desktop)),
         "telemetry" => to_json(telemetry(desktop)),
         "events" => to_json(events(desktop, opt(&args, "limit")?)),
+        "journal_recent" => to_json(journal_recent(desktop, opt(&args, "limit")?)?),
+        "journal_chain" => to_json(journal_chain(desktop, arg(&args, "id")?)?),
         "tasks" => to_json(tasks(desktop).await?),
         "send_command" => to_json(
             send_command(

@@ -1442,6 +1442,73 @@ fn events(desktop: &Arc<Desktop>, limit: Option<usize>) -> Vec<AppEvent> {
         .unwrap_or_default()
 }
 
+/// Цепочка журнала как JSON: шаги в порядке записи.
+///
+/// Детали шага (`payload`) отдаются только при разборе одной цепочки:
+/// в списке они не нужны, а план запроса бывает объёмным. Скрывать их
+/// молча нельзя — поэтому это параметр, а не догадка вызывающего.
+fn chain_json(chain: &ixi_memory::JournalChain, with_payload: bool) -> serde_json::Value {
+    let steps: Vec<serde_json::Value> = chain
+        .entries
+        .iter()
+        .map(|entry| {
+            let mut step = serde_json::json!({
+                "seq": entry.seq,
+                "kind": entry.kind.as_str(),
+                "atMs": entry.at_ms,
+                "actor": entry.actor,
+                "subject": entry.subject,
+                "status": entry.status,
+                "provenance": entry.provenance,
+            });
+            if with_payload {
+                step["payload"] = entry.payload.clone();
+            }
+            step
+        })
+        .collect();
+    serde_json::json!({
+        "id": chain.correlation_id,
+        "steps": steps,
+        // Итог цепочки считается проекцией, а не пересчитывается в интерфейсе:
+        // «доведено до конца» и «был отказ» — разные вопросы, и ответ на них
+        // один на весь продукт.
+        "verified": chain.verified(),
+        "denied": chain.was_denied(),
+    })
+}
+
+/// Последние цепочки журнала: одна просьба — одна цепочка.
+fn journal_recent(
+    desktop: &Arc<Desktop>,
+    limit: Option<usize>,
+) -> Result<Vec<serde_json::Value>, String> {
+    let db = ixi_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let chains = db
+        .journal_recent_chains(limit.unwrap_or(20))
+        .map_err(|e| e.to_string())?;
+    Ok(chains
+        .iter()
+        .map(|chain| chain_json(chain, false))
+        .collect())
+}
+
+/// Одна цепочка журнала целиком, с деталями шагов.
+fn journal_chain(desktop: &Arc<Desktop>, id: String) -> Result<serde_json::Value, String> {
+    if id.trim().is_empty() {
+        return Err("нужен идентификатор цепочки".to_string());
+    }
+    let db = ixi_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let chain = db.journal_chain(&id).map_err(|e| e.to_string())?;
+    // Пустая цепочка означает «такой просьбы не было», а не «просьба без
+    // шагов»: цепочка появляется вместе с первым событием. Пустой ответ
+    // интерфейс показал бы как существующую пустую историю.
+    if chain.entries.is_empty() {
+        return Err(format!("цепочки нет: {id}"));
+    }
+    Ok(chain_json(&chain, true))
+}
+
 async fn tasks(desktop: &Arc<Desktop>) -> Result<TasksSnapshot, String> {
     let desktop = Arc::clone(desktop);
     let snapshot = desktop.tasks.snapshot().await;

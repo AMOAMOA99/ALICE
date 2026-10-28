@@ -9,6 +9,8 @@
         "system_state",
         "telemetry",
         "events",
+        "journal_recent",
+        "journal_chain",
         "tasks",
         "send_command",
         "synthesize_speech",
@@ -114,6 +116,41 @@
       "group": "system",
       "mutating": false,
       "name": "events"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "description": "Сколько цепочек вернуть.",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "doc": "Последние цепочки журнала запросов: одна просьба — одна цепочка.",
+      "group": "system",
+      "mutating": false,
+      "name": "journal_recent"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "Идентификатор цепочки (correlation_id).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "doc": "Цепочка журнала по идентификатору: что попросили и чем кончилось.",
+      "group": "system",
+      "mutating": false,
+      "name": "journal_chain"
     },
     {
       "args": {

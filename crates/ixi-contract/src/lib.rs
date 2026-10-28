@@ -230,6 +230,12 @@ command_registry! {
     "events" => System, "Последние события оболочки.",
         [ArgSpec::optional("limit", ArgType::Integer, "Сколько событий вернуть.")],
         false;
+    "journal_recent" => System, "Последние цепочки журнала запросов: одна просьба — одна цепочка.",
+        [ArgSpec::optional("limit", ArgType::Integer, "Сколько цепочек вернуть.")],
+        false;
+    "journal_chain" => System, "Цепочка журнала по идентификатору: что попросили и чем кончилось.",
+        [ArgSpec::required("id", ArgType::String, "Идентификатор цепочки (correlation_id).")],
+        false;
     "tasks" => System, "Снимок задач: план, статус, прогресс.",
         [],
         false;
