@@ -32,8 +32,14 @@ export interface VoiceController {
   disableMic: () => void;
   toggleSpeak: () => void;
   toggleConversation: () => void;
-  /** Обработчик распознанной реплики: обычно `chat.send`. */
-  setUtteranceHandler: (handler: ((text: string) => Promise<void>) | null) => void;
+  /** Обработчик распознанной реплики: обычно `chat.send`.
+   *
+   * Второй аргумент — готовый ответ без модели (ранний старт по устойчивой
+   * гипотезе). Если он есть, вызывать ядро не нужно: ответ уже посчитан.
+   */
+  setUtteranceHandler: (
+    handler: ((text: string, answer?: string) => Promise<void>) | null,
+  ) => void;
   speak: (text: string) => Promise<void>;
   stop: () => void;
 }
@@ -48,6 +54,14 @@ const VAD_SILENCE_BLOCKS = 12;
 const VAD_MIN_SPEECH_BLOCKS = 3;
 /** Верхний предел одной реплики, с. */
 const MAX_UTTERANCE_SECONDS = 15;
+/**
+ * Сколько блоков звука накопить перед отправкой в потоковое распознавание.
+ *
+ * Три блока по ~85 мс — это ~255 мс: достаточно часто, чтобы гипотеза
+ * появлялась на глазах, и достаточно редко, чтобы не гонять IPC на каждый
+ * кадр.
+ */
+const STREAM_BLOCKS = 3;
 
 interface VadState {
   active: boolean;
@@ -67,6 +81,31 @@ function freshVad(): VadState {
     preRoll: [],
     noise: 0.006,
   };
+}
+
+/**
+ * Состояние потоковой отправки звука в ядро.
+ *
+ * Привязка к объекту VAD, а не к номеру: `vadRef.current` заменяется новым
+ * объектом на каждую реплику, и это единственный надёжный признак того, что
+ * реплика новая. Счётчик отправленных блоков иначе пришлось бы сбрасывать
+ * руками в каждом месте, где начинается реплика.
+ */
+interface StreamState {
+  /** Реплика, к которой относится состояние. */
+  vad: VadState | null;
+  /** Сколько блоков уже ушло в ядро. */
+  sentBlocks: number;
+  /** Идёт отправка: второй запрос поверх первого не начинаем. */
+  busy: boolean;
+  /** Ранний ответ уже отдан — дальше эту реплику не слушаем. */
+  answered: boolean;
+  /** Поток сломался: разбор идёт старым путём, целым куском. */
+  failed: boolean;
+}
+
+function freshStream(): StreamState {
+  return { vad: null, sentBlocks: 0, busy: false, answered: false, failed: false };
 }
 
 /**
@@ -105,8 +144,11 @@ export function useVoice(autoSpeak: boolean | null): VoiceController {
   const lastIgnoredPhaseRef = useRef<TurnState | null>(null);
   const ixiStateRef = useRef<IxiState>("idle");
   const vadRef = useRef<VadState>(freshVad());
+  const streamRef = useRef<StreamState>(freshStream());
   const busyTurnRef = useRef(false);
-  const handlerRef = useRef<((text: string) => Promise<void>) | null>(null);
+  const handlerRef = useRef<
+    ((text: string, answer?: string) => Promise<void>) | null
+  >(null);
 
   const setTurnState = useCallback((next: TurnState) => {
     turnRef.current = next;
@@ -217,7 +259,26 @@ export function useVoice(autoSpeak: boolean | null): VoiceController {
     const chunks = vad.chunks;
     vadRef.current = freshVad();
     vadRef.current.noise = vad.noise;
+    const stream = streamRef.current;
+    streamRef.current = freshStream();
     if (busyTurnRef.current || chunks.length === 0) {
+      return;
+    }
+    if (stream.answered) {
+      // Ранний ответ уже прозвучал: реплику остаётся только закрыть в ядре,
+      // иначе следующая начнётся поверх недоигранной. Расхождение итога с
+      // гипотезой только пишем в журнал: ответ прозвучал, и переспрашивать
+      // человека «правильно ли я поняла» хуже, чем один раз ошибиться.
+      void bridge
+        .voiceStream("", { final: true })
+        .then((state) => {
+          if (!state.agreesWithReady) {
+            console.log(
+              `[voice] итог разошёлся с ранней гипотезой: "${state.text ?? ""}"`,
+            );
+          }
+        })
+        .catch(() => undefined);
       return;
     }
 
@@ -231,12 +292,32 @@ export function useVoice(autoSpeak: boolean | null): VoiceController {
     busyTurnRef.current = true;
     setTurnState("transcribing");
     setAsrError(null);
-    console.log(`[voice] finishUtterance: chunks=${chunks.length} sec=${seconds.toFixed(2)}`);
+    const streamed = stream.vad === vad && !stream.failed && stream.sentBlocks > 0;
+    console.log(
+      `[voice] finishUtterance: chunks=${chunks.length} sec=${seconds.toFixed(2)} streamed=${streamed}`,
+    );
     try {
-      const pcm = await resampleToPcm16k(chunks, sampleRate);
-      const result = await bridge.transcribeAudio(bytesToBase64(pcm));
-      const text = result.text.trim();
-      console.log(`[voice] transcribe → "${text.slice(0, 60)}" (${result.engine})`);
+      let text = "";
+      if (streamed) {
+        // Досылаем только тот звук, который ещё не ушёл: остальное ядро уже
+        // распознало по кускам.
+        const rest = chunks.slice(stream.sentBlocks);
+        const pcm = await resampleToPcm16k(rest, sampleRate);
+        const state = await bridge.voiceStream(bytesToBase64(pcm), {
+          final: true,
+        });
+        text = (state.text ?? "").trim();
+        console.log(`[voice] stream final → "${text.slice(0, 60)}"`);
+      } else {
+        // Поток не сложился (или не начинался): разбираем реплику целиком,
+        // как раньше. Один и тот же результат, просто без раннего старта.
+        const pcm = await resampleToPcm16k(chunks, sampleRate);
+        const result = await bridge.transcribeAudio(bytesToBase64(pcm));
+        text = result.text.trim();
+        console.log(
+          `[voice] transcribe → "${text.slice(0, 60)}" (${result.engine})`,
+        );
+      }
       if (!text) {
         setAsrError("Речь не распознана: попробуйте сказать ещё раз");
         return;
@@ -265,6 +346,75 @@ export function useVoice(autoSpeak: boolean | null): VoiceController {
       busyTurnRef.current = false;
     }
   }, [setTurnState]);
+
+  /**
+   * Отправить накопленный звук в потоковое распознавание.
+   *
+   * Работает, пока человек говорит: ядро получает звук кусками по ~250 мс и
+   * отвечает гипотезой. Если правило матчера совпало с устойчивой гипотезой,
+   * ответ приходит здесь же — за секунду до того, как VAD решит, что фраза
+   * закончилась.
+   *
+   * Любая ошибка выключает поток для этой реплики: разбор пойдёт целым куском,
+   * как раньше. Молчаливой подмены нет — только откат к проверенному пути.
+   */
+  const flushStream = useCallback(
+    async (vad: VadState) => {
+      const stream = streamRef.current;
+      if (stream.vad !== vad) {
+        streamRef.current = { ...freshStream(), vad };
+      }
+      const current = streamRef.current;
+      if (current.busy || current.answered || current.failed) {
+        return;
+      }
+      const pending = vad.chunks.length - current.sentBlocks;
+      if (pending < STREAM_BLOCKS) {
+        return;
+      }
+      const from = current.sentBlocks;
+      const slice = vad.chunks.slice(from);
+      current.sentBlocks = vad.chunks.length;
+      current.busy = true;
+      try {
+        const sampleRate = contextRef.current?.sampleRate ?? 48_000;
+        const pcm = await resampleToPcm16k(slice, sampleRate);
+        const state = await bridge.voiceStream(bytesToBase64(pcm), {
+          reset: from === 0,
+        });
+        if (!state.partial) {
+          return;
+        }
+        setHeard(state.partial);
+        if (!state.earlyAnswer) {
+          return;
+        }
+        // Гипотеза перестала меняться и правило ответило без модели:
+        // произносим сразу, не дожидаясь тишины.
+        current.answered = true;
+        const handler = handlerRef.current;
+        console.log(
+          `[voice] early answer after ${state.elapsedMs} мс: "${state.partial}"`,
+        );
+        if (handler) {
+          busyTurnRef.current = true;
+          try {
+            await handler(state.partial, state.earlyAnswer);
+          } finally {
+            busyTurnRef.current = false;
+          }
+        }
+      } catch (error) {
+        current.failed = true;
+        console.log(
+          `[voice] stream failed, fallback to whole-blob: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      } finally {
+        current.busy = false;
+      }
+    },
+    [setHeard],
+  );
 
   const handleBlock = useCallback(
     (block: Float32Array) => {
@@ -328,6 +478,11 @@ export function useVoice(autoSpeak: boolean | null): VoiceController {
       } else {
         vad.silenceBlocks += 1;
       }
+      // Звук уходит в ядро, пока человек говорит: к концу фразы распознавание
+      // уже готово, и остаётся только его закрыть.
+      if (vad.speechBlocks >= VAD_MIN_SPEECH_BLOCKS) {
+        void flushStream(vad);
+      }
 
       const tooLong =
         vad.chunks.length * (block.length / 48_000) > MAX_UTTERANCE_SECONDS;
@@ -345,7 +500,7 @@ export function useVoice(autoSpeak: boolean | null): VoiceController {
         }
       }
     },
-    [disposeAudio, finishUtterance, setTurnState],
+    [disposeAudio, finishUtterance, flushStream, setTurnState],
   );
 
   const enableMic = useCallback(async () => {
@@ -558,7 +713,7 @@ export function useVoice(autoSpeak: boolean | null): VoiceController {
   }, [enableMic, getContext, setTurnState, stop]);
 
   const setUtteranceHandler = useCallback(
-    (handler: ((text: string) => Promise<void>) | null) => {
+    (handler: ((text: string, answer?: string) => Promise<void>) | null) => {
       handlerRef.current = handler;
     },
     [],

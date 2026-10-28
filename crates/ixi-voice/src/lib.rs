@@ -6,6 +6,7 @@
 //! * [`engine`] + [`vosk`] — распознавание и частичная транскрипция на
 //!   локальном Vosk (Python-воркер, без облака и оплаты);
 //! * [`wake`] — активация по имени («Икси, …»);
+//! * [`streaming`] — ранний старт на частичной гипотезе (Фаза 5);
 //! * [`session`] — связка «микрофон → VAD → распознавание → команда»;
 //! * [`hotkey`] — глобальная горячая клавиша через платформенный контракт.
 //!
@@ -50,6 +51,7 @@ pub mod pcm;
 pub mod self_listen;
 pub mod session;
 pub mod speech;
+pub mod streaming;
 pub mod text;
 pub mod vad;
 pub mod vosk;
@@ -68,6 +70,7 @@ pub use pcm::{duration_ms, pitch_wav, stretch_wav, trim_silence, wav_info, WavIn
 pub use self_listen::{decide, ListenDecision, SelfListenGuard};
 pub use session::{listen, AudioSource, SessionConfig, SessionOutcome, Utterance};
 pub use speech::{SpeechEvent, SpeechOutcome, SpeechQueue, SpeechQueueConfig};
+pub use streaming::{EarlyStart, EarlyStartConfig, PartialReady};
 pub use text::{normalize, segment, Phrase};
 pub use vad::{EnergyVad, VadConfig, VadEvent};
 pub use vosk::{VoskConfig, VoskEngine};

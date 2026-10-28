@@ -488,6 +488,210 @@ fn warm_voice(desktop: &Arc<Desktop>) -> Result<bool, String> {
     Err("Нейроголос недоступен: Qwen3-TTS не установлен".to_string())
 }
 
+/// Состояние потокового распознавания одной реплики.
+///
+/// Живёт между вызовами `voice_stream`: звук приходит кусками, и гипотеза
+/// должна накапливаться, а не начинаться заново. Сбрасывается по `reset` или
+/// по завершении реплики (`final`).
+struct VoiceStream {
+    /// Решение «гипотеза созрела».
+    early: ixi_voice::EarlyStart,
+    /// Итоговые куски, которые движок отдал сам (Vosk режет по паузам).
+    parts: Vec<String>,
+    /// Последняя частичная гипотеза.
+    partial: String,
+    /// Сколько отсчётов уже прошло через движок (16 кГц → 16 отсчётов в мс).
+    samples: u64,
+}
+
+impl VoiceStream {
+    fn new() -> Self {
+        Self {
+            early: ixi_voice::EarlyStart::new(ixi_voice::EarlyStartConfig::default()),
+            parts: Vec::new(),
+            partial: String::new(),
+            samples: 0,
+        }
+    }
+
+    /// Забрать события движка.
+    fn absorb(&mut self, events: Vec<ixi_voice::AsrEvent>) {
+        for event in events {
+            match event {
+                ixi_voice::AsrEvent::Partial(text) => {
+                    self.partial = text.trim().to_string();
+                }
+                ixi_voice::AsrEvent::Final(text) => {
+                    let text = text.trim();
+                    if !text.is_empty() {
+                        self.parts.push(text.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    /// Сколько звука прошло через движок.
+    fn elapsed(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.samples / 16)
+    }
+
+    /// Итоговый текст реплики.
+    fn text(&self) -> String {
+        self.parts.join(" ").trim().to_string()
+    }
+}
+
+/// Ответ потокового распознавания на один кусок звука.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VoiceStreamState {
+    /// Текущая частичная гипотеза.
+    partial: String,
+    /// Сколько в ней слов.
+    words: usize,
+    /// Сколько звука прошло через распознавание, мс.
+    elapsed_ms: u64,
+    /// Гипотеза созрела (по устойчивости или по дедлайну).
+    ready: bool,
+    /// Гипотеза перестала меняться — по ней можно отвечать.
+    settled: bool,
+    /// Готовый ответ без модели, если правило матчера совпало. `None` —
+    /// отвечать пока нечем, нужно ждать итог или модель.
+    early_answer: Option<String>,
+    /// Итоговый текст реплики. Только при `final`.
+    text: Option<String>,
+    /// Итог совпал с гипотезой, по которой стартовали. `false` — ответ по
+    /// раннему старту был не на тот вопрос.
+    agrees_with_ready: bool,
+}
+
+/// Подать звук в потоковое распознавание.
+///
+/// Один вызов — один кусок (≈250 мс). Первый кусок открывает реплику,
+/// `final` её закрывает. Команда с опросом, а не события: интерфейсу нужен
+/// ответ на отправленный кусок, и запрос-ответ здесь проще любого канала.
+///
+/// # Почему ранний ответ только без инструментов
+///
+/// Гипотеза может ещё измениться. Ответ по ней безопасен, только если он
+/// ничего не делает с машиной: правило матчера без инструмента (часы, дата)
+/// отвечает текстом, а текст можно и переспросить. Действие выполняется
+/// только по итоговому тексту — там уже видно всю фразу.
+fn voice_stream(
+    desktop: &Arc<Desktop>,
+    pcm_base64: String,
+    final_flag: bool,
+    reset: bool,
+) -> Result<VoiceStreamState, String> {
+    if !desktop.asr_available {
+        return Err(
+            "Распознавание речи недоступно: Vosk или модель не найдены. \
+             Потоковый ввод без входной стороны невозможен."
+                .to_string(),
+        );
+    }
+    let samples = decode_pcm16(&pcm_base64)?;
+    let config = ixi_voice::VoskConfig::discover()
+        .map_err(|error| format!("Распознавание речи недоступно: {error}"))?;
+
+    let mut guard = desktop
+        .asr
+        .lock()
+        .map_err(|_| "состояние распознавателя заблокировано".to_string())?;
+    if guard.is_none() {
+        *guard = Some(start_asr(&config)?);
+    }
+    let engine = guard
+        .as_mut()
+        .ok_or_else(|| "распознаватель недоступен".to_string())?;
+
+    let mut state = desktop
+        .voice_stream
+        .lock()
+        .map_err(|_| "состояние потока заблокировано".to_string())?;
+    if reset || state.is_none() {
+        *state = Some(VoiceStream::new());
+    }
+
+    use ixi_voice::SpeechEngine as _;
+    // Кормим кадрами по 100 мс, как и разовый разбор: воркер отдаёт гипотезы
+    // по мере поступления, а не одним куском в конце.
+    let outcome = (|| -> Result<VoiceStreamState, String> {
+        let stream = state
+            .as_mut()
+            .ok_or_else(|| "состояние потока недоступно".to_string())?;
+        for frame in samples.chunks(1_600) {
+            let events = engine
+                .feed(frame)
+                .map_err(|error| format!("Ошибка распознавания: {error}"))?;
+            stream.absorb(events);
+        }
+        stream.samples = stream
+            .samples
+            .saturating_add(u64::try_from(samples.len()).unwrap_or(u64::MAX));
+        if final_flag {
+            let events = engine
+                .reset()
+                .map_err(|error| format!("Ошибка завершения распознавания: {error}"))?;
+            stream.absorb(events);
+        }
+
+        let elapsed = stream.elapsed();
+        let words = ixi_voice::streaming::word_count(&stream.partial);
+        let ready = stream.early.observe(&stream.partial, elapsed);
+        // Отвечаем только по созревшей гипотезе и только текстом: см. «Почему
+        // ранний ответ только без инструментов».
+        let early_answer = ready
+            .as_ref()
+            .filter(|ready| ready.answerable())
+            .and_then(|ready| ixi_runtime::fastpath::spoken_answer(&ready.hypothesis));
+        let text = final_flag.then(|| stream.text());
+        let agrees_with_ready = text
+            .as_deref()
+            .map_or(true, |text| stream.early.agrees_with_ready(text));
+        Ok(VoiceStreamState {
+            partial: stream.partial.clone(),
+            words,
+            elapsed_ms: elapsed.as_millis() as u64,
+            ready: ready.is_some(),
+            settled: ready.as_ref().is_some_and(|ready| ready.settled),
+            early_answer,
+            text,
+            agrees_with_ready,
+        })
+    })();
+    // Реплика закрыта или распознаватель умер: следующая начнётся с чистого
+    // состояния, даже если интерфейс забудет прислать `reset`.
+    if final_flag {
+        *state = None;
+    }
+    match outcome {
+        Ok(state) => Ok(state),
+        Err(error) => {
+            // Распознаватель умер — снимаем вместе с потоком, чтобы следующий
+            // вызов поднял новый.
+            *guard = None;
+            *state = None;
+            Err(error)
+        }
+    }
+}
+
+/// Раскодировать PCM16 в base64.
+fn decode_pcm16(pcm_base64: &str) -> Result<Vec<i16>, String> {
+    let pcm = BASE64
+        .decode(pcm_base64.as_bytes())
+        .map_err(|error| format!("Звук не декодирован из base64: {error}"))?;
+    if pcm.len() % 2 != 0 {
+        return Err("Ожидался PCM16: нечётное число байт".to_string());
+    }
+    Ok(pcm
+        .chunks_exact(2)
+        .map(|pair| i16::from_le_bytes([pair[0], pair[1]]))
+        .collect())
+}
+
 /// Результат распознавания реплики пользователя (вход голосового диалога).
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -515,19 +719,10 @@ fn transcribe_audio(desktop: &Arc<Desktop>, pcm_base64: String) -> Result<Transc
                 .to_string(),
         );
     }
-    let pcm = BASE64
-        .decode(pcm_base64.as_bytes())
-        .map_err(|error| format!("Звук не декодирован из base64: {error}"))?;
-    if pcm.is_empty() {
+    let samples = decode_pcm16(&pcm_base64)?;
+    if samples.is_empty() {
         return Err("Пустой звук: нечего распознавать".to_string());
     }
-    if pcm.len() % 2 != 0 {
-        return Err("Ожидался PCM16: нечётное число байт".to_string());
-    }
-    let samples: Vec<i16> = pcm
-        .chunks_exact(2)
-        .map(|pair| i16::from_le_bytes([pair[0], pair[1]]))
-        .collect();
     let audio_ms = (samples.len() as u64) * 1000 / 16_000;
 
     let config = ixi_voice::VoskConfig::discover()
@@ -789,6 +984,8 @@ pub struct Desktop {
     runtime_error: Mutex<Option<String>>,
     /// Резидентный распознаватель Vosk: живёт между репликами диалога.
     asr: Mutex<Option<ixi_voice::VoskEngine>>,
+    /// Состояние потоковой реплики: гипотеза, её зрелость, итоговые куски.
+    voice_stream: Mutex<Option<VoiceStream>>,
     tasks: ixi_tasks::TaskManager,
     memory_path: PathBuf,
     platform_ok: bool,
@@ -925,6 +1122,7 @@ impl Desktop {
             uia_available,
             ocr_available,
             asr: Mutex::new(None),
+            voice_stream: Mutex::new(None),
             sentinel: Mutex::new(open_sentinel()),
             guard: Mutex::new(ixi_events::Guard::new()),
             confirmations: Arc::new(Confirmations::new()),
@@ -3257,6 +3455,43 @@ mod tests {
     use std::time::Duration;
 
     const TEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+    /// Реплика накапливает куски и считает прошедший звук по отсчётам.
+    ///
+    /// Время берётся из звука, а не из настенных часов: 250 мс речи остаются
+    /// 250 мс, даже если IPC задержался на полсекунды. Иначе дедлайн раннего
+    /// старта срабатывал бы от задержки, а не от речи.
+    #[test]
+    fn a_stream_counts_the_audio_it_has_seen() {
+        let mut stream = VoiceStream::new();
+        assert_eq!(stream.elapsed(), Duration::ZERO);
+        assert!(stream.text().is_empty());
+
+        // 1 секунда: 16 000 отсчётов.
+        stream.samples = 16_000;
+        assert_eq!(stream.elapsed(), Duration::from_millis(1_000));
+    }
+
+    /// Итоговые куски склеиваются, частичная гипотеза — нет.
+    ///
+    /// Vosk сам режет реплику по паузам и отдаёт несколько `Final`. Это не
+    /// ошибка движка, а его работа: склеивать нужно итоги, а гипотеза — это
+    /// последнее, что он услышал, и она заменяет предыдущую.
+    #[test]
+    fn finals_are_joined_and_the_hypothesis_is_replaced() {
+        let mut stream = VoiceStream::new();
+        stream.absorb(vec![
+            ixi_voice::AsrEvent::Partial("икси".into()),
+            ixi_voice::AsrEvent::Partial("икси открой".into()),
+        ]);
+        assert_eq!(stream.partial, "икси открой");
+        assert!(stream.text().is_empty(), "гипотеза ещё не итог");
+
+        stream.absorb(vec![ixi_voice::AsrEvent::Final("икси открой".into())]);
+        stream.absorb(vec![ixi_voice::AsrEvent::Final("  браузер ".into())]);
+        stream.absorb(vec![ixi_voice::AsrEvent::Final("   ".into())]);
+        assert_eq!(stream.text(), "икси открой браузер");
+    }
 
     /// Снимок журнала переводит байты в МиБ и отдаёт держателей как есть.
     ///

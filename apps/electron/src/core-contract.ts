@@ -11,7 +11,7 @@
 /// Версия схемы контракта (совпадает с `ixi_contract::SCHEMA_VERSION`).
 export const SCHEMA_VERSION = 1;
 
-/// Имена команд, разрешённых к вызову из renderer (54 команд).
+/// Имена команд, разрешённых к вызову из renderer (55 команд).
 export const COMMANDS: ReadonlySet<string> = new Set([
   "system_state",
   "telemetry",
@@ -20,6 +20,7 @@ export const COMMANDS: ReadonlySet<string> = new Set([
   "send_command",
   "synthesize_speech",
   "transcribe_audio",
+  "voice_stream",
   "stop_speech",
   "warm_voice",
   "voice_settings",
@@ -85,6 +86,11 @@ export const COMMAND_ARG_TYPES: CommandArgTypes = {
   },
   transcribe_audio: {
     pcm: "string",
+  },
+  voice_stream: {
+    pcm: "string",
+    final: "boolean",
+    reset: "boolean",
   },
   set_voice_setting: {
     key: "string",
@@ -190,6 +196,7 @@ export const REQUIRED_ARGS: Readonly<Record<string, readonly string[]>> = {
   send_command: ["text"],
   synthesize_speech: ["text"],
   transcribe_audio: ["pcm"],
+  voice_stream: ["pcm"],
   set_voice_setting: ["key", "value"],
   memory_similar: ["query"],
   memory_remember: ["category", "key", "value"],

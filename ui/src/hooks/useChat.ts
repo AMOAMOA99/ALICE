@@ -19,6 +19,13 @@ export interface ChatState {
   lastResult: CommandResult | null;
   /** `voice` включает голосовой режим: короткий ответ и реальные часы. */
   send: (text: string, voice?: boolean) => Promise<void>;
+  /**
+   * Показать готовый ответ, не спрашивая ядро.
+   *
+   * Нужен раннему старту: правило матчера ответило по устойчивой гипотезе,
+   * пока человек ещё не замолчал. Ответ уже есть — вызывать модель незачем.
+   */
+  deliver: (heard: string, answer: string) => Promise<void>;
 }
 
 let nextId = 1;
@@ -106,5 +113,38 @@ export function useChat(onAnswer?: (text: string) => void): ChatState {
     [busy, push, onAnswer],
   );
 
-  return { messages, busy, pendingText, startedAt, lastResult, send };
+  /**
+   * Готовый ответ: реплика и ответ появляются в диалоге, ответ озвучивается.
+   *
+   * Ничего не спрашивает у ядра и не занимает `busy`: это ответ, который уже
+   * посчитан. Действий у него нет по построению — матчер выполняет их только
+   * по итоговому тексту, а не по гипотезе.
+   */
+  const deliver = useCallback(
+    async (heard: string, answer: string) => {
+      const clean = heard.trim();
+      const text = answer.trim();
+      if (!clean || !text) {
+        return;
+      }
+      push({
+        role: "user",
+        text: clean,
+        actions: [],
+        error: false,
+        at: Date.now(),
+      });
+      push({
+        role: "ixi",
+        text,
+        actions: [],
+        error: false,
+        at: Date.now(),
+      });
+      onAnswer?.(text);
+    },
+    [push, onAnswer],
+  );
+
+  return { messages, busy, pendingText, startedAt, lastResult, send, deliver };
 }

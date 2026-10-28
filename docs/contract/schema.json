@@ -13,6 +13,7 @@
         "send_command",
         "synthesize_speech",
         "transcribe_audio",
+        "voice_stream",
         "stop_speech",
         "warm_voice",
         "voice_settings",
@@ -187,6 +188,33 @@
       "group": "voice",
       "mutating": false,
       "name": "transcribe_audio"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "final": {
+            "description": "Закрыть реплику и получить итоговый текст.",
+            "type": "boolean"
+          },
+          "pcm": {
+            "description": "PCM16 моно 16 кГц в base64 (≈250 мс звука).",
+            "type": "string"
+          },
+          "reset": {
+            "description": "Начать реплику заново, отбросив прошлую.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "pcm"
+        ],
+        "type": "object"
+      },
+      "doc": "Подать звук в потоковое распознавание: гипотеза, её зрелость и готовый ответ без модели.",
+      "group": "voice",
+      "mutating": false,
+      "name": "voice_stream"
     },
     {
       "args": {

@@ -78,6 +78,17 @@ pub async fn dispatch(desktop: &Arc<Desktop>, command: &str, args: Value) -> Res
                     .map_err(|error| format!("Распознавание прервано: {error}"))??;
             to_json(transcription)
         }
+        "voice_stream" => {
+            let pcm: String = arg(&args, "pcm")?;
+            let final_flag: bool = opt(&args, "final")?.unwrap_or(false);
+            let reset: bool = opt(&args, "reset")?.unwrap_or(false);
+            let desktop = Arc::clone(desktop);
+            let state =
+                tokio::task::spawn_blocking(move || voice_stream(&desktop, pcm, final_flag, reset))
+                    .await
+                    .map_err(|error| format!("Потоковое распознавание прервано: {error}"))??;
+            to_json(state)
+        }
         "stop_speech" => {
             stop_speech(desktop)?;
             Ok(Value::Null)

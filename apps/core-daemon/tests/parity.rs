@@ -1,4 +1,4 @@
-//! Паритет команд: каждая из 54 команд доступна через процесс ядра.
+//! Паритет команд: каждая из 55 команд доступна через процесс ядра.
 //!
 //! Тест поднимает настоящий `ixi-core-daemon` с изолированным `LOCALAPPDATA`
 //! и проверяет JSON-контракт: те же имена, те же аргументы `camelCase`, те же
@@ -130,10 +130,10 @@ fn array_len(value: &Value) -> usize {
 fn every_command_answers_over_json_rpc() {
     let mut daemon = Daemon::start();
 
-    // Служебный статус: ровно 54 команды.
+    // Служебный статус: ровно 55 команды.
     let status = daemon.ok("core_status", json!({}));
     assert_eq!(status["state"], "ready");
-    assert_eq!(array_len(&status["commands"]), 54);
+    assert_eq!(array_len(&status["commands"]), 55);
     assert_eq!(status["version"], env!("CARGO_PKG_VERSION"));
 
     // Снимки и журналы.
@@ -454,6 +454,12 @@ fn protocol_rejects_unknown_commands_and_bad_arguments() {
     assert!(asr.contains("Распознавание"), "{asr}");
     let no_pcm = daemon.err("transcribe_audio", json!({}));
     assert!(no_pcm.contains("pcm"), "{no_pcm}");
+
+    // Потоковое распознавание: тот же честный отказ и та же проверка аргумента.
+    let stream = daemon.err("voice_stream", json!({ "pcm": "AAAA" }));
+    assert!(stream.contains("Распознавание"), "{stream}");
+    let no_stream_pcm = daemon.err("voice_stream", json!({}));
+    assert!(no_stream_pcm.contains("pcm"), "{no_stream_pcm}");
 
     // Неизвестное имя метода не должно выглядеть успехом.
     let bad_method = daemon.err("weather_now", json!({}));

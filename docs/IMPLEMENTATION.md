@@ -61,7 +61,7 @@ Workspace: 22 крейт + `apps/core-daemon` (воспроизводимое я
 | `apps/electron` | Electron-оболочка: main, sandbox-preload, IPC-контракт; ядро отдельным процессом |
 | `apps/core-daemon` | Процесс ядра: JSON-RPC 2.0 по stdio, общий `dispatch` |
 | `ixi-contract` | Реестр команд ядра: имена, аргументы, типы; генерация TS-контракта и JSON Schema (Фаза 1) |
-| `ixi-desktop-core` | Состояние оболочки и 54 команды без Electron (этап 13 + 18) |
+| `ixi-desktop-core` | Состояние оболочки и 55 команды без Electron (этап 13 + 18) |
 
 Правило зависимостей: только вниз по слоям, без циклов. `ui → runtime → {ai,
 autonomy, memory, resources, tools, core}`; обратных зависимостей нет.
@@ -73,7 +73,7 @@ autonomy, memory, resources, tools, core}`; обратных зависимос�
 `null`; ошибка — `{ "ok": false, "error": "..." }`.
 
 Единый `dispatch` из `ixi-desktop-core` используется обоими процессами:
-`apps/core-daemon` (JSON-RPC по stdio) и Electron IPC. Набор (54 команды) —
+`apps/core-daemon` (JSON-RPC по stdio) и Electron IPC. Набор (55 команды) —
 реестр `ixi-contract::COMMANDS`; из него генерируется белый список IPC в
 `apps/electron/src/core-contract.ts`, поэтому renderer не может вызвать ничего
 вне него, а расхождение списков ломает сборку, а не работу у пользователя.
@@ -112,7 +112,7 @@ TypeScript-контракте, в тесте паритета и текстом 
 |---|---|
 | Состояние | `system_state`, `telemetry`, `events`, `tasks` |
 | Диалог | `send_command` |
-| Голос | `synthesize_speech`, `transcribe_audio`, `stop_speech`, `warm_voice`, `voice_settings`, `set_voice_setting` |
+| Голос | `synthesize_speech`, `transcribe_audio`, `voice_stream`, `stop_speech`, `warm_voice`, `voice_settings`, `set_voice_setting` |
 | Память | `memory_entries`, `memory_similar`, `memory_remember`, `memory_forget`, `memory_set_entry_disabled`, `memory_set_domain`, `memory_import_json`, `memory_prune`, `memory_export_json`, `memory_duplicates` |
 | Sentinel | `sentinel_history`, `sentinel_integrity`, `sentinel_defender`, `sentinel_policy` |
 | Обучение | `learning_skills`, `learning_experiments`, `learning_candidates`, `evolution_snapshot`, `learning_dataset`, `learning_skill_transition`, `learning_skill_rollback`, `learning_rules`, `learning_evaluate_rule`, `learning_record_experiment`, `learning_sources`, `learning_source_add`, `learning_source_remove`, `learning_source_set_status`, `learning_index_source`, `learning_search`, `learning_experience`, `learning_idle_maintenance` |
@@ -147,7 +147,7 @@ TypeScript-контракте, в тесте паритета и текстом 
 `ixi-core-daemon`; Electron не запускает Rust внутри себя.
 
 - `crates/ixi-desktop-core` — состояние `Desktop`, снимки, голос, память,
-  Sentinel, обучение, медиа и погода; 54 команды, аргументы `camelCase`.
+  Sentinel, обучение, медиа и погода; 55 команды, аргументы `camelCase`.
 - `apps/core-daemon` — JSON-RPC 2.0 поверх stdio: одна строка — запрос, одна
   строка — ответ; в stdout только протокол, диагностика в stderr. Запросы
   выполняются параллельно; при закрытии stdin ядро дожидается ответов и
@@ -186,7 +186,7 @@ TypeScript-контракте, в тесте паритета и текстом 
   падает, если страница пуста или показала `.notice--error`. В отчёт входит
   `shell: {tray, shortcut, notifications}` и `walk: {pages, failures}`.
 - `apps/core-daemon/tests/parity.rs` — паритет команд: поднимает настоящий
-  daemon с изолированным `LOCALAPPDATA`, проверяет все 54 команды по JSON-RPC
+  daemon с изолированным `LOCALAPPDATA`, проверяет все 55 команды по JSON-RPC
   (формы ответов, память round-trip, импорт с подтверждением, обучение, голос,
   отказ неизвестной команде и неверным аргументам). Живые `send_command` и
   `synthesize_speech` в тесте не вызываются: им нужны модель и Qwen-TTS.
@@ -451,6 +451,52 @@ React «Голос» → Electron IPC (synthesize_speech)
 вывода (`sys.info` отдаёт «ключ=значение», `volume.set` честно отказывается —
 аудиоподсистемы нет). Формат `tool` при этом рабочий и покрыт проверками
 `ixi-runtime/tests/matcher_criteria.rs`.
+
+### 5.5. Потоковый ввод: `voice_stream` (Фаза 5)
+
+Раньше звук уходил в ядро **одним куском после** конца речи: микрофон открывает
+рендерер (`ui/src/hooks/useVoice.ts`), он же держит VAD, и только по тишине
+отдаёт накопленное в `transcribe_audio`. Распознавание поэтому начиналось
+после того, как человек замолчал, — раннему старту не к чему было цепляться.
+
+Теперь звук идёт в ядро, пока человек говорит:
+
+```
+рендерер: getUserMedia → VAD (блоки ~85 мс)
+  каждые 3 блока (~255 мс) → resample 16 кГц → base64
+  → IPC voice_stream { pcm, final, reset }
+      → ixi-desktop-core: резидентный Vosk
+      → ixi_voice::streaming::EarlyStart (гипотеза созрела?)
+      → ixi_runtime::fastpath::spoken_answer (ответ без модели?)
+  ← { partial, words, elapsedMs, ready, settled, earlyAnswer, text, agreesWithReady }
+```
+
+Канал — опрос, а не события: интерфейсу нужен ответ именно на отправленный
+кусок, и запрос-ответ здесь проще любого канала. Первый кусок реплики идёт с
+`reset: true`, последний — с `final: true` (ядро закрывает реплику и отдаёт
+итоговый текст).
+
+**Когда срабатывает ранний ответ.** `ixi_voice::streaming` требует, чтобы
+гипотеза перестала меняться (`settled`): пока человек говорит, Vosk
+переписывает хвост, и как только он перестал — гипотеза созрела. Порог по
+уверенности из спецификации невыполним: Vosk не отдаёт `conf` в частичной
+гипотезе, только в итоговом результате. Дедлайн 800 мс означает «хватит ждать
+уточнений», но **не** разрешает отвечать — по нему `settled` может быть ложным.
+
+**Что разрешено по гипотезе.** Только текст: `fastpath::spoken_answer` берёт
+правила, которые ничего не делают с машиной (часы, дата). Действие выполняется
+только по итоговому тексту — там уже видна вся фраза. Ответ показывается в
+диалоге (`useChat.deliver`) и озвучивается сразу, не дожидаясь ~1 с тишины в
+VAD и доработки хвоста.
+
+**Откат.** Любая ошибка потока помечает реплику `failed`, и разбор идёт старым
+путём — целым куском через `transcribe_audio`. Один и тот же результат, просто
+без раннего старта; молчаливой подмены нет.
+
+**Расхождение.** Если итог не совпал с гипотезой, по которой ответили
+(`agreesWithReady = false`), это пишется в журнал рендерера. Ответ уже
+прозвучал, и переспрашивать «правильно ли я поняла» хуже, чем один раз
+ошибиться на редкой фразе.
 
 ## 6. Зрение и автономия
 

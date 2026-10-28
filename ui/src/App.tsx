@@ -51,12 +51,18 @@ export function App() {
   // Речь пользователя из микрофона входит в тот же диалог, что и текст:
   // распознанная реплика уходит в `chat.send` в голосовом режиме (короткий
   // ответ и реальные часы), ответ озвучивается как обычно.
+  //
+  // Второй аргумент — готовый ответ матчера по устойчивой гипотезе: он уже
+  // посчитан, и спрашивать ядро незачем.
   const setUtteranceHandler = voice.setUtteranceHandler;
   const sendChat = chat.send;
+  const deliverAnswer = chat.deliver;
   useEffect(() => {
-    setUtteranceHandler((text) => sendChat(text, true));
+    setUtteranceHandler((text, answer) =>
+      answer ? deliverAnswer(text, answer) : sendChat(text, true),
+    );
     return () => setUtteranceHandler(null);
-  }, [setUtteranceHandler, sendChat]);
+  }, [setUtteranceHandler, sendChat, deliverAnswer]);
 
   const onNavigate = useCallback((next: SectionId) => setSection(next), []);
 

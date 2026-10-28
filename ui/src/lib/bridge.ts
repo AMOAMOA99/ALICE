@@ -17,6 +17,7 @@ import type {
   ExperienceStats,
   SpeechAudio,
   Transcription,
+  VoiceStreamState,
   SystemState,
   TasksSnapshot,
   Telemetry,
@@ -87,6 +88,22 @@ export const bridge = {
     call<SpeechAudio>("synthesize_speech", voice ? { text, voice } : { text }),
   transcribeAudio: (pcm: string): Promise<Transcription> =>
     call<Transcription>("transcribe_audio", { pcm }),
+  /**
+   * Подать кусок звука в потоковое распознавание.
+   *
+   * `reset` открывает реплику заново, `final` её закрывает и возвращает
+   * итоговый текст. Ответ приходит на каждый кусок — канал опроса, а не
+   * события: интерфейсу нужен ответ именно на отправленный кусок.
+   */
+  voiceStream: (
+    pcm: string,
+    options: { final?: boolean; reset?: boolean } = {},
+  ): Promise<VoiceStreamState> =>
+    call<VoiceStreamState>("voice_stream", {
+      pcm,
+      final: options.final ?? false,
+      reset: options.reset ?? false,
+    }),
   stopSpeech: (): Promise<void> => call<void>("stop_speech"),
   /** Подогреть нейроголос в фоне перед первым ответом (true — загрузка запущена). */
   warmVoice: (): Promise<boolean> => call<boolean>("warm_voice"),

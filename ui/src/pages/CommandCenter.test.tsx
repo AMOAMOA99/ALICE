@@ -14,6 +14,7 @@ const chat: ChatState = {
   startedAt: null,
   lastResult: null,
   send: async () => {},
+  deliver: async () => {},
 };
 
 const voice: VoiceController = {

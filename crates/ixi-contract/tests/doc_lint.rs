@@ -101,21 +101,48 @@ fn electron_whitelist_matches_the_registry() {
 #[test]
 fn documentation_mentions_the_real_command_count() {
     // Число команд в тексте документации — такой же дубль, как и список
-    // имён. Проверяем ключевые места, где оно названо прямо.
+    // имён. Раньше здесь был список устаревших чисел, и он сам устаревал:
+    // очередное «N команды» попадало в него только после того, как ломалось.
+    // Поэтому проверяются все числа разом — любое «N команды» в тексте
+    // обязано совпадать с реестром.
     let implementation = read("docs/IMPLEMENTATION.md");
     let count = COMMANDS.len();
-    let expected = format!("{count} команды");
+    let stated = stated_command_counts(&implementation);
     assert!(
-        implementation.contains(&expected),
-        "в docs/IMPLEMENTATION.md нет «{expected}»: обновите число команд"
+        !stated.is_empty(),
+        "в docs/IMPLEMENTATION.md не названо число команд"
     );
-    // Старое число должно исчезнуть — иначе в тексте две разные цифры.
-    for stale in ["52 команды", "53 команды", "55 команды"] {
-        assert!(
-            !implementation.contains(stale),
-            "в docs/IMPLEMENTATION.md осталось устаревшее «{stale}»"
+    for value in stated {
+        assert_eq!(
+            value, count,
+            "в docs/IMPLEMENTATION.md сказано «{value} команды», в реестре — {count}"
         );
     }
+}
+
+/// Все числа из оборотов «N команды» в тексте.
+fn stated_command_counts(text: &str) -> Vec<usize> {
+    const NEEDLE: &str = " команды";
+    let mut found = Vec::new();
+    let mut index = 0;
+    while let Some(offset) = text[index..].find(NEEDLE) {
+        let end = index + offset;
+        let start = match text[..end]
+            .char_indices()
+            .rev()
+            .find(|(_, symbol)| !symbol.is_ascii_digit())
+        {
+            Some((position, symbol)) => position + symbol.len_utf8(),
+            None => 0,
+        };
+        if start < end {
+            if let Ok(value) = text[start..end].parse::<usize>() {
+                found.push(value);
+            }
+        }
+        index = end + NEEDLE.len();
+    }
+    found
 }
 
 #[test]

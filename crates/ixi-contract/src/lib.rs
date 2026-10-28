@@ -250,6 +250,13 @@ command_registry! {
     "transcribe_audio" => Voice, "Распознать переданный PCM.",
         [ArgSpec::required("pcm", ArgType::String, "PCM в base64.")],
         false;
+    "voice_stream" => Voice, "Подать звук в потоковое распознавание: гипотеза, её зрелость и готовый ответ без модели.",
+        [
+            ArgSpec::required("pcm", ArgType::String, "PCM16 моно 16 кГц в base64 (≈250 мс звука)."),
+            ArgSpec::optional("final", ArgType::Boolean, "Закрыть реплику и получить итоговый текст."),
+            ArgSpec::optional("reset", ArgType::Boolean, "Начать реплику заново, отбросив прошлую."),
+        ],
+        false;
     "stop_speech" => Voice, "Остановить текущую озвучку.",
         [],
         false;

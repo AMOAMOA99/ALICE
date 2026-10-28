@@ -616,3 +616,24 @@ export interface Transcription {
   durationMs: number;
   audioMs: number;
 }
+
+/**
+ * Ответ потокового распознавания на один кусок звука.
+ *
+ * `ready` — гипотеза созрела, ждать уточнений незачем. `earlyAnswer` —
+ * готовый ответ без модели: он приходит только по устойчивой гипотезе и
+ * только для правил, которые ничего не делают с машиной (часы, дата).
+ */
+export interface VoiceStreamState {
+  /** Текущая частичная гипотеза. */
+  partial: string;
+  words: number;
+  elapsedMs: number;
+  ready: boolean;
+  settled: boolean;
+  earlyAnswer: string | null;
+  /** Итоговый текст реплики. Только при `final`. */
+  text: string | null;
+  /** Итог совпал с гипотезой, по которой стартовали. */
+  agreesWithReady: boolean;
+}
