@@ -368,8 +368,13 @@ unsloth) на RTX 3060: качество 18/18 задач с точным отв
 своих инструментов (`timer.set`, `screen.capture`, `audio.set_volume`,
 `core.cancel`, `media.control` в реестре отсутствуют).
 
-**Осталось:** streaming ASR по partial и faster-whisper — это следующий шаг
-фазы; матчер к ним не относится.
+**Осталось:** streaming ASR по partial и faster-whisper. Streaming упирается
+не в Vosk, а в транспорт: звук сегодня отдаётся в ядро **одним куском после**
+конца речи (`ui/src/hooks/useVoice.ts` → `transcribe_audio`), поэтому
+partial-гипотез до final не существует. Настоящий потоковый тракт
+(`ixi-voice::session::listen`) есть, но продуктовых вызовов у него нет — только
+тесты. План сведён к одной команде `voice_stream` и описан в `docs/SPECS.md`
+§1 «Статус». faster-whisper ждёт бенчмарка (гейт D5).
 
 ### Фаза 6 — Продукт и эксплуатация
 
