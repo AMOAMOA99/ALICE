@@ -642,7 +642,7 @@ OBSERVE → INTERPRET → PLAN → VALIDATE → EXECUTE → VERIFY → (RECOVER)
 ### 7.1. Хранилище
 
 - SQLite, `bundled`, WAL, `synchronous=NORMAL`, `busy_timeout` 5 с.
-- Миграции версионируются; текущая схема — v8.
+- Миграции версионируются; текущая схема — v9.
 - `PRAGMA integrity_check` при открытии.
 - Бэкапы `VACUUM INTO`, `MAX_BACKUPS=5`.
 
@@ -650,7 +650,33 @@ OBSERVE → INTERPRET → PLAN → VALIDATE → EXECUTE → VERIFY → (RECOVER)
 `task_history`, `tool_results`, `statistics`, `corrections`, `adaptive_rules`,
 `rule_evaluations`, `disabled_domains`, `learning_skills`,
 `learning_experiments`, `learning_skill_history`, `learning_sources`,
-`learning_chunks`, `memory_fts`.
+`learning_chunks`, `memory_fts`, `journal`.
+
+### 7.1.1. Журнал (фаза 4)
+
+- Единая цепочка запроса: `journal` — append-only таблица, одна строка —
+  одно событие. `correlation_id` связывает события одного запроса, `seq`
+  (`AUTOINCREMENT`) задаёт порядок: время двух событий в одну миллисекунду
+  одинаковое, порядок задаёт база, а не вызывающий.
+- Шаги цепочки (`ixi_memory::JournalKind`): `request` → `plan` → `decision` →
+  `action` → `verify` → `experience` → `skill`. Поля: `actor` (кто), `subject`
+  (о чём), `status` (`ok`/`denied`/`failed`/`skipped`), `provenance`
+  (`trusted`/`untrusted`/`user_confirmed` — строкой, без зависимости от
+  `ixi-security`), `payload` (JSON-детали).
+- **Append-only держится на триггерах**, а не на договорённости: `UPDATE` и
+  `DELETE` по журналу отклоняются даже из SQL. Иначе «что произошло» стало бы
+  тем, что кому-то удобнее, и разбор инцидента опирался бы на переписанную
+  историю. `prune` и импорт снимка памяти журнал не трогают; остановить
+  запись можно, отключив домен `journal` в управлении памятью (запись в
+  отключённый домен отклоняется — переключатель не существует для вида).
+- Чтение — проекция, а не сырые строки: `journal_chain(correlation_id)` →
+  `JournalChain` (`of_kind`, `status_of`, `verified`, `was_denied`). Это
+  разделение записи и чтения (CQRS): без него журнал превращается в таблицу,
+  которую все обязаны понимать.
+- До журнала «что произошло» было разбросано: `task_history` — итог задачи,
+  `tool_results` — вызовы, `learning_experience` — наблюдения; плана,
+  решения и проверки не было вовсе. Эти таблицы остаются на месте; журнал —
+  источник истины о ходе запроса, а не замена их данных.
 
 ### 7.2. Поиск
 

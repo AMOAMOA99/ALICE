@@ -16,7 +16,7 @@ use std::time::Duration;
 use rusqlite::{Connection, OptionalExtension};
 
 /// Текущая версия схемы (последняя применённая миграция).
-pub const SCHEMA_VERSION: i64 = 8;
+pub const SCHEMA_VERSION: i64 = 9;
 
 /// Сколько резервных копий хранится (старые вытесняются).
 pub const MAX_BACKUPS: usize = 5;
@@ -74,6 +74,8 @@ pub enum Domain {
     ToolResults,
     /// Статистика.
     Statistics,
+    /// Журнал (единая цепочка запроса, см. [`crate::journal`]).
+    Journal,
 }
 
 impl Domain {
@@ -87,6 +89,7 @@ impl Domain {
             Self::TaskHistory => "task_history",
             Self::ToolResults => "tool_results",
             Self::Statistics => "statistics",
+            Self::Journal => "journal",
         }
     }
 
@@ -100,6 +103,7 @@ impl Domain {
             "task_history" => Ok(Self::TaskHistory),
             "tool_results" => Ok(Self::ToolResults),
             "statistics" => Ok(Self::Statistics),
+            "journal" => Ok(Self::Journal),
             other => Err(DbError::Logic(format!(
                 "неизвестный домен памяти '{other}'"
             ))),
@@ -107,7 +111,7 @@ impl Domain {
     }
 
     /// Все домены (для обзора и управления).
-    pub fn all() -> [Domain; 7] {
+    pub fn all() -> [Domain; 8] {
         [
             Self::Settings,
             Self::Preferences,
@@ -116,6 +120,7 @@ impl Domain {
             Self::TaskHistory,
             Self::ToolResults,
             Self::Statistics,
+            Self::Journal,
         ]
     }
 }
@@ -427,6 +432,44 @@ CREATE TABLE IF NOT EXISTS learning_experience (
 
 CREATE INDEX IF NOT EXISTS learning_experience_kind
     ON learning_experience(kind, count);
+"#,
+        },
+        Migration {
+            version: 9,
+            sql: r#"
+-- Единый журнал запроса (фаза 4): append-only цепочка
+-- запрос→план→решение→действие→verify→опыт→навык. Одна строка — одно
+-- событие одной цепочки; `correlation_id` связывает их все, `seq` задаёт
+-- порядок внутри цепочки и во всём журнале.
+CREATE TABLE IF NOT EXISTS journal (
+    seq            INTEGER PRIMARY KEY AUTOINCREMENT,
+    correlation_id TEXT NOT NULL,
+    kind           TEXT NOT NULL,
+    at_ms          INTEGER NOT NULL,
+    actor          TEXT NOT NULL DEFAULT '',
+    subject        TEXT NOT NULL DEFAULT '',
+    status         TEXT NOT NULL DEFAULT '',
+    provenance     TEXT NOT NULL DEFAULT '',
+    payload        TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE INDEX IF NOT EXISTS journal_correlation
+    ON journal(correlation_id, seq);
+
+-- Журнал append-only: изменить или удалить запись нельзя даже из SQL.
+-- Иначе «что произошло» стало бы тем, что кому-то удобнее, и разбор
+-- инцидента опирался бы на переписанную историю.
+CREATE TRIGGER IF NOT EXISTS journal_no_update
+BEFORE UPDATE ON journal
+BEGIN
+    SELECT RAISE(ABORT, 'журнал доступен только для добавления');
+END;
+
+CREATE TRIGGER IF NOT EXISTS journal_no_delete
+BEFORE DELETE ON journal
+BEGIN
+    SELECT RAISE(ABORT, 'журнал доступен только для добавления');
+END;
 "#,
         },
     ]
