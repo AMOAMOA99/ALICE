@@ -21,7 +21,14 @@ export interface EvolutionDimension {
   trials: number;
 }
 
-export type EvolutionMastery = "unseen" | "novice" | "practiced" | "proficient";
+// `attempted` — навык пробовали, но он ни разу не получился. Отдельно от
+// `novice`: тот означает единичные успехи, а здесь успехов нет вовсе.
+export type EvolutionMastery =
+  | "unseen"
+  | "attempted"
+  | "novice"
+  | "practiced"
+  | "proficient";
 
 export interface EvolutionSkill {
   id: string;
@@ -40,6 +47,10 @@ export interface EvolutionQuest {
 
 export interface EvolutionSnapshot {
   overall: number;
+  /** Версия методики, по которой посчитаны оценки. */
+  xpModel: number;
+  /** С какой версии пересчитали при загрузке; `null` — не пересчитывали. */
+  migratedFrom: number | null;
   dimensions: EvolutionDimension[];
   skills: EvolutionSkill[];
   quests: EvolutionQuest[];

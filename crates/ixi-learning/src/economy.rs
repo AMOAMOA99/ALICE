@@ -28,34 +28,14 @@ pub enum AwardKind {
     ReliabilityConfirmed,
 }
 
-/// Начисление очков по виду.
+/// Начисление очков по виду — по текущей методике.
+///
+/// Числа наград версионированы вместе с остальной методикой
+/// ([`crate::xp::XpModel`]): иначе смена «сколько давать за эксперимент»
+/// осталась бы без следа, и старые начисления нельзя было бы сравнить с
+/// новыми.
 pub fn award(kind: AwardKind) -> Economy {
-    match kind {
-        AwardKind::TaskSuccess => Economy {
-            xp: 10,
-            research_points: 0,
-            development_points: 0,
-            trust_ratio: 0.0,
-        },
-        AwardKind::ExperimentAccepted => Economy {
-            xp: 25,
-            research_points: 20,
-            development_points: 0,
-            trust_ratio: 0.0,
-        },
-        AwardKind::SkillAcquired => Economy {
-            xp: 40,
-            research_points: 0,
-            development_points: 15,
-            trust_ratio: 0.0,
-        },
-        AwardKind::ReliabilityConfirmed => Economy {
-            xp: 5,
-            research_points: 0,
-            development_points: 0,
-            trust_ratio: 0.0,
-        },
-    }
+    crate::xp::XpModel::CURRENT.award(kind)
 }
 
 impl Economy {

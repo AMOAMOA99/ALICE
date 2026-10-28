@@ -2012,25 +2012,27 @@ fn evolution_snapshot(desktop: &Arc<Desktop>) -> Result<serde_json::Value, Strin
         .experience_stats()
         .map_err(|e| e.to_string())?
         .total_observations;
-    // Награды соответствуют `Economy::award`: навык 40, эксперимент 25,
-    // наблюдение опыта 1.
-    let xp = (acquired_skills as u64).saturating_mul(40)
-        + (accepted_experiments as u64).saturating_mul(25)
-        + observations as u64;
-    let research_points = (accepted_experiments as u64).saturating_mul(20);
-    let development_points = (acquired_skills as u64).saturating_mul(15);
-    let level = 1 + (xp / 200) as u64;
-    let xp_to_next = 200 - (xp % 200);
+    // Очки и уровень — по методике: числа наград не повторяются здесь,
+    // иначе они разошлись бы с начислением.
+    let tally = ixi_learning::XpModel::CURRENT.tally(
+        acquired_skills as u64,
+        accepted_experiments as u64,
+        observations as u64,
+    );
 
     Ok(serde_json::json!({
         "overall": snap.overall,
         "acquiredSkills": acquired_skills,
+        // Версия методики: по ней видно, чем посчитаны оценки, и что база
+        // пересчитана с другой версии.
+        "xpModel": snap.xp_model,
+        "migratedFrom": snap.migrated_from,
         "economy": {
-            "xp": xp,
-            "researchPoints": research_points,
-            "developmentPoints": development_points,
-            "level": level,
-            "xpToNext": xp_to_next,
+            "xp": tally.xp,
+            "researchPoints": tally.research_points,
+            "developmentPoints": tally.development_points,
+            "level": tally.level,
+            "xpToNext": tally.xp_to_next,
             "observations": observations,
         },
         "dimensions": snap.dimensions.iter().map(|d| serde_json::json!({
@@ -2042,6 +2044,7 @@ fn evolution_snapshot(desktop: &Arc<Desktop>) -> Result<serde_json::Value, Strin
             "id": s.id,
             "mastery": match s.mastery {
                 ixi_learning::evolution::Mastery::Unseen => "unseen",
+                ixi_learning::evolution::Mastery::Attempted => "attempted",
                 ixi_learning::evolution::Mastery::Novice => "novice",
                 ixi_learning::evolution::Mastery::Practiced => "practiced",
                 ixi_learning::evolution::Mastery::Proficient => "proficient",

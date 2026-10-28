@@ -12,6 +12,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+pub use crate::xp::Mastery;
+
+use crate::xp::XpModel;
+
 /// Направление компетентности.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Dimension {
@@ -66,7 +70,7 @@ pub struct DimensionSample {
     pub trials: u64,
     /// Уровень неопределённости (0..=1), выше — менее надёжно.
     pub uncertainty: f64,
-    /// Дата (Unix-секунды).
+    /// Момент замера, мс с эпохи (как `at_ms` в хранилище).
     pub at: u64,
 }
 
@@ -84,12 +88,14 @@ impl EvolutionProfile {
         history.push(sample);
     }
 
-    /// Актуальное значение направления (последняя проверка), если есть.
+    /// Актуальное значение направления (последняя по времени проверка).
+    ///
+    /// «Последняя» считается по времени замера, а не по позиции в списке:
+    /// порядок приходит из хранилища, и полагаться на него нельзя.
     pub fn value(&self, dimension: Dimension) -> Option<f64> {
         self.dimensions
             .get(&dimension)
-            .and_then(|h| h.last())
-            .map(|s| s.value)
+            .and_then(|history| XpModel::CURRENT.dimension_value(history))
     }
 
     /// Число испытаний по направлению.
@@ -100,31 +106,14 @@ impl EvolutionProfile {
             .unwrap_or(0)
     }
 
-    /// Взвешенное «по всем направлениям» среднее (актуальные значения).
+    /// Общая оценка развития по текущей методике.
+    ///
+    /// Формула — не здесь: она версионирована в [`XpModel`], потому что
+    /// меняется отдельно от данных. Здесь только вопрос «сколько», ответ —
+    /// в методике.
     pub fn overall(&self) -> f64 {
-        if self.dimensions.is_empty() {
-            return 0.0;
-        }
-        let sum: f64 = self
-            .dimensions
-            .values()
-            .filter_map(|h| h.last().map(|s| s.value))
-            .sum();
-        sum / self.dimensions.len() as f64
+        XpModel::CURRENT.overall(self)
     }
-}
-
-/// Уровень мастерства навыка — производный от числа успешных испытаний.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Mastery {
-    /// Навык ещё не встречался.
-    Unseen,
-    /// Начальный уровень: единичные успехи.
-    Novice,
-    /// Есть практика, но результат нестабилен.
-    Practiced,
-    /// Устойчивый результат при достаточном числе испытаний.
-    Proficient,
 }
 
 /// Узел графа навыков.
@@ -160,18 +149,11 @@ impl SkillNode {
     }
 
     /// Уровень мастерства по накопленным данным (не по одной удаче).
+    ///
+    /// Пороги — в [`XpModel`]: уровень зависит от версии методики, а узел
+    /// хранит только сырьё — сколько было попыток и сколько успешных.
     pub fn mastery(&self) -> Mastery {
-        if self.total_trials == 0 {
-            return Mastery::Unseen;
-        }
-        let rate = self.successful_trials as f64 / self.total_trials as f64;
-        if self.total_trials >= 10 && rate >= 0.9 {
-            Mastery::Proficient
-        } else if self.total_trials >= 5 && rate >= 0.75 {
-            Mastery::Practiced
-        } else {
-            Mastery::Novice
-        }
+        XpModel::CURRENT.mastery(self.successful_trials, self.total_trials)
     }
 
     /// Освоен ли (минимум Практикуется) и закрыты ли зависимости.
@@ -301,7 +283,7 @@ impl Quest {
             stages,
             success_criteria,
             status: QuestStatus::Proposed,
-            created_at: now_unix(),
+            created_at: now_ms(),
         }
     }
 
@@ -338,11 +320,14 @@ impl AutonomyTier {
     }
 }
 
-/// Источник временной метки (инъектируемо для тестов).
-pub fn now_unix() -> u64 {
+/// Текущий момент в миллисекундах.
+///
+/// Миллисекунды, а не секунды: в одну секунду укладывается несколько замеров,
+/// и «последний по времени» при секундной точности становится неопределённым.
+pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
+        .map(|duration| duration.as_millis() as u64)
         .unwrap_or(0)
 }
 
@@ -356,7 +341,7 @@ mod tests {
             method: "Тест".into(),
             trials: 1,
             uncertainty: 0.1,
-            at: now_unix(),
+            at: now_ms(),
         }
     }
 

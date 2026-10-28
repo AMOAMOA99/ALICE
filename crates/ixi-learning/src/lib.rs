@@ -41,6 +41,7 @@ pub mod quest_engine;
 pub mod skill;
 pub mod source;
 pub mod specializations;
+pub mod xp;
 
 pub use evaluation::{ControlCase, Evaluation, RollbackOutcome, VersionComparison};
 pub use experience::{ExperienceRecord, ExperienceStats, KindCount};
@@ -49,3 +50,6 @@ pub use skill::{
     TrainingSample, Trust,
 };
 pub use source::{LearningChunk, LearningSource, SourceIndexReport};
+pub use xp::{
+    Mastery, MasteryChange, MigrationReport, XpModel, XpTally, CURRENT_VERSION, LEVEL_STEP,
+};

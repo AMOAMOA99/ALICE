@@ -3,7 +3,10 @@
 //! логики принятия решений здесь нет — только честный снимок для панели.
 
 use crate::db::{DbError, MemoryDb};
-use ixi_learning::evolution::{Dimension, Mastery, SkillGraph, SkillNode};
+use ixi_learning::evolution::{
+    Dimension, DimensionSample, EvolutionProfile, Mastery, SkillGraph, SkillNode,
+};
+use ixi_learning::xp::{MigrationReport, XpModel};
 
 /// Текущее значение направления.
 #[derive(Debug, Clone)]
@@ -45,16 +48,35 @@ pub struct QuestView {
 }
 
 /// Полный снимок Evolution Engine.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct EvolutionSnapshot {
     /// Общая оценка развития (0..=1).
     pub overall: f64,
+    /// Версия методики, по которой посчитаны оценки.
+    pub xp_model: u16,
+    /// С какой версии пересчитали при загрузке (если пересчитывали).
+    pub migrated_from: Option<u16>,
     /// Значения по направлениям.
     pub dimensions: Vec<DimensionView>,
     /// Навыки с мастерством.
     pub skills: Vec<SkillView>,
     /// Квесты.
     pub quests: Vec<QuestView>,
+}
+
+impl Default for EvolutionSnapshot {
+    fn default() -> Self {
+        // Пустой снимок считается по текущей методике, а не по «нулевой»:
+        // версия 0 не существует, и показывать её значило бы врать.
+        Self {
+            overall: 0.0,
+            xp_model: XpModel::CURRENT.version(),
+            migrated_from: None,
+            dimensions: Vec::new(),
+            skills: Vec::new(),
+            quests: Vec::new(),
+        }
+    }
 }
 
 impl EvolutionSnapshot {
@@ -68,46 +90,32 @@ impl EvolutionSnapshot {
 }
 
 /// Собрать снимок из хранилища.
+///
+/// Единственное место, где чтение пишет: если база записана другой версией
+/// методики, выводы пересчитываются и версия ставится заново. Сырьё при этом
+/// не трогается — меняется только то, что из него следует.
+///
+/// # Errors
+/// Версия методики в базе новее этой сборки или не число.
 pub fn snapshot(db: &MemoryDb) -> Result<EvolutionSnapshot, DbError> {
-    // Профиль.
-    let samples = db.profile_samples()?;
-    let mut by_dim: std::collections::BTreeMap<Dimension, Vec<(f64, u64)>> = Default::default();
-    for (dim_str, value, _method, trials, _unc, _at) in samples {
+    // Профиль: сырьё как есть. Никаких выводов здесь — их делает методика.
+    let mut profile = EvolutionProfile::default();
+    for (dim_str, value, method, trials, uncertainty, at) in db.profile_samples()? {
         // Парсим только известные направления; неизвестное игнорируем.
-        let dim = match dim_str.as_str() {
-            "progress" => Dimension::Progress,
-            "competence" => Dimension::Competence,
-            "reliability" => Dimension::Reliability,
-            "transfer" => Dimension::Transfer,
-            "planning" => Dimension::Planning,
-            "resilience" => Dimension::Resilience,
-            "recovery" => Dimension::Recovery,
-            "efficiency" => Dimension::Efficiency,
-            "memory" => Dimension::Memory,
-            "autonomy" => Dimension::Autonomy,
-            _ => continue,
+        let Some(dimension) = parse_dimension(&dim_str) else {
+            continue;
         };
-        by_dim.entry(dim).or_default().push((value, trials));
-    }
-    let dimensions: Vec<DimensionView> = by_dim
-        .into_iter()
-        .map(|(dimension, mut history)| {
-            history.sort_by_key(|entry| entry.1);
-            let value = history.last().map(|(v, _)| *v);
-            let trials = history.iter().map(|(_, t)| *t).sum();
-            DimensionView {
-                dimension,
+        profile.record(
+            dimension,
+            DimensionSample {
                 value,
+                method,
                 trials,
-            }
-        })
-        .collect();
-    let overall = if dimensions.is_empty() {
-        0.0
-    } else {
-        let sum: f64 = dimensions.iter().filter_map(|d| d.value).sum();
-        sum / dimensions.len() as f64
-    };
+                uncertainty,
+                at,
+            },
+        );
+    }
 
     // Граф навыков.
     let mut graph = SkillGraph::default();
@@ -133,6 +141,20 @@ pub fn snapshot(db: &MemoryDb) -> Result<EvolutionSnapshot, DbError> {
         }
     }
 
+    // Методика: какой версией записана база и надо ли пересчитать выводы.
+    let (model, migration) = ensure_model(db, &profile, &graph)?;
+
+    let dimensions: Vec<DimensionView> = profile
+        .dimensions
+        .iter()
+        .map(|(dimension, samples)| DimensionView {
+            dimension: *dimension,
+            value: model.dimension_value(samples),
+            trials: samples.iter().map(|sample| sample.trials).sum(),
+        })
+        .collect();
+    let overall = model.overall(&profile);
+
     let mut skills: Vec<SkillView> = Vec::new();
     for (id, node) in &graph.nodes {
         let missing_dependencies = node
@@ -157,10 +179,84 @@ pub fn snapshot(db: &MemoryDb) -> Result<EvolutionSnapshot, DbError> {
 
     Ok(EvolutionSnapshot {
         overall,
+        xp_model: model.version(),
+        migrated_from: migration.map(|report| report.from),
         dimensions,
         skills,
         quests,
     })
+}
+
+/// Ключ настройки, в которой записана версия методики.
+const XP_MODEL_SETTING: &str = "xp_model_version";
+
+/// Привести хранилище к текущей методике.
+///
+/// Сырьё не переписывается — пересчитываются только выводы. Поэтому
+/// «миграция» здесь означает: заметить, что база писалась другой методикой,
+/// показать разницу и поставить новую версию.
+///
+/// # Errors
+/// Версия в базе новее этой сборки или не число: читать такую базу старыми
+/// формулами значило бы выдать старое за новое.
+fn ensure_model(
+    db: &MemoryDb,
+    profile: &EvolutionProfile,
+    graph: &SkillGraph,
+) -> Result<(XpModel, Option<MigrationReport>), DbError> {
+    let stored = db.get_setting(XP_MODEL_SETTING)?;
+    let current = XpModel::CURRENT;
+
+    let Some(stored) = stored else {
+        // Базы ещё не касалась ни одна методика: ставим текущую.
+        db.set_setting(XP_MODEL_SETTING, &current.version().to_string())?;
+        return Ok((current, None));
+    };
+
+    let version: u16 = stored.trim().parse().map_err(|_| {
+        DbError::Logic(format!(
+            "версия методики XP в базе не число: '{stored}' — база испорчена или чужая"
+        ))
+    })?;
+
+    if version > current.version() {
+        return Err(DbError::Logic(format!(
+            "база записана методикой XP v{version}, эта сборка знает до v{}: \
+             не пересчитываю вниз",
+            current.version()
+        )));
+    }
+
+    let Some(previous) = XpModel::of(version) else {
+        return Err(DbError::Logic(format!(
+            "неизвестная версия методики XP: v{version}"
+        )));
+    };
+
+    if previous.version() == current.version() {
+        return Ok((current, None));
+    }
+
+    let report = current.migrate_from(previous, profile, graph);
+    db.set_setting(XP_MODEL_SETTING, &current.version().to_string())?;
+    Ok((current, Some(report)))
+}
+
+/// Разбор названия направления; неизвестное — не ошибка, а пропуск.
+fn parse_dimension(name: &str) -> Option<Dimension> {
+    match name {
+        "progress" => Some(Dimension::Progress),
+        "competence" => Some(Dimension::Competence),
+        "reliability" => Some(Dimension::Reliability),
+        "transfer" => Some(Dimension::Transfer),
+        "planning" => Some(Dimension::Planning),
+        "resilience" => Some(Dimension::Resilience),
+        "recovery" => Some(Dimension::Recovery),
+        "efficiency" => Some(Dimension::Efficiency),
+        "memory" => Some(Dimension::Memory),
+        "autonomy" => Some(Dimension::Autonomy),
+        _ => None,
+    }
 }
 
 fn load_skill_ids(
@@ -250,9 +346,103 @@ mod tests {
 
         let s = snapshot(&db).unwrap();
         assert_eq!(s.dimensions.len(), 2);
-        assert!((s.overall - 0.7).abs() < 1e-9);
+        // Не среднее 0,7: методика v2 взвешивает направления по объёму
+        // доказательств, а 4 испытания весят больше двух.
+        assert!((s.overall - 0.7385).abs() < 1e-3, "{}", s.overall);
         assert_eq!(s.acquired_skills(), 2);
         assert_eq!(s.quests.len(), 1);
         assert!(s.quests[0].missing_skills.is_empty());
+    }
+
+    #[test]
+    fn a_fresh_database_gets_the_current_model() {
+        // База, которую ещё не касалась ни одна методика, получает текущую —
+        // и это записано, чтобы следующий запуск знал, чем считали.
+        let db = MemoryDb::open_in_memory().unwrap();
+        let s = snapshot(&db).unwrap();
+        assert_eq!(s.xp_model, XpModel::CURRENT.version());
+        assert_eq!(s.migrated_from, None);
+        assert_eq!(
+            db.get_setting("xp_model_version").unwrap(),
+            Some(XpModel::CURRENT.version().to_string())
+        );
+    }
+
+    #[test]
+    fn an_older_model_is_recomputed_and_stamped() {
+        // Сырьё: навык пробовали семь раз, ни разу не вышло. Методика v1
+        // называла это `Novice`, v2 — `Attempted`.
+        let db = MemoryDb::open_in_memory().unwrap();
+        db.upsert_skill_node("open-app", &[], 0, 7).unwrap();
+        db.set_setting("xp_model_version", "1").unwrap();
+
+        let s = snapshot(&db).unwrap();
+        assert_eq!(s.migrated_from, Some(1));
+        assert_eq!(s.xp_model, XpModel::CURRENT.version());
+        assert_eq!(s.skills[0].mastery, Mastery::Attempted);
+        // Штамп обновлён: следующий запуск пересчитывать уже не станет.
+        assert_eq!(
+            db.get_setting("xp_model_version").unwrap(),
+            Some(XpModel::CURRENT.version().to_string())
+        );
+        assert_eq!(snapshot(&db).unwrap().migrated_from, None);
+    }
+
+    #[test]
+    fn the_evidence_is_not_rewritten_by_a_migration() {
+        // Пересчёт меняет выводы, а не историю: иначе сравнивать станет
+        // нечего.
+        let db = MemoryDb::open_in_memory().unwrap();
+        db.upsert_skill_node("open-app", &[], 3, 9).unwrap();
+        db.set_setting("xp_model_version", "1").unwrap();
+        snapshot(&db).unwrap();
+
+        let (_, ok, total) = db.skill_node("open-app").unwrap().expect("навык");
+        assert_eq!((ok, total), (3, 9));
+    }
+
+    #[test]
+    fn a_newer_model_is_refused_not_downgraded() {
+        // База записана методикой новее этой сборки. Пересчитать её старыми
+        // формулами значило бы выдать старое за новое.
+        let db = MemoryDb::open_in_memory().unwrap();
+        db.set_setting("xp_model_version", "99").unwrap();
+        let error = snapshot(&db).unwrap_err();
+        assert!(matches!(error, DbError::Logic(_)), "{error:?}");
+        // Штамп не переписан: база осталась за новой методикой.
+        assert_eq!(
+            db.get_setting("xp_model_version").unwrap(),
+            Some("99".to_string())
+        );
+    }
+
+    #[test]
+    fn a_garbled_version_is_an_error_not_a_default() {
+        let db = MemoryDb::open_in_memory().unwrap();
+        db.set_setting("xp_model_version", "не версия").unwrap();
+        assert!(snapshot(&db).is_err());
+    }
+
+    #[test]
+    fn the_value_of_a_dimension_comes_from_the_latest_sample() {
+        // Регрессия: хранилище когда-то сортировало замеры по числу
+        // испытаний и показывало значение из самого «тяжёлого» замера,
+        // а не из последнего по времени.
+        let db = MemoryDb::open_in_memory().unwrap();
+        {
+            let conn = db.lock();
+            conn.execute(
+                "INSERT INTO evolution_profile_samples
+                   (dimension, value, method, trials, uncertainty, at_ms)
+                 VALUES ('competence', 0.2, 'старый', 50, 0.0, 100),
+                        ('competence', 0.9, 'новый', 1, 0.0, 300)",
+                [],
+            )
+            .unwrap();
+        }
+        let s = snapshot(&db).unwrap();
+        assert_eq!(s.dimensions.len(), 1);
+        assert_eq!(s.dimensions[0].value, Some(0.9));
+        assert_eq!(s.dimensions[0].trials, 51);
     }
 }

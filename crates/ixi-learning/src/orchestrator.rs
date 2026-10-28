@@ -90,7 +90,7 @@ impl Orchestrator {
                 method: "task".into(),
                 trials: 1,
                 uncertainty: 0.1,
-                at: crate::evolution::now_unix(),
+                at: crate::evolution::now_ms(),
             },
         );
     }
