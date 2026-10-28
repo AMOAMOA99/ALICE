@@ -102,10 +102,26 @@ interface StreamState {
   answered: boolean;
   /** Поток сломался: разбор идёт старым путём, целым куском. */
   failed: boolean;
+  /**
+   * Запрос, который уже в пути.
+   *
+   * Тишина может наступить, пока гипотеза ещё считается. Без этой ссылки
+   * конец реплики видел `answered === false`, шёл разбирать остаток и получал
+   * второй ответ — тот самый, который ранний старт и должен был заменить.
+   * Поэтому конец реплики ждёт текущий запрос, а не гоняется с ним.
+   */
+  inflight: Promise<void> | null;
 }
 
 function freshStream(): StreamState {
-  return { vad: null, sentBlocks: 0, busy: false, answered: false, failed: false };
+  return {
+    vad: null,
+    sentBlocks: 0,
+    busy: false,
+    answered: false,
+    failed: false,
+    inflight: null,
+  };
 }
 
 /**
@@ -261,8 +277,10 @@ export function useVoice(autoSpeak: boolean | null): VoiceController {
     vadRef.current.noise = vad.noise;
     const stream = streamRef.current;
     streamRef.current = freshStream();
-    if (busyTurnRef.current || chunks.length === 0) {
-      return;
+    // Гипотеза, отправленная до тишины, ещё может ответить: ждём её, иначе
+    // итог и ранний ответ прозвучат двумя репликами.
+    if (stream.inflight) {
+      await stream.inflight;
     }
     if (stream.answered) {
       // Ранний ответ уже прозвучал: реплику остаётся только закрыть в ядре,
@@ -279,6 +297,12 @@ export function useVoice(autoSpeak: boolean | null): VoiceController {
           }
         })
         .catch(() => undefined);
+      return;
+    }
+
+    // Предыдущая реплика ещё в работе (её ответ звучит или считается): новый
+    // звук не разбираем — иначе две реплики пойдут наперегонки.
+    if (busyTurnRef.current || chunks.length === 0) {
       return;
     }
 
@@ -376,42 +400,49 @@ export function useVoice(autoSpeak: boolean | null): VoiceController {
       const slice = vad.chunks.slice(from);
       current.sentBlocks = vad.chunks.length;
       current.busy = true;
-      try {
-        const sampleRate = contextRef.current?.sampleRate ?? 48_000;
-        const pcm = await resampleToPcm16k(slice, sampleRate);
-        const state = await bridge.voiceStream(bytesToBase64(pcm), {
-          reset: from === 0,
-        });
-        if (!state.partial) {
-          return;
-        }
-        setHeard(state.partial);
-        if (!state.earlyAnswer) {
-          return;
-        }
-        // Гипотеза перестала меняться и правило ответило без модели:
-        // произносим сразу, не дожидаясь тишины.
-        current.answered = true;
-        const handler = handlerRef.current;
-        console.log(
-          `[voice] early answer after ${state.elapsedMs} мс: "${state.partial}"`,
-        );
-        if (handler) {
-          busyTurnRef.current = true;
-          try {
-            await handler(state.partial, state.earlyAnswer);
-          } finally {
-            busyTurnRef.current = false;
+      const request = (async () => {
+        try {
+          const sampleRate = contextRef.current?.sampleRate ?? 48_000;
+          const pcm = await resampleToPcm16k(slice, sampleRate);
+          const state = await bridge.voiceStream(bytesToBase64(pcm), {
+            reset: from === 0,
+          });
+          if (!state.partial) {
+            return;
           }
+          setHeard(state.partial);
+          if (!state.earlyAnswer) {
+            return;
+          }
+          // Гипотеза перестала меняться и правило ответило без модели:
+          // произносим сразу, не дожидаясь тишины.
+          current.answered = true;
+          const handler = handlerRef.current;
+          console.log(
+            `[voice] early answer after ${state.elapsedMs} мс: "${state.partial}"`,
+          );
+          if (handler) {
+            busyTurnRef.current = true;
+            try {
+              await handler(state.partial, state.earlyAnswer);
+            } finally {
+              busyTurnRef.current = false;
+            }
+          }
+        } catch (error) {
+          current.failed = true;
+          console.log(
+            `[voice] stream failed, fallback to whole-blob: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        } finally {
+          current.busy = false;
+          // Снимаем ссылку здесь же, одним куском с `busy`: второй запрос
+          // поверх первого не начинается, поэтому «мой» и «текущий» — одно.
+          current.inflight = null;
         }
-      } catch (error) {
-        current.failed = true;
-        console.log(
-          `[voice] stream failed, fallback to whole-blob: ${error instanceof Error ? error.message : String(error)}`,
-        );
-      } finally {
-        current.busy = false;
-      }
+      })();
+      current.inflight = request;
+      await request;
     },
     [setHeard],
   );
