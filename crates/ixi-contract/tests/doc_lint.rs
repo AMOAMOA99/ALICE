@@ -145,6 +145,45 @@ fn stated_command_counts(text: &str) -> Vec<usize> {
     found
 }
 
+/// Число команд в описании IPC-белого списка равно реестру.
+///
+/// `documentation_mentions_the_real_command_count` ловит только обороты
+/// «N команды». Число, записанное как «по белому списку (51)», в этот оборот
+/// не попадает — и разъехалось молча: в тексте стояло 51 при 55 командах в
+/// реестре. Оборот один, поэтому проверка узкая и явная.
+#[test]
+fn documentation_whitelist_count_matches_the_registry() {
+    const NEEDLE: &str = "белому списку (";
+    let implementation = read("docs/IMPLEMENTATION.md");
+    let count = COMMANDS.len();
+
+    let mut stated = Vec::new();
+    let mut index = 0;
+    while let Some(offset) = implementation[index..].find(NEEDLE) {
+        let start = index + offset + NEEDLE.len();
+        let end = implementation[start..]
+            .find(')')
+            .map_or(start, |offset| start + offset);
+        if let Ok(value) = implementation[start..end].parse::<usize>() {
+            stated.push(value);
+        }
+        index = end;
+    }
+
+    assert!(
+        !stated.is_empty(),
+        "в docs/IMPLEMENTATION.md нет оборота «белому списку (N)» — \
+         проверка ослепла, верните её в соответствие с текстом"
+    );
+    for value in stated {
+        assert_eq!(
+            value, count,
+            "в docs/IMPLEMENTATION.md сказано «белому списку ({value})», \
+             в реестре — {count}"
+        );
+    }
+}
+
 #[test]
 fn parity_test_and_registry_agree() {
     // Тест паритета в `apps/core-daemon` сверяет число команд с числом,
