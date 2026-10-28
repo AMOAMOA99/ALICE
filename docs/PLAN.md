@@ -360,8 +360,8 @@ Runtime): резидентный воркер `services/desktop/rapidocr_worker.
 `cyrillic_PP-OCRv5_rec_mobile`), Python из `runtime/venvs/ocr`. Протокол общий с
 Tesseract-воркером — у ядра один способ говорить с OCR.
 
-Замер (`cargo run -p ixi-platform --example ocr_bench`, кадр 1000×300): **p50
-381 мс, p95 404 мс, min 341 мс**; прогрев 1,86 с (загрузка моделей, в
+Замер (`cargo run -p ixi-platform --example ocr_bench`, кадр 1000×300, два
+прогона): **p50 381 и 387 мс, p95 404 и 423 мс**; прогрев 1,84–1,86 с (загрузка моделей, в
 статистику не входит). Тот же кадр: RapidOCR читает «HELLO IXI 123 / ПРИВЕТ
 ИКСИ» с уверенностью 0,95 и 0,99.
 

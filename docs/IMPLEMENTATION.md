@@ -595,7 +595,7 @@ OBSERVE → INTERPRET → PLAN → VALIDATE → EXECUTE → VERIFY → (RECOVER)
   `runtime/ocr` (детекция `PP-OCRv6_det_small`, распознавание
   `cyrillic_PP-OCRv5_rec_mobile`), Python из `runtime/venvs/ocr`. Протокол тот
   же, что у Tesseract-воркера: строка JSON с длиной, затем кадр BGRA байтами.
-  Замер: **p50 381 мс, p95 404 мс** на кадре 1000×300
+  Замер: **p50 381–387 мс, p95 404–423 мс** на кадре 1000×300
   (`cargo run -p ixi-platform --example ocr_bench`).
 - Tesseract остаётся резервом: резидентный воркер через `libtesseract`,
   `rus+eng`, TSV, тайм-аут 30 с; путь через CLI с временным BMP — последний
