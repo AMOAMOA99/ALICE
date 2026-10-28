@@ -11,6 +11,7 @@ description = "IXI: composition root — runtime без интерфейса (э
 ixi-ai = { path = "../ixi-ai" }
 ixi-autonomy = { path = "../ixi-autonomy" }
 ixi-core = { path = "../ixi-core" }
+ixi-matcher = { path = "../ixi-matcher" }
 ixi-memory = { path = "../ixi-memory" }
 ixi-platform = { path = "../ixi-platform" }
 ixi-resources = { path = "../ixi-resources" }

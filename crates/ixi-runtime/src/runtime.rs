@@ -503,6 +503,13 @@ impl Runtime {
         text: &str,
         confirmer: Option<Arc<dyn Confirmer>>,
     ) -> Result<Answer, String> {
+        // Быстрый путь — до всего, что трогает модель. «Который час» не должен
+        // стоить загрузки 3 ГиБ с диска и места в VRAM рядом с синтезом речи.
+        // Матчер отвечает только на уверенное совпадение и только безопасным
+        // действием; любой отказ возвращает `None`, и дальше всё как раньше.
+        if let Some((text, actions)) = crate::fastpath::answer(text, confirmer.clone()) {
+            return Ok(Answer { text, actions });
+        }
         let model = self.resident_model_for(Target::Exact(ixi_ai::VOICE_MODEL_ID))?;
         let resident = model
             .as_ref()

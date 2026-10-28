@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/ixi-core", "crates/ixi-cli", "crates/ixi-events", "crates/ixi-modules", "crates/ixi-services", "crates/ixi-tasks", "crates/ixi-tools", "crates/ixi-resources", "crates/ixi-telemetry", "crates/ixi-fault", "crates/ixi-memory", "crates/ixi-intent", "crates/ixi-plugins", "crates/ixi-platform", "crates/ixi-ai", "crates/ixi-voice", "crates/ixi-autonomy", "crates/ixi-security", "crates/ixi-runtime", "crates/ixi-contract", "crates/ixi-desktop-core", "apps/core-daemon"]
+members = ["crates/ixi-core", "crates/ixi-cli", "crates/ixi-events", "crates/ixi-modules", "crates/ixi-services", "crates/ixi-tasks", "crates/ixi-tools", "crates/ixi-resources", "crates/ixi-telemetry", "crates/ixi-fault", "crates/ixi-memory", "crates/ixi-intent", "crates/ixi-plugins", "crates/ixi-platform", "crates/ixi-ai", "crates/ixi-voice", "crates/ixi-autonomy", "crates/ixi-security", "crates/ixi-runtime", "crates/ixi-contract", "crates/ixi-matcher", "crates/ixi-desktop-core", "apps/core-daemon"]
 
 [workspace.package]
 version = "0.12.0"
@@ -21,10 +21,11 @@ toml = "0.8"
 thiserror = "1"
 async-trait = "0.1"
 rusqlite = { version = "0.40", features = ["bundled"] }
+regex = "1"
 
-# Р–С‘СЃС‚РєРёРµ РїСЂР°РІРёР»Р° РєРѕРґР° СЏРґСЂР° (README.md)
-# `deny` (Р° РЅРµ `forbid`) вЂ” РёСЃРєР»СЋС‡РµРЅРёРµ СЂРѕРІРЅРѕ РґР»СЏ РѕРґРЅРѕРіРѕ РјРѕРґСѓР»СЏ FFI:
-# crates/ixi-platform/src/windows/win32.rs, СЃРј. ADR-0008.
+# Жёсткие правила кода ядра (README.md)
+# `deny` (а не `forbid`) — исключение ровно для одного модуля FFI:
+# crates/ixi-platform/src/windows/win32.rs, см. ADR-0008.
 [workspace.lints.rust]
 unsafe_code = "deny"
 missing_docs = "warn"
@@ -35,8 +36,8 @@ expect_used = "warn"
 
 
 [profile.release]
-# РџРѕР»РЅС‹Р№ LTO + СѓРґР°Р»РµРЅРёРµ СЃРёРјРІРѕР»РѕРІ Р·Р°РјРµС‚РЅРѕ СѓРјРµРЅСЊС€Р°СЋС‚ exe: РєРѕРґ egui Рё
-# llama-РєР»РёРµРЅС‚Р° РёРЅР°С‡Рµ С‚Р°С‰РёС‚ РѕС‚Р»Р°РґРѕС‡РЅС‹Рµ РёРјРµРЅР° Рё РЅРµРёСЃРїРѕР»СЊР·СѓРµРјС‹Рµ РєРѕРїРёРё.
+# Полный LTO + удаление символов заметно уменьшают exe: код egui и
+# llama-клиента иначе тащит отладочные имена и неиспользуемые копии.
 lto = "fat"
 codegen-units = 1
 strip = true
