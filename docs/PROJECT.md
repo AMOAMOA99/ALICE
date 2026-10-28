@@ -1,8 +1,8 @@
-# ALICE — проект
+# IXI — проект
 
 Версия: **0.12.0** · Дата консолидации: 2026-10-22 · Платформа: Windows-first
 
-ALICE — локальная персональная ИИ-система: языковая модель, распознавание и
+IXI — локальная персональная ИИ-система: языковая модель, распознавание и
 синтез речи, зрение и управление компьютером работают на машине пользователя.
 Облачные вызовы не обязательны. Недоступная функция обязана сообщать об этом
 честно, а не имитировать успех.
@@ -39,39 +39,39 @@ ALICE — локальная персональная ИИ-система: яз�
 |---|---|
 | Ядро | Rust 2021, 20 крейтов, Tokio, `rusqlite` (bundled SQLite) |
 | Интерфейс | Electron + React 19 + TypeScript strict + Vite 7 (Tauri/egui удалены после миграции, ADR-0021/0022) |
-| Легаси-интерфейс | удалён (был `alice-ui` на eframe/egui 0.37, сохранён только в теге `pre-electron-0.12.0`) |
+| Легаси-интерфейс | удалён (был `ixi-ui` на eframe/egui 0.37, сохранён только в теге `pre-electron-0.12.0`) |
 | LLM | `llama-server` + GGUF, OpenAI-совместимый HTTP/SSE |
 | STT | Vosk в Python-воркере, 16 кГц/моно/16 бит |
 | TTS | Qwen3-TTS-12Hz-1.7B-Base, zero-shot клон, Python + CUDA |
 | Зрение | Win32 GDI/PrintWindow, UI Automation, Tesseract 5 (`rus+eng`) |
 | Память | SQLite WAL, FTS5, hashing-векторный базлайн |
-| Сборка | Cargo, npm/Vite, Inno Setup (`scripts/alice.iss`) |
+| Сборка | Cargo, npm/Vite, Inno Setup (`scripts/ixi.iss`) |
 
 Модели и runtime **не входят в репозиторий и установщик**: они лежат в
-`%LOCALAPPDATA%\ALICE\runtime` и скачиваются отдельно.
+`%LOCALAPPDATA%\IXI\runtime` и скачиваются отдельно.
 
 ## 3. Архитектура
 
 ```
-Интерфейс: React (ui/) → Electron IPC (apps/electron → alice-core-daemon)
-           CLI (alice-cli)
+Интерфейс: React (ui/) → Electron IPC (apps/electron → ixi-core-daemon)
+           CLI (ixi-cli)
                          │
                          ▼
-Composition root: alice-runtime
+Composition root: ixi-runtime
                          │
      ┌───────────────────┼────────────────────┐
      ▼                   ▼                    ▼
- alice-ai           alice-autonomy        alice-memory
+ ixi-ai           ixi-autonomy        ixi-memory
  (LLM, роутер)      (OPAV, зрение)        (SQLite, обучение)
      │                   │                    │
      └──────────┬────────┴─────────┬──────────┘
                 ▼                  ▼
-      alice-tasks/tools      alice-security
-      alice-events           alice-resources
-      alice-fault            alice-telemetry
+      ixi-tasks/tools      ixi-security
+      ixi-events           ixi-resources
+      ixi-fault            ixi-telemetry
                 │
                 ▼
-      alice-platform (Windows/Linux, FFI)
+      ixi-platform (Windows/Linux, FFI)
                 │
                 ▼
  Python-воркеры: asr_worker, qwen_worker, uia_worker, browser_worker
@@ -80,11 +80,11 @@ Composition root: alice-runtime
 Правила:
 
 - Зависимости идут только вниз по слоям; циклы запрещены и проверяются тестами.
-- Composition root один — `alice-runtime`; второго runtime, второй шины событий
+- Composition root один — `ixi-runtime`; второго runtime, второй шины событий
   и второго Action Engine нет.
 - Каждый внешний процесс — граница сбоя: его падение переводит систему в
   `DEGRADED`, а не роняет ядро.
-- Все системные действия проходят через `alice-security::PermissionEngine`,
+- Все системные действия проходят через `ixi-security::PermissionEngine`,
   Task Manager, аудит и отмену.
 
 ## 4. Подсистемы
@@ -103,10 +103,10 @@ Composition root: alice-runtime
   координатах; VLM не подключена.
 - `llama-server` запускается отдельным процессом под Windows job-объектом
   `KILL_ON_JOB_CLOSE`; при старте убираются зависшие серверы.
-- `AiRouter` использует `alice-fault::run_chain` + `CircuitBreaker`; если все
+- `AiRouter` использует `ixi-fault::run_chain` + `CircuitBreaker`; если все
   провайдеры недоступны — `Unavailable` со всеми причинами.
 - VLM не подключена: зрение работает на UIA + OCR + координатах.
-- Плейбуки приложений (`alice-runtime/src/playbooks.rs`): Word, Excel,
+- Плейбуки приложений (`ixi-runtime/src/playbooks.rs`): Word, Excel,
   PowerPoint, Photoshop, Telegram, браузер, VPN, проводник, диспетчер задач.
   Подтягиваются в запрос отдельным фрагментом только когда просьба называет
   приложение — постоянный системный промпт не растёт.
@@ -215,7 +215,7 @@ VAD (минимум речи 200 мс, тишина 400 мс, предыстор
 - Продуктовый UI — Command Center на React в Electron: страницы «Командный
   центр», «Диалог», «Память», «Обучение», «Голос», «Настройки».
 - Мост — Electron IPC с белым списком команд (`apps/electron/src/core-contract.ts`)
-  и preload `window.alice`; React не выполняет системные операции напрямую и не
+  и preload `window.ixi`; React не выполняет системные операции напрямую и не
   получает секретов.
 - Недоступные интеграции (почта, календарь, заметки, реестр интеграций)
   показываются как «Не подключено».
@@ -230,7 +230,7 @@ VAD (минимум речи 200 мс, тишина 400 мс, предыстор
 **Запрос к модели**
 
 ```
-React/CLI → alice-runtime → AiRouter → OpenAiCompatProvider
+React/CLI → ixi-runtime → AiRouter → OpenAiCompatProvider
           → llama-server (SSE) → ответ/инструмент
           → ToolBridge (разрешения + схема) → ToolExecutor
 ```
@@ -245,7 +245,7 @@ waveIn → VAD/буфер → asr_worker (Vosk) → активация по им
 **Компьютерное действие**
 
 ```
-запрос → alice-autonomy → Plan/ActionStep → PermissionEngine
+запрос → ixi-autonomy → Plan/ActionStep → PermissionEngine
        → инструмент (UIA/OCR/ввод) → verify (до/после) → Partial/Ok
 ```
 
@@ -272,12 +272,12 @@ waveIn → VAD/буфер → asr_worker (Vosk) → активация по им
 ## 7. Структура репозитория
 
 ```
-crates/            20 крейтов ядра и интерфейсов (включая alice-desktop-core)
+crates/            20 крейтов ядра и интерфейсов (включая ixi-desktop-core)
 apps/core-daemon/  Процесс ядра: JSON-RPC 2.0 по stdio; общий dispatch
 apps/electron/     Electron-оболочка: main, preload, IPC-контракт; ядро — отдельным процессом
 ui/                React + TypeScript Command Center; renderer Electron
 services/          Python-воркеры: voice, desktop, browser
-config/            alice.example.toml
+config/            ixi.example.toml
 scripts/           сборка, версия, загрузка runtime, установщик
 tests/fixtures/    фикстуры
 docs/              MASTER_PLAN, PROJECT, IMPLEMENTATION, STATUS, DECISIONS

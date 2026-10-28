@@ -1,4 +1,4 @@
-# ALICE — реализация
+# IXI — реализация
 
 Версия: 0.12.0 · Дата: 2026-10-22
 
@@ -15,18 +15,18 @@ npm --prefix ui run test           # vitest
 npm --prefix ui run lint
 
 # Rust
-cargo check -p alice-desktop
-cargo build --release -p alice-desktop
+cargo check -p ixi-desktop
+cargo build --release -p ixi-desktop
 cargo fmt --check
-cargo clippy -p alice-memory -p alice-events -p alice-resources -- -D warnings
-cargo run --release -p alice-memory --example memory_bench -- 10000
+cargo clippy -p ixi-memory -p ixi-events -p ixi-resources -- -D warnings
+cargo run --release -p ixi-memory --example memory_bench -- 10000
 ```
 
 - Продуктовое окно — Electron; frontend собирается в `ui/dist` и раздаётся по
-  схеме `alice://app/`.
+  схеме `ixi://app/`.
 - CSP: `default-src 'self'`; `media-src`/`img-src` разрешают `blob:`/`data:` для
   озвучки и иконок; `connect-src` — только IPC.
-- Установщик `scripts/alice.iss` пока собирает **легаси `alice-ui.exe`**
+- Установщик `scripts/ixi.iss` пока собирает **легаси `ixi-ui.exe`**
   (версия в нём 0.7.0). Переключение установщика на Electron + daemon — этап 14
   (ADR-0021/0022). Tauri/egui-код удалён из репозитория; установщик остаётся
   старым до этапа 14.
@@ -38,29 +38,29 @@ Workspace: 21 крейт + `apps/core-daemon` (воспроизводимое я
 
 | Крейт | Ответственность |
 |---|---|
-| `alice-core` | Состояния приложения, слои конфигурации (ADR-0007), Result-модель, отмена, IPC |
-| `alice-modules` | Жизненный цикл модулей, граф зависимостей, реестр служб |
-| `alice-events` | Шина событий + Sentinel: `EventStore`, `Correlator`, `IntegrityMonitor`, `Guard`, нормализация |
-| `alice-tasks` | Task Manager, `Plan`/`ActionStep`, планировщик, `ToolExecutor` |
-| `alice-tools` | Реестр инструментов, манифест, dry-run, `allowed_permissions`, `preflight`, постусловия (`Postcondition`) |
-| `alice-resources` | `SystemSnapshot`, бюджеты компонентов, профили, `ResourceManager`, `PressureController`, `MetricsLedger` |
-| `alice-telemetry` | Фоновый сэмплер CPU/RAM/диска/GPU для интерфейса |
-| `alice-fault` | Health, `run_chain`, `CircuitBreaker`, восстановление |
-| `alice-memory` | SQLite, миграции, домены, FTS5, hashing-поиск, Learning Core |
-| `alice-intent` | Правила, слоты, уверенность, контекст, исправления (крейт собран, но не подключён: потребителей нет) |
-| `alice-plugins` | Манифест, загрузка, изоляция, ресурсы плагина |
-| `alice-platform` | Windows/Linux-адаптеры, единственный модуль Win32 FFI, экран/ввод/UIA/OCR/буфер, микрофон, горячие клавиши, Qwen TTS-адаптер |
-| `alice-ai` | `AiProvider`, каталог моделей, выбор, `llama-server`, контекст, вызов инструментов |
-| `alice-voice` | VAD, буфер, сессия, Vosk, wake word, горячая клавиша |
-| `alice-autonomy` | OPAV, `snapshot`, `target` (grounding), `verify`, `experience`, `recovery`, web |
-| `alice-security` | `PermissionEngine`: матрица «действие × разрешение × риск» |
-| `alice-runtime` | Composition root: сборка Runtime, `ask`, `ask_with`, shutdown |
-| `alice-cli` | CLI: `--self-check`, `ask`, `--config`, `--profile`, `--help`; подкоманд `status`/`tasks`/`tools`/`memory`/`events` в 0.12.0 нет |
-| `alice-services` | DI-контейнер служб |
+| `ixi-core` | Состояния приложения, слои конфигурации (ADR-0007), Result-модель, отмена, IPC |
+| `ixi-modules` | Жизненный цикл модулей, граф зависимостей, реестр служб |
+| `ixi-events` | Шина событий + Sentinel: `EventStore`, `Correlator`, `IntegrityMonitor`, `Guard`, нормализация |
+| `ixi-tasks` | Task Manager, `Plan`/`ActionStep`, планировщик, `ToolExecutor` |
+| `ixi-tools` | Реестр инструментов, манифест, dry-run, `allowed_permissions`, `preflight`, постусловия (`Postcondition`) |
+| `ixi-resources` | `SystemSnapshot`, бюджеты компонентов, профили, `ResourceManager`, `PressureController`, `MetricsLedger` |
+| `ixi-telemetry` | Фоновый сэмплер CPU/RAM/диска/GPU для интерфейса |
+| `ixi-fault` | Health, `run_chain`, `CircuitBreaker`, восстановление |
+| `ixi-memory` | SQLite, миграции, домены, FTS5, hashing-поиск, Learning Core |
+| `ixi-intent` | Правила, слоты, уверенность, контекст, исправления (крейт собран, но не подключён: потребителей нет) |
+| `ixi-plugins` | Манифест, загрузка, изоляция, ресурсы плагина |
+| `ixi-platform` | Windows/Linux-адаптеры, единственный модуль Win32 FFI, экран/ввод/UIA/OCR/буфер, микрофон, горячие клавиши, Qwen TTS-адаптер |
+| `ixi-ai` | `AiProvider`, каталог моделей, выбор, `llama-server`, контекст, вызов инструментов |
+| `ixi-voice` | VAD, буфер, сессия, Vosk, wake word, горячая клавиша |
+| `ixi-autonomy` | OPAV, `snapshot`, `target` (grounding), `verify`, `experience`, `recovery`, web |
+| `ixi-security` | `PermissionEngine`: матрица «действие × разрешение × риск» |
+| `ixi-runtime` | Composition root: сборка Runtime, `ask`, `ask_with`, shutdown |
+| `ixi-cli` | CLI: `--self-check`, `ask`, `--config`, `--profile`, `--help`; подкоманд `status`/`tasks`/`tools`/`memory`/`events` в 0.12.0 нет |
+| `ixi-services` | DI-контейнер служб |
 | `apps/electron` | Electron-оболочка: main, sandbox-preload, IPC-контракт; ядро отдельным процессом |
 | `apps/core-daemon` | Процесс ядра: JSON-RPC 2.0 по stdio, общий `dispatch` |
-| `alice-contract` | Реестр команд ядра: имена, аргументы, типы; генерация TS-контракта и JSON Schema (Фаза 1) |
-| `alice-desktop-core` | Состояние оболочки и 54 команды без Electron (этап 13 + 18) |
+| `ixi-contract` | Реестр команд ядра: имена, аргументы, типы; генерация TS-контракта и JSON Schema (Фаза 1) |
+| `ixi-desktop-core` | Состояние оболочки и 54 команды без Electron (этап 13 + 18) |
 
 Правило зависимостей: только вниз по слоям, без циклов. `ui → runtime → {ai,
 autonomy, memory, resources, tools, core}`; обратных зависимостей нет.
@@ -71,9 +71,9 @@ autonomy, memory, resources, tools, core}`; обратных зависимос�
 `serde(rename_all = "camelCase")`. Время — Unix-миллисекунды; отсутствие данных —
 `null`; ошибка — `{ "ok": false, "error": "..." }`.
 
-Единый `dispatch` из `alice-desktop-core` используется обоими процессами:
+Единый `dispatch` из `ixi-desktop-core` используется обоими процессами:
 `apps/core-daemon` (JSON-RPC по stdio) и Electron IPC. Набор (54 команды) —
-реестр `alice-contract::COMMANDS`; из него генерируется белый список IPC в
+реестр `ixi-contract::COMMANDS`; из него генерируется белый список IPC в
 `apps/electron/src/core-contract.ts`, поэтому renderer не может вызвать ничего
 вне него, а расхождение списков ломает сборку, а не работу у пользователя.
 
@@ -88,20 +88,20 @@ TypeScript-контракте, в тесте паритета и текстом 
   Разойтись они не могут по построению.
 - `SCHEMA_VERSION = 1` объявлена один раз и попадает и в TypeScript, и в JSON
   Schema, и в интерфейс.
-- `cargo run -p alice-contract --bin generate` пишет
+- `cargo run -p ixi-contract --bin generate` пишет
   `apps/electron/src/core-contract.ts` и `docs/contract/schema.json`. Флаг
   `--check` ничего не пишет и падает при расхождении — это шаг CI.
-- `crates/alice-contract/tests/doc_lint.rs` сверяет сгенерированные файлы,
+- `crates/ixi-contract/tests/doc_lint.rs` сверяет сгенерированные файлы,
   белый список Electron в обе стороны, число команд в `docs/IMPLEMENTATION.md`
   и в тесте паритета, версию схемы, **состав таблицы команд §3** (каждая
   команда реестра названа в тексте), **число крейтов** (против `members` в
   `Cargo.toml`) и **версию схемы памяти** (против `SCHEMA_VERSION` в
-  `alice-memory`). Числа-дубли больше не остаются в покое: расхождение
+  `ixi-memory`). Числа-дубли больше не остаются в покое: расхождение
   ломает CI, а не всплывает через полгода.
-- `crates/alice-contract/tests/invariants.rs` читает `cargo metadata` и
+- `crates/ixi-contract/tests/invariants.rs` читает `cargo metadata` и
   проверяет: слои зависимостей идут только вниз, циклов нет (обход в глубину),
-  `alice-contract` — лист, `unsafe` только в `alice-platform` (ADR-0008),
-  SQLite только в `alice-memory` и `alice-events`.
+  `ixi-contract` — лист, `unsafe` только в `ixi-platform` (ADR-0008),
+  SQLite только в `ixi-memory` и `ixi-events`.
 - Диспетчер сверяется с реестром тестами по исходнику `dispatch.rs`:
   `every_registry_command_is_handled`, `no_command_is_handled_outside_the_registry`,
   `command_arguments_match_the_registry` (наличие аргумента и его
@@ -142,39 +142,39 @@ TypeScript-контракте, в тесте паритета и текстом 
 
 ### 4.1. Electron-оболочка
 
-Ядро вынесено в независимый крейт `alice-desktop-core` и отдельный процесс
-`alice-core-daemon`; Electron не запускает Rust внутри себя.
+Ядро вынесено в независимый крейт `ixi-desktop-core` и отдельный процесс
+`ixi-core-daemon`; Electron не запускает Rust внутри себя.
 
-- `crates/alice-desktop-core` — состояние `Desktop`, снимки, голос, память,
+- `crates/ixi-desktop-core` — состояние `Desktop`, снимки, голос, память,
   Sentinel, обучение, медиа и погода; 54 команды, аргументы `camelCase`.
 - `apps/core-daemon` — JSON-RPC 2.0 поверх stdio: одна строка — запрос, одна
   строка — ответ; в stdout только протокол, диагностика в stderr. Запросы
   выполняются параллельно; при закрытии stdin ядро дожидается ответов и
   выходит. Методы `core_status` и `core_shutdown` — служебные. Журнал ядра
-  направляется в stderr явно (`alice_core::logging::set_console(Console::Stderr)`):
+  направляется в stderr явно (`ixi_core::logging::set_console(Console::Stderr)`):
   иначе консольный слой tracing писал в stdout и его строки попадали в протокол.
 - `apps/electron` — main + sandbox-preload; `main.ts` держит процесс ядра,
-  `preload` отдаёт только `window.alice` (`invoke`, `coreStatus`, `version`).
+  `preload` отдаёт только `window.ixi` (`invoke`, `coreStatus`, `version`).
 - окно 1600×1000 (мин. 1100×700), тёмный фон, `contextIsolation`, `sandbox`,
   `nodeIntegration=false`, `webviewTag=false`, меню убрано;
-- `ui/dist` раздаётся по схеме `alice://app/`; CSP ставится заголовком на каждый
+- `ui/dist` раздаётся по схеме `ixi://app/`; CSP ставится заголовком на каждый
   ответ, `file://` не используется;
-- IPC: `alice:invoke` проверяет имя команды по белому списку (51) и отклоняет
+- IPC: `ixi:invoke` проверяет имя команды по белому списку (51) и отклоняет
   неизвестную; ответ — `{ok:true,value}` / `{ok:false,error}`, поэтому renderer
   получает чистый текст ошибки;
 - навигация и новые окна запрещены, браузерные разрешения (микрофон, камера,
   уведомления) отклоняются: голос и захват экрана живут в Rust;
 - клиент ядра (`apps/electron/src/core.ts`) ищет бинарник в
-  `ALICE_CORE_BIN`, `resources/core` (упакованная сборка), `target/release`,
+  `IXI_CORE_BIN`, `resources/core` (упакованная сборка), `target/release`,
   `target/debug`; при отсутствии — честный статус `unavailable` с командой
   сборки, без фиктивных данных;
 - трей (`tray.ts`): открыть/свернуть окно, состояние ядра, подпись горячей
   клавиши, выход; иконка — фирменный «глаз» из `scripts/make_icon.py`
-  (`assets/alice.ico`), она же у окна (`APP_ICON`) и в установщике; отсутствие
+  (`assets/ixi.ico`), она же у окна (`APP_ICON`) и в установщике; отсутствие
   иконки = отсутствие трея, без заглушки;
 - глобальная клавиша (`shortcuts.ts`): `Ctrl+Alt+A` показывает/скрывает окно
   (голосовая `Ctrl+Alt+Space` остаётся за Rust-ядром); переопределяется
-  `ALICE_TOGGLE_SHORTCUT`; занятое сочетание честно показывается как
+  `IXI_TOGGLE_SHORTCUT`; занятое сочетание честно показывается как
   «недоступно», а не молча игнорируется;
 - уведомления (`notifications.ts`): системное уведомление только по реальному
   событию — падение процесса ядра; `Notification.isSupported()` проверяется;
@@ -219,7 +219,7 @@ npm --prefix apps/electron run start    # собирает daemon и запус�
 npm --prefix apps/electron run smoke    # без показа окна
 ```
 
-Dev-режим: `ALICE_DEV_URL=http://127.0.0.1:1420` при запущенном
+Dev-режим: `IXI_DEV_URL=http://127.0.0.1:1420` при запущенном
 `npm --prefix ui run dev`; CSP dev-режима разрешает только локальный HMR.
 В сети с закрытым GitHub бинарник Electron ставится через
 `ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/`.
@@ -233,7 +233,7 @@ Dev-режим: `ALICE_DEV_URL=http://127.0.0.1:1420` при запущенно�
 
 **Требования.** Windows 10/11 x64; Rust ≥ 1.77 и MSVC Build Tools; Node.js ≥ 20;
 Python 3 в `PATH` (воркеры UIA/TTS; `fetch_runtime.ps1 -Check` проверяет его и
-пакеты); ≈ 20 ГБ на `%LOCALAPPDATA%\ALICE\runtime` (модели, TTS, Vosk,
+пакеты); ≈ 20 ГБ на `%LOCALAPPDATA%\IXI\runtime` (модели, TTS, Vosk,
 Tesseract, llama.cpp).
 
 **Первичная установка зависимостей.**
@@ -252,15 +252,15 @@ powershell -ExecutionPolicy Bypass -File scripts\fetch_runtime.ps1   # если 
 
 ```powershell
 npm --prefix ui run build                  # ui/dist — общий renderer
-cargo build --release -p alice-core-daemon # быстрый старт; debug тоже подходит
+cargo build --release -p ixi-core-daemon # быстрый старт; debug тоже подходит
 npm --prefix apps/electron run build       # main/preload в apps/electron/dist
 npm --prefix apps/electron run start       # собирает debug-daemon и открывает окно
 npm --prefix apps/electron run smoke       # проверка без показа окна, EXIT=0
 ```
 
 `run start`/`run smoke` сами собирают daemon (debug). Release-бинарник
-`target\release\alice-core-daemon.exe` клиент находит раньше debug. Dev-режим:
-`ALICE_DEV_URL=http://127.0.0.1:1420` при запущенном `npm --prefix ui run dev`;
+`target\release\ixi-core-daemon.exe` клиент находит раньше debug. Dev-режим:
+`IXI_DEV_URL=http://127.0.0.1:1420` при запущенном `npm --prefix ui run dev`;
 CSP dev-режима разрешает только локальный HMR.
 
 **Откат на pre-Electron-версию (до финальной приёмки).** Откат — через тег, а
@@ -270,51 +270,51 @@ CSP dev-режима разрешает только локальный HMR.
 git switch --detach pre-electron-0.12.0
 npm --prefix ui install
 npm --prefix ui run build
-cargo run -p alice-desktop
+cargo run -p ixi-desktop
 git switch main                            # вернуться после проверки
 ```
 
 Тег `pre-electron-0.12.0` хранит полную Tauri-сборку (до удаления легаси-UI);
 Electron использует тот же `ui/dist` и те же данные
-(`%LOCALAPPDATA%\ALICE\config\alice.toml` и память), поэтому данные не теряются.
+(`%LOCALAPPDATA%\IXI\config\ixi.toml` и память), поэтому данные не теряются.
 
 **Переменные окружения.**
 
 | Переменная | Назначение |
 |---|---|
-| `ALICE_CORE_BIN` | явный путь к `alice-core-daemon.exe` (иначе поиск в `resources/core`, `target/release`, `target/debug`) |
-| `ALICE_DEV_URL` | URL Vite dev-сервера вместо `alice://app/` |
-| `ALICE_TOGGLE_SHORTCUT` | сочетание показа/скрытия окна, по умолчанию `Control+Alt+A` |
-| `ALICE_MODEL_DIR` | каталог модели для llama.cpp |
-| `ALICE_PYTHON` | Python для воркеров UIA/TTS (по умолчанию `python` из PATH) |
-| `ALICE_UIA_WORKER` | путь к `uia_worker.py` вместо встроенной копии |
-| `ALICE_GITHUB_TOKEN` | GitHub-токен для проверки обновлений (иначе `gh auth token`) |
-| `ALICE_LLM_SPEC_DRAFT` | `1` — включить speculative decoding (по умолчанию выключен) |
-| `ALICE_UPDATE_PUBLIC_KEY` | публичный ключ minisign, вшиваемый при сборке (см. §10.5) |
+| `IXI_CORE_BIN` | явный путь к `ixi-core-daemon.exe` (иначе поиск в `resources/core`, `target/release`, `target/debug`) |
+| `IXI_DEV_URL` | URL Vite dev-сервера вместо `ixi://app/` |
+| `IXI_TOGGLE_SHORTCUT` | сочетание показа/скрытия окна, по умолчанию `Control+Alt+A` |
+| `IXI_MODEL_DIR` | каталог модели для llama.cpp |
+| `IXI_PYTHON` | Python для воркеров UIA/TTS (по умолчанию `python` из PATH) |
+| `IXI_UIA_WORKER` | путь к `uia_worker.py` вместо встроенной копии |
+| `IXI_GITHUB_TOKEN` | GitHub-токен для проверки обновлений (иначе `gh auth token`) |
+| `IXI_LLM_SPEC_DRAFT` | `1` — включить speculative decoding (по умолчанию выключен) |
+| `IXI_UPDATE_PUBLIC_KEY` | публичный ключ minisign, вшиваемый при сборке (см. §10.5) |
 | `RUST_LOG` | фильтр журнала (`info`, `debug`, `trace`, …) |
 | `LOCALAPPDATA` | подмена каталога данных для тестов/изоляции |
 
 **Диагностика и восстановление.**
 
 - Ядро не подключено: окно показывает честный статус, `smoke` — ошибку. Собрать
-  `alice-core-daemon`, проверить `ALICE_CORE_BIN` и что бинарник не заблокирован
+  `ixi-core-daemon`, проверить `IXI_CORE_BIN` и что бинарник не заблокирован
   антивирусом.
 - Пустое окно: пересобрать `ui/dist` (`npm --prefix ui run build`) и
   `apps/electron/dist` (`npm --prefix apps/electron run build`); проверить, что
   `index.html` существует.
-- Зависшие процессы: `Get-Process electron,alice-core-daemon,alice-desktop`.
+- Зависшие процессы: `Get-Process electron,ixi-core-daemon,ixi-desktop`.
   Ядро завершается само при закрытии stdin; после `Stop-Process` осиротевших
-  `alice-core-daemon` быть не должно (проверено в smoke).
+  `ixi-core-daemon` быть не должно (проверено в smoke).
 - Журнал ядра: stderr процесса (в Electron — последняя строка ошибки) и файл
-  `logs\alice.log.<дата>` относительно рабочего каталога ядра. При запуске из
-  корня репозитория это `logs\alice.log.YYYY-MM-DD` (проверено: файлы
+  `logs\ixi.log.<дата>` относительно рабочего каталога ядра. При запуске из
+  корня репозитория это `logs\ixi.log.YYYY-MM-DD` (проверено: файлы
   2026-10-19/20/22); `RUST_LOG=debug` повышает подробность.
-- Память: `%LOCALAPPDATA%\ALICE\memory.sqlite`; согласованные копии —
-  `%LOCALAPPDATA%\ALICE\memory.sqlite.backups\memory-<мс>.sqlite` (создаются
+- Память: `%LOCALAPPDATA%\IXI\memory.sqlite`; согласованные копии —
+  `%LOCALAPPDATA%\IXI\memory.sqlite.backups\memory-<мс>.sqlite` (создаются
   импортом/очисткой, хранится ограниченное число). Восстановление — закрыть
   приложение, сохранить текущий файл, заменить `memory.sqlite` копией.
-- Sentinel: `%LOCALAPPDATA%\ALICE\runtime\sentinel\sentinel.db`.
-- Настройки: `%LOCALAPPDATA%\ALICE\config\alice.toml`, `ui-state.txt`. Копия
+- Sentinel: `%LOCALAPPDATA%\IXI\runtime\sentinel\sentinel.db`.
+- Настройки: `%LOCALAPPDATA%\IXI\config\ixi.toml`, `ui-state.txt`. Копия
   каталога `config` и `memory.sqlite*` — достаточный бэкап пользовательских
   данных; `runtime` (модели) можно не копировать, он восстанавливается скриптом.
 
@@ -323,7 +323,7 @@ Electron использует тот же `ui/dist` и те же данные
 ```powershell
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --offline -- -D warnings
-cargo test -p alice-core-daemon --test parity
+cargo test -p ixi-core-daemon --test parity
 cargo test --workspace --offline
 npm --prefix ui run build
 npm --prefix ui run test
@@ -331,7 +331,7 @@ npm --prefix apps/electron run smoke
 ```
 
 Ожидаемый smoke: `"smoke":"ok"`, ядро `ready`, `walk.failures: []`, 20
-открытых страниц. Установщик пока легаси (`scripts\alice.iss`, egui 0.7.0);
+открытых страниц. Установщик пока легаси (`scripts\ixi.iss`, egui 0.7.0);
 упаковка daemon и Electron — этап 14. Linux не проверялся.
 
 ### 4.3. Интерфейс и оформление (этап 18)
@@ -339,7 +339,7 @@ npm --prefix apps/electron run smoke
 - Токены — `ui/src/styles/tokens.css`; тема применяется data-атрибутами на
   `<html>`: `data-motion`, `data-glow`, `data-transparency`, `data-density`,
   `data-accent`. Значения по умолчанию — в `tokens.css`, ручные — в
-  `localStorage` под ключом `alice.ui.preferences.v1`.
+  `localStorage` под ключом `ixi.ui.preferences.v1`.
 - «Настройки» → «Интерфейс»: анимация (как в системе / полная / без), свечение,
   прозрачность, плотность, акцент и частота телеметрии 1/2/5 с. Изменения
   применяются сразу; «как в системе» учитывает `prefers-reduced-motion`.
@@ -354,13 +354,13 @@ npm --prefix apps/electron run smoke
 - Ограничение: эталонный скриншот референса в репозитории отсутствует;
   визуальное сравнение и DPI 100/125/150 % — на приёмку. Снимки
   `docs/audit/screenshots/stage18-*.png` сняты в headless Chrome с подменённым
-  `window.alice`: они проверяют компоновку, но не являются живым прогоном ядра.
+  `window.ixi`: они проверяют компоновку, но не являются живым прогоном ядра.
 
 ## 5. Голос
 
 ### 5.1. Ввод
 
-1. `alice-voice` открывает winmm `waveIn`: 16 кГц, моно, 16 бит, 8 буферов по
+1. `ixi-voice` открывает winmm `waveIn`: 16 кГц, моно, 16 бит, 8 буферов по
    50 мс, событийный режим.
 2. VAD: порог = max(абсолютный RMS 250, шум × 3); речь ≥ 200 мс, тишина 400 мс,
    предыстория 500 мс.
@@ -378,46 +378,46 @@ npm --prefix apps/electron run smoke
 
 ```
 React «Голос» → Electron IPC (synthesize_speech)
-  → alice-desktop-core
-  → alice_platform QwenSpeechService
+  → ixi-desktop-core
+  → ixi_platform QwenSpeechService
   → services/voice/qwen_worker.py (venv qwen3tts, CUDA)
   → WAV (base64 / файл) → воспроизведение
 ```
 
 - Модель: `Qwen3-TTS-12Hz-1.7B-Base`, `tts_model_type="base"`.
-- Референс: `%LOCALAPPDATA%\ALICE\runtime\qwen3tts\voice-clone\reference.wav`
+- Референс: `%LOCALAPPDATA%\IXI\runtime\qwen3tts\voice-clone\reference.wav`
   (5–20 с чистой речи) + `reference.txt` (точный транскрипт).
 - ICL (`x_vector_only=false`) использует тембр и манеру; x-vector — только
   эмбеддинг говорящего.
 - Кэш промпта говорящего — в воркере; кэш WAV — по отпечатку модели, референса
   (путь + размер + mtime), x-vector, языку, temperature, лимиту токенов,
-  громкости, `ALICE_QWEN3_MAX_CHARS`, метке пути (`fast`/`lib`) и тексту.
+  громкости, `IXI_QWEN3_MAX_CHARS`, метке пути (`fast`/`lib`) и тексту.
 - Чанкинг — только для текста длиннее 240 символов.
 - Быстрый цикл `services/voice/qwen3tts_fast.py` (по умолчанию включён,
-  `ALICE_QWEN3_FAST=0` — библиотечный путь): статический KV-кэш + CUDA Graphs
+  `IXI_QWEN3_FAST=0` — библиотечный путь): статический KV-кэш + CUDA Graphs
   на шаге talker и предсказателя кодеков. Голос не меняется — только способ
   исполнения. Графы снимаются при загрузке модели; при ошибке захвата воркер
   откатывается на библиотечный путь и сообщает событием `fast_path`.
-- VRAM-бюджет: `ALICE_QWEN3_VRAM_GB=8.0`; фактический пик 4,66–4,76 ГБ.
+- VRAM-бюджет: `IXI_QWEN3_VRAM_GB=8.0`; фактический пик 4,66–4,76 ГБ.
 - Отмена: `taskkill /PID … /T /F`; CUDA-инференс иначе не прервать.
 - Нет Base-модели/референса — явная ошибка; резервного голоса нет (D6).
 
 ### 5.3. Настройки и окружение
 
-`%LOCALAPPDATA%\ALICE\ui-state.txt`: `voice_language`, `voice_clone_reference`,
+`%LOCALAPPDATA%\IXI\ui-state.txt`: `voice_language`, `voice_clone_reference`,
 `voice_clone_text`, `voice_clone_x_vector`, `volume`, `voice`, `speed`, `pitch`.
 `speed`/`pitch` влияют только на границы фраз; Qwen их не применяет.
 
-Переменные: `ALICE_QWEN3_TTS_CLONE`, `ALICE_QWEN3_TTS`, `ALICE_QWEN_PYTHON`,
-`ALICE_QWEN3_VRAM_GB`, `ALICE_QWEN3_CACHE`, `ALICE_QWEN3_MAX_CHARS`,
-`ALICE_QWEN3_DISABLE`, `ALICE_QWEN3_DEBUG`, `ALICE_VOSK_LIB`,
-`ALICE_VOSK_MODEL`, `ALICE_PYTHON`, `ALICE_DATA_DIR`.
+Переменные: `IXI_QWEN3_TTS_CLONE`, `IXI_QWEN3_TTS`, `IXI_QWEN_PYTHON`,
+`IXI_QWEN3_VRAM_GB`, `IXI_QWEN3_CACHE`, `IXI_QWEN3_MAX_CHARS`,
+`IXI_QWEN3_DISABLE`, `IXI_QWEN3_DEBUG`, `IXI_VOSK_LIB`,
+`IXI_VOSK_MODEL`, `IXI_PYTHON`, `IXI_DATA_DIR`.
 
 ## 6. Зрение и автономия
 
 ### 6.1. Снимок
 
-`alice-autonomy::snapshot` собирает:
+`ixi-autonomy::snapshot` собирает:
 
 - мониторы и их геометрию;
 - активное окно и список окон;
@@ -476,7 +476,7 @@ OBSERVE → INTERPRET → PLAN → VALIDATE → EXECUTE → VERIFY → (RECOVER)
 объявляет компенсацию там, где она **точная** (`InputAction::inverse`) —
 прокрутка отменяется противоположной прокруткой, набор текста — удалением
 набранных символов (Backspace по их числу). Клики, перетаскивания и одиночные
-клавиши необратимы честно: декларации «отменить как-нибудь» у ALICE нет.
+клавиши необратимы честно: декларации «отменить как-нибудь» у IXI нет.
 Компенсация выполняется функцией `compensate` — с теми же правилами
 разрешения, что и сам шаг (неподтверждённый откат не выполняется), и с
 проверкой экрана: откат обязан вернуть видимое изменение. Шаг без объявленной
@@ -527,7 +527,7 @@ OBSERVE → INTERPRET → PLAN → VALIDATE → EXECUTE → VERIFY → (RECOVER)
 - Исправления: 7 шагов, активация только без конфликтов, версии не удаляются.
 - Статистика: лапласово сглаживание `(успехи+1)/(наблюдения+2)`.
 - Обслуживание: `RetentionReport`, `prune_older_than`, экспорт/импорт
-  `alice.memory.snapshot.v1` (Merge/Replace).
+  `ixi.memory.snapshot.v1` (Merge/Replace).
 
 ### 7.4. Learning Core
 
@@ -578,7 +578,7 @@ OBSERVE → INTERPRET → PLAN → VALIDATE → EXECUTE → VERIFY → (RECOVER)
 | `normalize` | Канонический `NormalizedObservation`; неизвестный тип — ошибка |
 
 Интеграция в desktop: `runtime/sentinel/sentinel.db`, `integrity.json`,
-манифест для `ui-state.txt` и `config/alice.toml`, событие
+манифест для `ui-state.txt` и `config/ixi.toml`, событие
 `configuration_changed` при нарушениях, `tts_failed` → `module_failed`.
 
 Defender: `sentinel_defender` вызывает PowerShell `Get-MpComputerStatus` в
@@ -595,12 +595,12 @@ Defender: `sentinel_defender` вызывает PowerShell `Get-MpComputerStatus`
 - `ResourceManager`: оценка → минимумы → выбор лёгкой модели → выгрузка →
   запуск → измерение → статистика.
 - `PressureController`: порог 15 % доступной RAM, 3 отказа → cooldown 60 с.
-- Admission control в `synthesize_speech`: лиза `Voice` (`alice-voice`) с
+- Admission control в `synthesize_speech`: лиза `Voice` (`ixi-voice`) с
   приоритетом, а не «бюджет TTS + свободная VRAM (общая − занятая)» и не
   `mark_running`/`mark_stopped`: удержание памяти — через лизу арбитра,
   второй контроллер допуска снят (см. §9).
 - `MetricsLedger`: до 512 точек, категории startup/idle/voice/model/multi-task.
-- `VramArbiter` (`alice-resources/src/arbiter.rs`, Фаза 2): RAII-лизы поверх
+- `VramArbiter` (`ixi-resources/src/arbiter.rs`, Фаза 2): RAII-лизы поверх
   собственных держателей VRAM, отдельно от `external_used` (чужие процессы).
   Приоритеты `Background < Voice < Interactive`; вытесняется только строго
   низший приоритет, порядок — низший приоритет, затем самый старый. Отказ не
@@ -622,7 +622,7 @@ Defender: `sentinel_defender` вызывает PowerShell `Get-MpComputerStatus`
   «лиза есть, процесса ещё нет» закрывается проверкой `is_evicted()`
   сразу после запуска.
 - `arbiter::shared()` — журнал VRAM, общий на процесс. Ёмкость и занятое
-  чужими процессами берутся из снимка системы при первом обращении (ALICE к
+  чужими процессами берутся из снимка системы при первом обращении (IXI к
   этому моменту ничего не загрузила, поэтому `used_vram` целиком чужой).
   Возвращается `&'static`: лиза занимает арбитра, значит он обязан жить дольше
   любого держателя.
@@ -636,10 +636,24 @@ Defender: `sentinel_defender` вызывает PowerShell `Get-MpComputerStatus`
   поэтому `decide_launch` проверяет только RAM, профиль и диск, а VRAM целиком
   у арбитра. До этого «свободно» считалось дважды и по-разному — диспетчер не
   знал про резерв под синтез речи, а `plan_offload` знал.
+- **Бюджет VRAM считает арбитр, а не драйвер.** `plan_offload` больше не
+  вычитает резерв под синтез речи из «свободно по драйверу»: когда модель
+  синтеза резидентна, драйвер её уже видит, и резерв вычитался второй раз —
+  на эталонной машине 9B получала ≈0,8 ГиБ вместо ≈5,6 ГиБ и уходила на CPU.
+  Теперь бюджет даёт `local::vram_budget`: `arbiter.available_for(снимок
+  драйвера)` — ёмкость минус всё занятое минус лизы на стадии прогрева
+  (резидентные в снимке уже есть), и сверху резерв под синтез — но только если
+  лизы синтеза ещё нет. Вклад синтеза учитывается ровно один раз в любом
+  состоянии, поэтому цифра не зависит от того, загрузился голос или нет.
+  `plan_offload` на этом остаётся чистой функцией: получает готовый бюджет и
+  раскладывает модель по слоям. Тот же дефект был и в `routing::Router::plan`
+  (свой арбитр + снимок драйвера + лиза «tts») — исправлен тем же правилом:
+  своя резидентная память вычитается из снимка драйвера, чтобы не считаться
+  дважды.
 
 ### 9.1. KV-кэш: тип квантования и оценка VRAM (Фаза 2)
 
-`alice-ai/src/kv_cache.rs` — политика типа KV-кэша и арифметика памяти.
+`ixi-ai/src/kv_cache.rs` — политика типа KV-кэша и арифметика памяти.
 
 - Типы: `f16` (64 Б на 32 элемента), `q8_0` (34 Б), `q4_0` (18 Б). Размеры
   блоков — из `ggml-common.h` (`block_q8_0` = `ggml_half` + `QK8_0`,
@@ -651,7 +665,7 @@ Defender: `sentinel_defender` вызывает PowerShell `Get-MpComputerStatus`
 - Оценка: `2 × слоёв × row_bytes(kv_heads × head_dim) × контекст`. Сверена с
   внешним замером Qwen3-8B на 32k: 4,50 / 2,39 / 1,27 ГиБ — совпадение до
   второго знака.
-- Политика: `ALICE_LLM_KV_CACHE` (строгий разбор, неизвестное значение —
+- Политика: `IXI_LLM_KV_CACHE` (строгий разбор, неизвестное значение —
   ошибка) → `q8_0` для моделей от 7 млрд → `f16`. `q4_0` только явно.
 - Три ограничения llama.cpp, которые политика соблюдает: квантованный V-кэш
   требует `--flash-attn on`; `head_dim` должен делиться на 32 (иначе явная
@@ -663,11 +677,11 @@ Defender: `sentinel_defender` вызывает PowerShell `Get-MpComputerStatus`
 - Проверка вживую — `services/voice/bench_kv_cache.py`: сверяет
   `KV buffer size = N MiB` из лога llama-server с аналитической оценкой и
   печатает расхождение в процентах. Без запуска модели оценку показывает
-  `cargo run -p alice-ai --example gguf_probe -- --context 4096 <файл.gguf>`.
+  `cargo run -p ixi-ai --example gguf_probe -- --context 4096 <файл.gguf>`.
 
 ### 9.2. Маршрутизация запроса между моделями (Фаза 2)
 
-`alice-ai/src/routing.rs` — когда короткую реплику обслуживает малая модель,
+`ixi-ai/src/routing.rs` — когда короткую реплику обслуживает малая модель,
 а когда основная.
 
 - `Tier` — два значения (`Main` / `Fast`): в автономном режиме ровно два
@@ -691,14 +705,14 @@ Defender: `sentinel_defender` вызывает PowerShell `Get-MpComputerStatus`
   из отказа арбитра.
 - `Router::decide` — сначала сложность, потом доступность. Холодная малая
   модель по умолчанию не используется: одна загрузка дороже экономии одного
-  хода. `ALICE_AI_ROUTING`: `off` / `auto` (по умолчанию) / `warm`.
-- Классификация вынесена из `alice-runtime` (там она была приватной
-  функцией с двумя списками слов без тестов) в `alice-ai`; runtime оставляет
+  хода. `IXI_AI_ROUTING`: `off` / `auto` (по умолчанию) / `warm`.
+- Классификация вынесена из `ixi-runtime` (там она была приватной
+  функцией с двумя списками слов без тестов) в `ixi-ai`; runtime оставляет
   только отображение в имя профиля ресурсов. Профилей было четыре имени на
   три исхода, а `Balanced` и `Performance` дают одну и ту же модель — третье
   имя убрано, потому что смена подписи без смены модели перезапускала сервер.
 - **Резидентность сравнивается по модели, а не по подписи профиля.**
-  `alice-runtime::Resident` хранит поднятую модель и список профилей,
+  `ixi-runtime::Resident` хранит поднятую модель и список профилей,
   выбирающих её же. Список считается один раз при подъёме модели — тем же
   снимком ресурсов, по которому выбрана сама модель — сравнением
   `selection.chosen.id` каждого профиля с идентификатором поднятой модели.
@@ -707,7 +721,7 @@ Defender: `sentinel_defender` вызывает PowerShell `Get-MpComputerStatus`
   вторым сигналом осталась вытесненная лиза (`is_evicted`): вытесненную модель
   переиспользовать нельзя.
 - **Честно о границе:** сам `routing::Router` (планировщик с двумя воротами) в
-  runtime **не подключён** — он живёт в `alice-ai`, покрыт тестами и используется
+  runtime **не подключён** — он живёт в `ixi-ai`, покрыт тестами и используется
   в `route_probe`. Runtime спрашивает только первое ворота (сложность) и
   работает с одним резидентным слотом. Вторые ворота (малая модель резидентна?)
   в рантайме не спрашиваются, поэтому при чередовании простой и сложной реплики
@@ -716,12 +730,12 @@ Defender: `sentinel_defender` вызывает PowerShell `Get-MpComputerStatus`
 - Замер скорости (не качества) — `services/voice/bench_routing.py`: холодный
   старт малой модели, TTFT и точка окупаемости в репликах. Без запуска
   моделей решение показывает
-  `cargo run -p alice-ai --example route_probe` — режим, причина и куда уйдут
+  `cargo run -p ixi-ai --example route_probe` — режим, причина и куда уйдут
   конкретные реплики.
 
 ### 9.3. Выбор модели: профиль, точное имя, готовый снимок (Фаза 2)
 
-`alice-ai/src/selection.rs` — какая модель отвечает.
+`ixi-ai/src/selection.rs` — какая модель отвечает.
 
 - `select_available` — выбор по профилю: `Eco`/`Adaptive` дают самую лёгкую
   подходящую модель, `Balanced`/`Performance` — самую крупную. Отказ — не
@@ -746,11 +760,11 @@ Defender: `sentinel_defender` вызывает PowerShell `Get-MpComputerStatus`
 ### 9.4. Голосовая модель: 4B, а не профиль (Фаза 2)
 
 `Runtime::ask_voice_with` поднимает **заданную** модель, а не профиль:
-`alice_ai::VOICE_MODEL_ID` = Qwen3-4B-Instruct-2507 (3,0 ГиБ VRAM).
+`ixi_ai::VOICE_MODEL_ID` = Qwen3-4B-Instruct-2507 (3,0 ГиБ VRAM).
 
 - **Почему не профиль.** Профиль выбирает модель по доступной памяти: самую
   лёгкую или самую крупную. Для голоса модель задана требованием — поместиться
-  рядом с синтезом речи, — и профиль выразить это не может. В `alice-runtime`
+  рядом с синтезом речи, — и профиль выразить это не может. В `ixi-runtime`
   для этого заведён `Target`: `Profile(Profile)` (модель выбирает профиль) и
   `Exact(&'static str)` (модель названа явно).
 - **Почему именно 4B.** Синтез речи занимает ≈4,8 ГиБ. 9B (6,2 ГиБ) рядом с ним
@@ -776,7 +790,7 @@ Defender: `sentinel_defender` вызывает PowerShell `Get-MpComputerStatus`
   голосового хода поднята 4B, и текстовый запрос (профиль `Performance` → 9B)
   перезапустит сервер, а следующий голосовой вернёт 4B. Каждое переключение
   стоит загрузки модели с диска. Общий слот на две резидентные модели — это
-  подключение `alice_ai::routing::Router`, отдельная задача.
+  подключение `ixi_ai::routing::Router`, отдельная задача.
 - **Чего замера нет.** TTFT 963 мс измерен для Qwen3.5-4B (`bench_routing.py`,
   `--fast`), а не для выбранной модели: для Qwen3-4B-Instruct-2507 замеров на
   эталонной машине пока нет. Вывод «4B втрое быстрее 9B» переносится на любую
@@ -785,12 +799,12 @@ Defender: `sentinel_defender` вызывает PowerShell `Get-MpComputerStatus`
 
 ### 9.5. Тяжёлая модель: передача на сложный запрос (Фаза 2, расширение)
 
-`alice_ai::HEAVY_MODEL_ID` = Qwen3.8-27B-UD-Q2_K_XL (9,83 ГиБ, `ModelRole::Handoff`).
+`ixi_ai::HEAVY_MODEL_ID` = Qwen3.8-27B-UD-Q2_K_XL (9,83 ГиБ, `ModelRole::Handoff`).
 Замер на RTX 3060 (см. `docs/MODELS.md`): качество 18/18 задач с точным ответом
 против 16/18 у 9B; по токену медленнее втрое, но на решённую задачу быстрее
 (прогон комплекта 8:49 против 13:11 у зеркала).
 
-- **Механизм.** Классификатор `alice_ai::routing::wants_heavy` — узкое правило
+- **Механизм.** Классификатор `ixi_ai::routing::wants_heavy` — узкое правило
   «маркер многошаговой работы И просьба не короткая» — переводит текстовый
   запрос в `Target::Exact(HEAVY_MODEL_ID)`. Резидентная модель гасится, 27B
   поднимается, первый же обычный запрос возвращает профильную: `serves()`
@@ -827,14 +841,14 @@ Defender: `sentinel_defender` вызывает PowerShell `Get-MpComputerStatus`
   runtime ждал бы конца генерации; журнал отвечает сразу и знает и про модель,
   и про синтез речи.
 - **Имя модели не угадывается.** Держатель называется `llm:<id>`
-  (`alice_ai::llm_owner`), и `system_state` разбирает его обратно
-  (`alice_ai::llm_model_id`). Префикс объявлен в одном месте: иначе формат,
+  (`ixi_ai::llm_owner`), и `system_state` разбирает его обратно
+  (`ixi_ai::llm_model_id`). Префикс объявлен в одном месте: иначе формат,
   который пишет `llama-server`, разошёлся бы с тем, что читает интерфейс.
 - **Единицы.** Журнал считает байтами, снимок отдаёт МиБ. Это то же число,
   что у бюджета TTS (4898 МиБ): «МБ» в десятичном смысле уже приводил к гейту,
   который одобрял загрузку, не помещавшуюся на карту.
 - **Интерфейс.** Страница «Модели» показывает состояние лизы и VRAM модели, а
-  панель «Память видеокарты» — ёмкость, чужие процессы, лизи ALICE, свободное и
+  панель «Память видеокарты» — ёмкость, чужие процессы, лизи IXI, свободное и
   список держателей. Пустой журнал отображается честно: «никто не держит VRAM».
 
 ## 10. Безопасность
@@ -855,12 +869,12 @@ Defender: `sentinel_defender` вызывает PowerShell `Get-MpComputerStatus`
 
 ### 10.1. Окружение дочерних процессов
 
-`alice_platform::env` применяет allowlist к `llama-server`, Python-воркерам
+`ixi_platform::env` применяет allowlist к `llama-server`, Python-воркерам
 (UIA, Vosk, Silero, Qwen3-TTS, web), служебным процессам (Tesseract, Piper,
-PowerShell-синтез, проверка Defender) и инструментам, запускаемым ALICE
+PowerShell-синтез, проверка Defender) и инструментам, запускаемым IXI
 (удалённые операции через `exec`, `winget`, `cargo`/`git`, зарегистрированные
 приложения). Ребёнок получает только системные пути, локаль, временные
-каталоги, переменные GPU, графическую сессию и `PYTHONPATH`; `ALICE_GITHUB_TOKEN`,
+каталоги, переменные GPU, графическую сессию и `PYTHONPATH`; `IXI_GITHUB_TOKEN`,
 ключи провайдеров и прочие секреты в него не попадают. Список разрешённых, а не
 запрещённых: новая переменная с секретом не утечёт по забывчивости.
 
@@ -869,7 +883,7 @@ PowerShell-синтез, проверка Defender) и инструментам,
 
 ### 10.2. Происхождение инструкции (PDP)
 
-`alice_security::Provenance` различает три источника действия: `trusted` (просьба
+`ixi_security::Provenance` различает три источника действия: `trusted` (просьба
 пользователя или правило ядра), `untrusted` (данные извне: снимок экрана,
 страница, файл) и `user_confirmed` (человек подтвердил действие лично).
 
@@ -889,7 +903,7 @@ PowerShell-синтез, проверка Defender) и инструментам,
 
 ### 10.3. Опасные цели ввода
 
-`alice_autonomy::guard` закрывает цели, где ввод приводит к необратимым
+`ixi_autonomy::guard` закрывает цели, где ввод приводит к необратимым
 последствиям: поле пароля, окно терминала или PowerShell, окно повышения
 привилегий (UAC). Правило — deny-by-default: запрет действует, пока его явно не
 отменили настройкой; проверка идёт до действия, модель получает причину и может
@@ -899,7 +913,7 @@ PowerShell-синтез, проверка Defender) и инструментам,
 
 ### 10.4. Подтверждение пользователем
 
-`alice_desktop_core::confirm::Confirmations` — очередь между ядром и
+`ixi_desktop_core::confirm::Confirmations` — очередь между ядром и
 интерфейсом: ядро кладёт запрос, человек отвечает через `permission_pending` /
 `permission_answer`, действие выполняется только после ответа. Очередь
 ограничена по размеру и по времени ожидания (120 с): не ответил — действие не
@@ -908,11 +922,11 @@ PowerShell-синтез, проверка Defender) и инструментам,
 
 ### 10.5. Подписанные обновления
 
-- Манифест `alice-update.json` и подпись `alice-update.json.minisig` —
+- Манифест `ixi-update.json` и подпись `ixi-update.json.minisig` —
   вложения релиза. SHA-256 артефакта берётся из манифеста, а не из
   `digest`/ответа GitHub.
 - Подпись проверяется minisign (Ed25519, режимы `Ed` и `ED`) ключом, вшитым
-  при компиляции: `ALICE_UPDATE_PUBLIC_KEY` — содержимое файла `.pub`
+  при компиляции: `IXI_UPDATE_PUBLIC_KEY` — содержимое файла `.pub`
   (`untrusted comment:` и строка base64). В рантайме ключ не читается, иначе
   подмена переменной окружения отключила бы проверку. Без ключа сборка
   отклоняет установку: «проверить нечем» — не повод доверять.
@@ -926,31 +940,52 @@ PowerShell-синтез, проверка Defender) и инструментам,
 Пример подписи релиза:
 
 ```powershell
-minisign -G -p alice-update.pub -s alice-update.key
-minisign -S -s alice-update.key -m alice-update.json
-# сборка: ALICE_UPDATE_PUBLIC_KEY = содержимое alice-update.pub
+minisign -G -p ixi-update.pub -s ixi-update.key
+minisign -S -s ixi-update.key -m ixi-update.json
+# сборка: IXI_UPDATE_PUBLIC_KEY = содержимое ixi-update.pub
 ```
 
 ## 11. Данные и конфигурация
 
 | Путь | Содержимое |
 |---|---|
-| `%LOCALAPPDATA%\ALICE\memory.sqlite` | Память, статистика, правила, learning |
-| `%LOCALAPPDATA%\ALICE\ui-state.txt` | Настройки интерфейса и голоса |
-| `%LOCALAPPDATA%\ALICE\runtime\` | Модели, `llama-server`, Vosk, Tesseract, Qwen3-TTS |
-| `%LOCALAPPDATA%\ALICE\runtime\sentinel\sentinel.db` | События Sentinel |
-| `%LOCALAPPDATA%\ALICE\runtime\sentinel\integrity.json` | Эталоны целостности |
-| `config/alice.example.toml` | Пример конфигурации |
-| `config/alice.toml` | Пользовательская конфигурация (не перезаписывается установщиком) |
+| `%LOCALAPPDATA%\IXI\memory.sqlite` | Память, статистика, правила, learning |
+| `%LOCALAPPDATA%\IXI\ui-state.txt` | Настройки интерфейса и голоса |
+| `%LOCALAPPDATA%\IXI\runtime\` | Модели, `llama-server`, Vosk, Tesseract, Qwen3-TTS |
+| `%LOCALAPPDATA%\IXI\runtime\sentinel\sentinel.db` | События Sentinel |
+| `%LOCALAPPDATA%\IXI\runtime\sentinel\integrity.json` | Эталоны целостности |
+| `config/ixi.example.toml` | Пример конфигурации |
+| `config/ixi.toml` | Пользовательская конфигурация (не перезаписывается установщиком) |
 
 Слои конфигурации: `default → пользовательская → машинная → настройка модуля`
 (ADR-0007). Секреты — отдельный `secrets.toml`; `AppConfig` структурно не может
 содержать секреты.
 
+**Каталог данных — один на всё.** Путь считает `ixi_platform::data_dir`
+(`crates/ixi-platform/src/data_dir.rs`): `%LOCALAPPDATA%\IXI` на Windows,
+`$XDG_DATA_HOME/ixi` (или `~/.local/share/ixi`) на Linux. До этого путь
+собирали одиннадцать подсистем, и каждая по-своему: одна искала
+`%LOCALAPPDATA%\IXI`, другая — `…\IXI\runtime`, третья складывала строку
+руками. Разночтение всплыло при переименовании проекта: каталог переехал
+вместе с названием, а память и модели остались позади, и приложение начинало
+с нуля, не спрашивая.
+
+**Переезд старого каталога.** Прежний `%LOCALAPPDATA%\ALICE` переносится в
+`IXI` переименованием каталога, а не копированием: моделей там десятки
+гигабайт, копия заняла бы место вдвое и минуты. Выполняется один раз за
+процесс, при первом обращении к каталогу. Правила:
+
+- прежнего каталога нет — переносить нечего (обычное состояние свежей установки);
+- новый каталог уже есть — не трогаем ни тот, ни другой: данные в новом,
+  прежний пользователь удаляет сам;
+- переименование не вышло (файлы держит воркер синтеза) — работаем с прежним
+  каталогом: потеря данных недопустима, неудобный путь допустим. Следующая
+  попытка — при следующем запуске.
+
 ### 11.1. Удалённый провайдер: `[modules.remote]`
 
 Текстовые запросы можно отдать облаку вместо локальной модели: секция
-`[modules.remote]` в `alice.toml` описывает один OpenAI-совместимый endpoint
+`[modules.remote]` в `ixi.toml` описывает один OpenAI-совместимый endpoint
 (`base_url`, `model`), а ключ — секрет `remote_api_key` в `secrets.toml`
 (единственный способ достать его — `CoreRuntime::secret`). Подходят OpenRouter
 (бесплатные модели с суффиксом `:free`), OpenCode Zen, Ollama на другой машине.
@@ -981,9 +1016,9 @@ CI разделён на уровни (`.github/workflows/ci.yml`), потому
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --lib
-cargo test -p alice-contract                       # реестр, doc-lint, инварианты
-cargo run -p alice-contract --bin generate -- --check
-cargo test -p alice-core-daemon --test parity
+cargo test -p ixi-contract                       # реестр, doc-lint, инварианты
+cargo run -p ixi-contract --bin generate -- --check
+cargo test -p ixi-core-daemon --test parity
 npm --prefix ui run build
 npm --prefix ui run test
 npm --prefix apps/electron run typecheck
@@ -992,11 +1027,11 @@ npm --prefix apps/electron run typecheck
 Внешние зависимости отдельных уровней:
 
 ```powershell
-cargo test -p alice-memory --test reliability      # нагрузка
-cargo test -p alice-memory search_benchmark -- --ignored --nocapture
-cargo test -p alice-ai --test ai_criteria          # llama-server + GGUF
-cargo test -p alice-voice --test voice_criteria    # libvosk + модель
-cargo test -p alice-platform --test uia_criteria   # Python + uiautomation
+cargo test -p ixi-memory --test reliability      # нагрузка
+cargo test -p ixi-memory search_benchmark -- --ignored --nocapture
+cargo test -p ixi-ai --test ai_criteria          # llama-server + GGUF
+cargo test -p ixi-voice --test voice_criteria    # libvosk + модель
+cargo test -p ixi-platform --test uia_criteria   # Python + uiautomation
 ```
 
 - Полный `cargo test --workspace` — 949 passed, 0 failed (2026-10-25); запускать
@@ -1004,7 +1039,7 @@ cargo test -p alice-platform --test uia_criteria   # Python + uiautomation
 - `cargo clippy --workspace --all-targets -- -D warnings` зелёный с 2026-10-26
   (до Фазы 1 давал 109 ошибок — см. `docs/PLAN.md`, Фаза 1).
 - Бенчмарк FTS5 и нагрузочный тест `EventStore` помечены `#[ignore]`.
-- `alice-platform network::tests::unreachable_address_is_not_reported_as_connected`
+- `ixi-platform network::tests::unreachable_address_is_not_reported_as_connected`
   недетерминирован из-за прокси/VPN и помечен `#[ignore]`.
 - Python-тесты воркера Qwen3-TTS: 7/7.
 
@@ -1021,6 +1056,6 @@ cargo test -p alice-platform --test uia_criteria   # Python + uiautomation
 - Exact-frame кэш OCR не даёт выигрыша на анимированном рабочем столе.
 - Нейроэмбеддинги не подключены; синонимы hashing-поиском не понимаются.
 - Sentinel не читает журнал Windows/ETW; Defender только отображается.
-- `alice-desktop-core/src/lib.rs` остаётся крупным модулем (состояние + команды).
+- `ixi-desktop-core/src/lib.rs` остаётся крупным модулем (состояние + команды).
 - Установщик собирает легаси egui-версию; упаковка Electron+daemon — этап 14.
 - Linux-адаптеры компилируются, но живого прогона нет.

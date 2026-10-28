@@ -4,7 +4,7 @@ import type { CommandResult } from "../lib/types";
 
 export interface ChatMessage {
   id: number;
-  role: "user" | "alice" | "system";
+  role: "user" | "ixi" | "system";
   text: string;
   actions: string[];
   error: boolean;
@@ -70,7 +70,7 @@ export function useChat(onAnswer?: (text: string) => void): ChatState {
         const result = await bridge.sendCommand(clean, voice);
         setLastResult(result);
         push({
-          role: result.ok ? "alice" : "system",
+          role: result.ok ? "ixi" : "system",
           text: result.ok ? result.text : (result.error ?? "Команда не выполнена"),
           actions: result.actions,
           error: !result.ok,

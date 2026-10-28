@@ -46,7 +46,7 @@ const DOMAIN_LABELS: Record<
   },
   notes: {
     title: "Заметки",
-    description: "Текстовые записи в памяти A.L.I.C.E.",
+    description: "Текстовые записи в памяти IXI",
   },
   rules: {
     title: "Правила",
@@ -490,7 +490,7 @@ export function MemoryPage({
   return (
     <div className="stack">
       <Panel
-        title="Память A.L.I.C.E."
+        title="Память IXI"
         icon={<Brain size={16} />}
         aside={<StatusPill status={memory?.status ?? "initializing"} compact />}
       >
@@ -823,7 +823,7 @@ export function MemoryPage({
             <span>
               {filters.query || filters.category
                 ? "Под текущий фильтр ничего не подходит. Сбросьте поиск или измените категорию."
-                : "Долговременная память пока пуста. Добавьте запись или дайте A.L.I.C.E. задачу."}
+                : "Долговременная память пока пуста. Добавьте запись или дайте IXI задачу."}
             </span>
           </div>
         )}
@@ -851,7 +851,7 @@ export function MemoryPage({
             </li>
           </ul>
           <p className="note">
-            В таблице только реальные домены alice-memory. Отключение домена
+            В таблице только реальные домены ixi-memory. Отключение домена
             останавливает новые записи, но не удаляет существующие; удаление
             записи необратимо.
           </p>
@@ -873,7 +873,7 @@ export function MemoryPage({
             </li>
             <li>
               <span>Источник</span>
-              <strong>alice-memory</strong>
+              <strong>ixi-memory</strong>
             </li>
           </ul>
           <p className="note">
@@ -970,7 +970,7 @@ export function MemoryPage({
                 value={importJson}
                 onChange={(event) => setImportJson(event.target.value)}
                 rows={4}
-                placeholder="Или вставьте JSON снимка alice.memory.snapshot.v1"
+                placeholder="Или вставьте JSON снимка ixi.memory.snapshot.v1"
                 aria-label="JSON для импорта"
               />
               <label className="memory-check">
@@ -1110,7 +1110,7 @@ export function MemoryPage({
       </div>
 
       <p className="note memory-foot">
-        <HardDrive size={14} /> База: %LOCALAPPDATA%\ALICE\memory.sqlite
+        <HardDrive size={14} /> База: %LOCALAPPDATA%\IXI\memory.sqlite
       </p>
     </div>
   );

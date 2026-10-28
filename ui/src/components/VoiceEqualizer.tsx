@@ -9,7 +9,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 import type { VoiceController } from "../hooks/useVoice";
 
-type Source = "idle" | "user" | "alice";
+type Source = "idle" | "user" | "ixi";
 type Tone = Source | "error";
 
 interface VoiceEqualizerProps {
@@ -21,7 +21,7 @@ interface VoiceEqualizerProps {
  * Эквалайзер под командной строкой.
  *
  * Полосы строятся по реальному спектру: cyan — микрофон пользователя,
- * violet — воспроизводимый WAV A.L.I.C.E. В тишине остаётся спокойная
+ * violet — воспроизводимый WAV IXI В тишине остаётся спокойная
  * декоративная линия, а не «танец под музыку», которого нет.
  */
 export function VoiceEqualizer({ voice, compact = false }: VoiceEqualizerProps) {
@@ -40,18 +40,18 @@ export function VoiceEqualizer({ voice, compact = false }: VoiceEqualizerProps) 
     }
 
     const micAnalyser = voice.micAnalyser;
-    const aliceAnalyser = voice.aliceAnalyser;
+    const ixiAnalyser = voice.ixiAnalyser;
     const micTime: Uint8Array<ArrayBuffer> | null = micAnalyser
       ? new Uint8Array(new ArrayBuffer(micAnalyser.fftSize))
       : null;
-    const aliceTime: Uint8Array<ArrayBuffer> | null = aliceAnalyser
-      ? new Uint8Array(new ArrayBuffer(aliceAnalyser.fftSize))
+    const ixiTime: Uint8Array<ArrayBuffer> | null = ixiAnalyser
+      ? new Uint8Array(new ArrayBuffer(ixiAnalyser.fftSize))
       : null;
     const micFrequency: Uint8Array<ArrayBuffer> | null = micAnalyser
       ? new Uint8Array(new ArrayBuffer(micAnalyser.frequencyBinCount))
       : null;
-    const aliceFrequency: Uint8Array<ArrayBuffer> | null = aliceAnalyser
-      ? new Uint8Array(new ArrayBuffer(aliceAnalyser.frequencyBinCount))
+    const ixiFrequency: Uint8Array<ArrayBuffer> | null = ixiAnalyser
+      ? new Uint8Array(new ArrayBuffer(ixiAnalyser.frequencyBinCount))
       : null;
 
     let width = 1;
@@ -76,15 +76,15 @@ export function VoiceEqualizer({ voice, compact = false }: VoiceEqualizerProps) 
 
     const draw = (now: number) => {
       const micLevel = rms(micAnalyser, micTime);
-      const aliceLevel = rms(aliceAnalyser, aliceTime);
+      const ixiLevel = rms(ixiAnalyser, ixiTime);
 
       let next: Source = "idle";
-      if (aliceAnalyser && aliceLevel > 0.012) {
-        next = "alice";
+      if (ixiAnalyser && ixiLevel > 0.012) {
+        next = "ixi";
       } else if (micAnalyser && micLevel > 0.012) {
         next = "user";
-      } else if (sourceRef.current === "alice" && aliceLevel > 0.005) {
-        next = "alice";
+      } else if (sourceRef.current === "ixi" && ixiLevel > 0.005) {
+        next = "ixi";
       } else if (sourceRef.current === "user" && micLevel > 0.005) {
         next = "user";
       }
@@ -96,13 +96,13 @@ export function VoiceEqualizer({ voice, compact = false }: VoiceEqualizerProps) 
       context.clearRect(0, 0, width, height);
       const barWidth = Math.max(2, (width - gap * (bars - 1)) / bars);
       const mid = height / 2;
-      const data = next === "alice" ? aliceFrequency : micFrequency;
+      const data = next === "ixi" ? ixiFrequency : micFrequency;
       const gradient = context.createLinearGradient(0, 0, 0, height);
       if (next === "user") {
         gradient.addColorStop(0, "#67e8f9");
         gradient.addColorStop(0.55, "#38bdf8");
         gradient.addColorStop(1, "#0ea5e9");
-      } else if (next === "alice") {
+      } else if (next === "ixi") {
         gradient.addColorStop(0, "#ddd6fe");
         gradient.addColorStop(0.5, "#a78bfa");
         gradient.addColorStop(1, "#7c3aed");
@@ -138,13 +138,13 @@ export function VoiceEqualizer({ voice, compact = false }: VoiceEqualizerProps) 
       cancelAnimationFrame(frame);
       observer.disconnect();
     };
-  }, [voice.micAnalyser, voice.aliceAnalyser]);
+  }, [voice.micAnalyser, voice.ixiAnalyser]);
 
   const tone = resolveTone(voice, source);
   const label = resolveLabel(voice, source);
   const detail = resolveDetail(voice, source);
   const busy =
-    voice.aliceState === "synthesizing" || voice.aliceState === "speaking";
+    voice.ixiState === "synthesizing" || voice.ixiState === "speaking";
   const micOn = voice.micState === "on";
   const micBusy = voice.micState === "connecting";
 
@@ -226,7 +226,7 @@ export function VoiceEqualizer({ voice, compact = false }: VoiceEqualizerProps) 
           title={
             voice.speakEnabled
               ? "Озвучка ответов включена (Qwen3-TTS Base)"
-              : "Озвучивать ответы голосом A.L.I.C.E."
+              : "Озвучивать ответы голосом IXI"
           }
           onClick={voice.toggleSpeak}
         >
@@ -250,13 +250,13 @@ export function VoiceEqualizer({ voice, compact = false }: VoiceEqualizerProps) 
 }
 
 function resolveTone(voice: VoiceController, source: Source): Tone {
-  if (voice.aliceState === "synthesizing" || voice.aliceState === "speaking") {
-    return "alice";
+  if (voice.ixiState === "synthesizing" || voice.ixiState === "speaking") {
+    return "ixi";
   }
-  if (source === "alice") {
-    return "alice";
+  if (source === "ixi") {
+    return "ixi";
   }
-  if (voice.aliceState === "error" || voice.micState === "error") {
+  if (voice.ixiState === "error" || voice.micState === "error") {
     return "error";
   }
   return source;
@@ -268,23 +268,23 @@ function resolveLabel(voice: VoiceController, source: Source): string {
       return "Распознавание";
     }
     if (voice.turn === "thinking") {
-      return "A.L.I.C.E.";
+      return "IXI";
     }
     if (voice.turn === "speaking") {
-      return "A.L.I.C.E.";
+      return "IXI";
     }
     if (voice.turn === "listening") {
       return voice.heard ? "Вы" : "Диалог";
     }
   }
-  if (voice.aliceState === "synthesizing") {
-    return "A.L.I.C.E.";
+  if (voice.ixiState === "synthesizing") {
+    return "IXI";
   }
-  if (voice.aliceState === "speaking" || source === "alice") {
-    return "A.L.I.C.E.";
+  if (voice.ixiState === "speaking" || source === "ixi") {
+    return "IXI";
   }
-  if (voice.aliceState === "error") {
-    return "Голос A.L.I.C.E.";
+  if (voice.ixiState === "error") {
+    return "Голос IXI";
   }
   if (voice.micState === "error") {
     return "Микрофон";
@@ -301,7 +301,7 @@ function resolveDetail(voice: VoiceController, source: Source): string {
       case "transcribing":
         return "распознаю речь…";
       case "thinking":
-        return voice.aliceState === "synthesizing"
+        return voice.ixiState === "synthesizing"
           ? "готовит голос…"
           : "формирую ответ…";
       case "speaking":
@@ -312,14 +312,14 @@ function resolveDetail(voice: VoiceController, source: Source): string {
         break;
     }
   }
-  if (voice.aliceState === "synthesizing") {
+  if (voice.ixiState === "synthesizing") {
     return "готовит голос…";
   }
-  if (voice.aliceState === "speaking" || source === "alice") {
+  if (voice.ixiState === "speaking" || source === "ixi") {
     return "говорит";
   }
-  if (voice.aliceState === "error") {
-    return voice.aliceError ?? "озвучка недоступна";
+  if (voice.ixiState === "error") {
+    return voice.ixiError ?? "озвучка недоступна";
   }
   if (voice.micState === "error") {
     return voice.micError ?? "нет доступа к микрофону";

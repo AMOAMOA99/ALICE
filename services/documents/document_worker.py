@@ -1,4 +1,4 @@
-"""Document extraction worker для ALICE (Шаг 12.6.1.7).
+"""Document extraction worker для IXI (Шаг 12.6.1.7).
 
 Читает TXT/MD/PDF/DOCX локально, без облака. pypdf и python-docx —
 внешние зависимости; при их отсутствии воркер сообщает `error`, а ядро

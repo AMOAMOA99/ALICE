@@ -1,4 +1,4 @@
-﻿# ALICE — чистка проекта перед сборкой установщика.
+﻿# IXI — чистка проекта перед сборкой установщика.
 #
 # Удаляет только сборочный мусор и временные файлы. Не трогает:
 # крейты, тесты, документацию, фикстуры, пользовательские черновики
@@ -15,7 +15,7 @@ if (Test-Path "target") { Remove-Item "target" -Recurse -Force }
 
 Write-Host "Удаление временных воркеров"
 $temp = [IO.Path]::GetTempPath()
-foreach ($pattern in @("alice-workers", "alice-voice", "alice-uia", "alice-tts", "alice-ocr-*")) {
+foreach ($pattern in @("ixi-workers", "ixi-voice", "ixi-uia", "ixi-tts", "ixi-ocr-*")) {
     Get-ChildItem $temp -Filter $pattern -ErrorAction SilentlyContinue |
         Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 }
@@ -26,9 +26,9 @@ if (Test-Path "dist") { Remove-Item "dist" -Recurse -Force }
 Write-Host "Проверка обязательных файлов"
 $required = @(
     "Cargo.toml",
-    "crates/alice-platform/src/lib.rs",
-    "crates/alice-desktop-core/src/lib.rs",
-    "config/alice.toml",
+    "crates/ixi-platform/src/lib.rs",
+    "crates/ixi-desktop-core/src/lib.rs",
+    "config/ixi.toml",
     "docs/STATUS.md"
 )
 foreach ($file in $required) {

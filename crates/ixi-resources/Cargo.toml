@@ -1,0 +1,21 @@
+[package]
+name = "ixi-resources"
+description = "IXI: менеджер ресурсов — снимки системы, бюджеты, профили, давление памяти (Этап 6)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+ixi-core = { path = "../ixi-core" }
+sysinfo = "0.33"
+thiserror.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+tokio.workspace = true

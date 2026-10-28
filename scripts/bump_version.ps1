@@ -1,7 +1,7 @@
-﻿# ALICE - поднять версию и зафиксировать в git.
+﻿# IXI - поднять версию и зафиксировать в git.
 #
 # Версия живёт в Cargo.toml (workspace.package.version) и в installer-е
-# (AppVersion в scripts\alice.iss). Скрипт меняет обе и создаёт коммит
+# (AppVersion в scripts\ixi.iss). Скрипт меняет обе и создаёт коммит
 # "chore(release): vX.Y.Z" — чтобы версия всегда была в истории git.
 #
 # Использование:
@@ -68,9 +68,9 @@ $cargo = [regex]::Replace(
 
 # 2. Установщик. Файл обязан оставаться в UTF-8 **с BOM**: Inno Setup читает
 #    .iss без BOM как ANSI, и русские строки мастера превращаются в кракозябры.
-$iss = Get-Content "scripts\alice.iss" -Raw -Encoding utf8
+$iss = Get-Content "scripts\ixi.iss" -Raw -Encoding utf8
 $iss = [regex]::Replace($iss, '(?m)^#define AppVersion "[^"]+"', "#define AppVersion `"$Version`"")
-[IO.File]::WriteAllText("$root\scripts\alice.iss", $iss, (New-Object Text.UTF8Encoding($true)))
+[IO.File]::WriteAllText("$root\scripts\ixi.iss", $iss, (New-Object Text.UTF8Encoding($true)))
 
 # 3. Cargo.lock обновится при сборке, но зафиксируем сразу.
 #    cargo пишет прогресс в stderr, поэтому `$ErrorActionPreference = Stop`
@@ -86,7 +86,7 @@ $ErrorActionPreference = $previous
 # 4. Коммит с версией в сообщении.
 if (-not $NoCommit) {
     $env:Path = "C:\Program Files\Git\cmd;" + $env:Path
-    git add Cargo.toml Cargo.lock scripts/alice.iss
+    git add Cargo.toml Cargo.lock scripts/ixi.iss
     if ($Message) {
         $text = "$Message`n`nВерсия: $Version"
     } else {

@@ -3,11 +3,11 @@
 //! Правила оболочки:
 //! - renderer не имеет Node (`nodeIntegration: false`), изолирован
 //!   (`contextIsolation: true`) и работает в песочнице (`sandbox: true`);
-//! - preload отдаёт только `window.alice` и только разрешённые команды;
-//! - локальные файлы `ui/dist` раздаются по схеме `alice://`, а не по `file://`,
+//! - preload отдаёт только `window.ixi` и только разрешённые команды;
+//! - локальные файлы `ui/dist` раздаются по схеме `ixi://`, а не по `file://`,
 //!   поэтому CSP применяется к каждому ответу;
 //! - навигация и новые окна закрыты: внешние переходы отклоняются;
-//! - ядро ALICE остаётся отдельным процессом (подэтап 4), ядро не зависит от
+//! - ядро IXI остаётся отдельным процессом (подэтап 4), ядро не зависит от
 //!   Electron.
 
 import {
@@ -30,8 +30,8 @@ import { notificationsSupported, notify } from "./notifications";
 import { registerToggleShortcut, releaseShortcuts, type ShortcutState } from "./shortcuts";
 import { createTray, type TrayController } from "./tray";
 
-/// Схема локальных ресурсов: `alice://app/index.html`.
-const APP_SCHEME = "alice";
+/// Схема локальных ресурсов: `ixi://app/index.html`.
+const APP_SCHEME = "ixi";
 const APP_HOST = "app";
 const APP_URL = `${APP_SCHEME}://${APP_HOST}/`;
 
@@ -40,12 +40,12 @@ const ROOT = path.resolve(__dirname, "../../..");
 const UI_DIST = path.join(ROOT, "ui", "dist");
 const PRELOAD = path.join(__dirname, "preload.js");
 /// Иконка окна/панели задач: тот же «глаз», что в трее и установщике.
-const APP_ICON = path.join(ROOT, "assets", "alice.ico");
+const APP_ICON = path.join(ROOT, "assets", "ixi.ico");
 /// Windows: единый AUMID для панели задач, уведомлений и ярлыка.
-app.setAppUserModelId("local.alice.command-center");
+app.setAppUserModelId("local.ixi.command-center");
 
-/// Dev-режим: `ALICE_DEV_URL=http://127.0.0.1:1420`.
-const DEV_URL = process.env.ALICE_DEV_URL ?? null;
+/// Dev-режим: `IXI_DEV_URL=http://127.0.0.1:1420`.
+const DEV_URL = process.env.IXI_DEV_URL ?? null;
 /// Дымовой режим: окно загружается, печатается результат, процесс выходит.
 const SMOKE = process.argv.includes("--smoke");
 const SMOKE_TIMEOUT_MS = 120_000;
@@ -160,7 +160,7 @@ async function fileResponse(filePath: string): Promise<Response | null> {
   }
 }
 
-/// Раздача `ui/dist` по `alice://app/...` с CSP на каждом ответе.
+/// Раздача `ui/dist` по `ixi://app/...` с CSP на каждом ответе.
 async function serveApp(request: Request): Promise<Response> {
   const url = new URL(request.url);
   if (url.host !== APP_HOST) {
@@ -197,7 +197,7 @@ async function serveApp(request: Request): Promise<Response> {
 
 function registerIpc(): void {
   ipcMain.handle(
-    "alice:invoke",
+    "ixi:invoke",
     async (_event, command: unknown, args: unknown) => {
       if (typeof command !== "string" || !COMMANDS.has(command)) {
         return {
@@ -217,8 +217,8 @@ function registerIpc(): void {
     },
   );
 
-  ipcMain.handle("alice:core-status", () => coreStatus());
-  ipcMain.handle("alice:app-version", () => app.getVersion());
+  ipcMain.handle("ixi:core-status", () => coreStatus());
+  ipcMain.handle("ixi:app-version", () => app.getVersion());
 }
 
 function hardenSession(): void {
@@ -271,7 +271,7 @@ function createWindow(): BrowserWindow {
     show: false,
     center: true,
     backgroundColor: "#07070C",
-    title: "A.L.I.C.E. - Command Center",
+    title: "IXI - Command Center",
     icon: APP_ICON,
     autoHideMenuBar: true,
     webPreferences: {
@@ -290,10 +290,10 @@ function createWindow(): BrowserWindow {
 
   // Windows: значок кнопки панели задач берётся из AppUserModel, а не из exe.
   window.setAppDetails({
-    appId: "local.alice.command-center",
+    appId: "local.ixi.command-center",
     appIconPath: APP_ICON,
     appIconIndex: 0,
-    relaunchDisplayName: "A.L.I.C.E. Command Center",
+    relaunchDisplayName: "IXI Command Center",
     relaunchCommand: app.isPackaged
       ? `"${process.execPath}"`
       : `"${process.execPath}" "${app.getAppPath()}"`,
@@ -306,7 +306,7 @@ function createWindow(): BrowserWindow {
       : target.startsWith(APP_URL);
     if (!allowed) {
       event.preventDefault();
-      process.stderr.write(`[alice] переход отклонён: ${target}\n`);
+      process.stderr.write(`[ixi] переход отклонён: ${target}\n`);
     }
   });
 
@@ -392,17 +392,17 @@ interface SmokeInfo {
 /// даёт честную ошибку, а каждая страница открывается без ошибок моста.
 const SMOKE_SCRIPT = `(async () => {
   const rootNodes = document.getElementById("root")?.childElementCount ?? 0;
-  const bridge = typeof window.alice?.invoke === "function";
+  const bridge = typeof window.ixi?.invoke === "function";
   let core = null;
   let denied = null;
   if (bridge) {
     try {
-      core = await window.alice.invoke("system_state");
+      core = await window.ixi.invoke("system_state");
     } catch (error) {
       core = { error: String(error?.message ?? error) };
     }
     try {
-      await window.alice.invoke("rm_rf");
+      await window.ixi.invoke("rm_rf");
       denied = "неожиданный успех";
     } catch (error) {
       denied = String(error?.message ?? error);
@@ -501,7 +501,7 @@ async function boot(): Promise<void> {
   onCoreStatusChange((status) => {
     tray?.setCoreStatus(status.state, status.note);
     if (status.state === "failed" && !SMOKE) {
-      notify("Ядро ALICE остановилось", status.note);
+      notify("Ядро IXI остановилось", status.note);
     }
   });
   tray?.setCoreStatus(coreStatus().state, coreStatus().note);
@@ -513,7 +513,7 @@ async function boot(): Promise<void> {
       finishSmoke(false, message);
       return;
     }
-    dialog.showErrorBox("A.L.I.C.E. — нет сборки интерфейса", message);
+    dialog.showErrorBox("IXI — нет сборки интерфейса", message);
     app.quit();
     return;
   }
@@ -535,7 +535,7 @@ async function boot(): Promise<void> {
           const coreOk =
             (typeof core?.core?.status === "string" && core.core.status.length > 0) ||
             (typeof core?.error === "string" &&
-              /Ядро (ALICE )?не (подключено|собрано)/.test(core.error));
+              /Ядро (IXI )?не (подключено|собрано)/.test(core.error));
           const deniedOk =
             typeof info?.denied === "string" &&
             info.denied.includes("не разрешена");
@@ -579,7 +579,7 @@ async function boot(): Promise<void> {
       finishSmoke(false, `loadURL: ${message}`);
       return;
     }
-    dialog.showErrorBox("A.L.I.C.E. — окно не загрузилось", message);
+    dialog.showErrorBox("IXI — окно не загрузилось", message);
     app.quit();
   }
 }
@@ -608,7 +608,7 @@ if (!singleInstance) {
       finishSmoke(false, `boot: ${message}`);
       return;
     }
-    dialog.showErrorBox("A.L.I.C.E. — оболочка не запустилась", message);
+    dialog.showErrorBox("IXI — оболочка не запустилась", message);
     app.exit(1);
   });
 

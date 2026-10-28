@@ -1,4 +1,4 @@
-﻿# ALICE - загрузка компонентов ИИ (runtime).
+﻿# IXI - загрузка компонентов ИИ (runtime).
 #
 # Что скачивается:
 #   llama.cpp (CPU + Vulkan)  - движок локальной модели
@@ -38,7 +38,7 @@ param(
 $ErrorActionPreference = "Stop"
 
 if (-not $Root) {
-    $Root = Join-Path $env:LOCALAPPDATA "ALICE\runtime"
+    $Root = Join-Path $env:LOCALAPPDATA "IXI\runtime"
 }
 New-Item -ItemType Directory -Force -Path $Root | Out-Null
 

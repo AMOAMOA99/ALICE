@@ -67,7 +67,7 @@ export type Status =
 
 export type AiMode = "local" | "remote" | "unavailable";
 
-/** Состояние лизы VRAM: та же тройка, что у `alice_resources::ComponentState`. */
+/** Состояние лизы VRAM: та же тройка, что у `ixi_resources::ComponentState`. */
 export type LeaseState = "cold" | "warming" | "loaded";
 
 /** Текущая нужда держателя VRAM, а не сорт компонента. */
@@ -102,7 +102,7 @@ export interface VramLease {
   mib: number;
 }
 
-/** Журнал VRAM: ёмкость карты, чужие процессы и лизи ALICE. */
+/** Журнал VRAM: ёмкость карты, чужие процессы и лизи IXI. */
 export interface VramStatus {
   capacityMib: number;
   externalMib: number;

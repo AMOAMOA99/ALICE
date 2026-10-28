@@ -1,10 +1,10 @@
-# ALICE
+# IXI
 
 Автономная, локальная, персональная ИИ-система для Windows.
 
 Модель, распознавание речи, синтез голоса, OCR и управление компьютером
 работают на вашей машине. Облачные вызовы не обязательны. Если функция
-недоступна, ALICE сообщает об этом, а не имитирует успех.
+недоступна, IXI сообщает об этом, а не имитирует успех.
 
 - Документация:
   - [Мастер-план v2](docs/MASTER_PLAN.md) — единый согласованный план (заменяет старые MASTER_PLAN/PLAN/STATUS/DECISIONS)
@@ -48,7 +48,7 @@
 - **Ресурсы**: профили Eco / Balanced / Performance / Adaptive, бюджеты VRAM,
   admission control для LLM и TTS, журнал метрик.
 
-Легаси-интерфейсы (Tauri-оболочка `apps/desktop` и egui-окно `crates/alice-ui`)
+Легаси-интерфейсы (Tauri-оболочка `apps/desktop` и egui-окно `crates/ixi-ui`)
 удалены после завершения миграции на Electron (ADR-0021/0022). Продуктовый
 интерфейс — Electron + React.
 
@@ -58,17 +58,17 @@ Linux не заявлен: проект Windows-first, реального про
 
 ### Готовый установщик
 
-В [Releases](https://github.com/fapinoalbert-pixel/ALICE/releases) лежат
-`ALICE-Setup-*.exe`. Важно: текущий установщик собирает **легаси egui-версию**
-(`alice-ui.exe`, версия в `scripts/alice.iss` — 0.7.0). Упаковка Electron +
+В [Releases](https://github.com/fapinoalbert-pixel/IXI/releases) лежат
+`IXI-Setup-*.exe`. Важно: текущий установщик собирает **легаси egui-версию**
+(`ixi-ui.exe`, версия в `scripts/ixi.iss` — 0.7.0). Упаковка Electron +
 daemon в установщик — этап 14; до этого приложение запускается из исходников.
 
 При установке можно отметить «Скачать компоненты ИИ»: модель и движки кладутся
-в `%LOCALAPPDATA%\ALICE\runtime`. Программа ставится в
-`%LOCALAPPDATA%\Programs\ALICE`, поэтому обновления не задевают модели.
-Повторная установка не затирает `config\alice.toml`.
+в `%LOCALAPPDATA%\IXI\runtime`. Программа ставится в
+`%LOCALAPPDATA%\Programs\IXI`, поэтому обновления не задевают модели.
+Повторная установка не затирает `config\ixi.toml`.
 
-Если компоненты не скачаны: меню «Пуск» → **ALICE** → **Загрузить компоненты
+Если компоненты не скачаны: меню «Пуск» → **IXI** → **Загрузить компоненты
 ИИ**.
 
 ### Из исходников
@@ -77,11 +77,11 @@ daemon в установщик — этап 14; до этого приложен
 cargo build --workspace
 npm --prefix ui run build
 
-cargo run -p alice-cli -- --self-check --config config/alice.toml
-cargo run -p alice-cli -- ask "который час?"   # ответ без окна
+cargo run -p ixi-cli -- --self-check --config config/ixi.toml
+cargo run -p ixi-cli -- ask "который час?"   # ответ без окна
 ```
 
-Electron-оболочка (этап 13; ядро — отдельный процесс `alice-core-daemon`):
+Electron-оболочка (этап 13; ядро — отдельный процесс `ixi-core-daemon`):
 
 ```powershell
 npm --prefix apps/electron install
@@ -89,7 +89,7 @@ npm --prefix apps/electron run start   # собирает daemon и открыв
 npm --prefix apps/electron run smoke   # дымовой прогон без показа окна
 ```
 
-Ядро — отдельный процесс `alice-core-daemon` (JSON-RPC по stdio); окно не
+Ядро — отдельный процесс `ixi-core-daemon` (JSON-RPC по stdio); окно не
 запускает Rust внутри себя. Внешние ссылки и браузерные разрешения в окне
 запрещены. Трей: открыть/свернуть окно и выход; `Ctrl+Alt+A` — показать/скрыть
 окно (голосовая клавиша `Ctrl+Alt+Space` остаётся за ядром).
@@ -100,14 +100,14 @@ npm --prefix apps/electron run smoke   # дымовой прогон без по
 
 Полный набор тестов — `cargo test --workspace --locked`; фактический прогон:
 **949 passed, 0 failed** (70 прогонов `ok`, см. `docs/STATUS.md`).
-Паритет команд — `cargo test -p alice-core-daemon --test parity`
+Паритет команд — `cargo test -p ixi-core-daemon --test parity`
 (поднимает настоящий daemon с изолированным `LOCALAPPDATA`).
 Точечные прогоны:
 
 ```powershell
-cargo test -p alice-memory --lib
-cargo test -p alice-events --lib
-cargo test -p alice-resources --lib
+cargo test -p ixi-memory --lib
+cargo test -p ixi-events --lib
+cargo test -p ixi-resources --lib
 npm --prefix ui run test
 ```
 
@@ -138,7 +138,7 @@ powershell -ExecutionPolicy Bypass -File scripts\build.ps1
 ```
 
 Нужен [Inno Setup 6](https://jrsoftware.org/isinfo.php). Результат —
-`dist\ALICE-Setup-<версия>.exe`. Сейчас собирается egui-версия.
+`dist\IXI-Setup-<версия>.exe`. Сейчас собирается egui-версия.
 
 ### Проверка установщика
 
@@ -148,7 +148,7 @@ powershell -ExecutionPolicy Bypass -File scripts\verify_install.ps1
 
 Скрипт ставит установщик во временный каталог, проверяет состав, запускает окно
 и `--self-check`, убеждается, что повторная установка не затирает
-`config\alice.toml`, и удаляет всё за собой. Компоненты ИИ при этом не
+`config\ixi.toml`, и удаляет всё за собой. Компоненты ИИ при этом не
 скачиваются.
 
 ## Требования
@@ -183,11 +183,11 @@ scripts/           сборка, версия, загрузка runtime, уст�
 docs/              MASTER_PLAN, PROJECT, IMPLEMENTATION, STATUS, DECISIONS
 ```
 
-Ключевые крейты: `alice-core`, `alice-runtime`, `alice-ai`, `alice-voice`,
-`alice-platform`, `alice-autonomy`, `alice-memory`, `alice-security`,
-`alice-resources`, `alice-events`, `alice-tasks`, `alice-tools`, `alice-fault`,
-`alice-intent`, `alice-plugins`, `alice-modules`, `alice-services`,
-`alice-telemetry`, `alice-cli`, `alice-desktop-core`.
+Ключевые крейты: `ixi-core`, `ixi-runtime`, `ixi-ai`, `ixi-voice`,
+`ixi-platform`, `ixi-autonomy`, `ixi-memory`, `ixi-security`,
+`ixi-resources`, `ixi-events`, `ixi-tasks`, `ixi-tools`, `ixi-fault`,
+`ixi-intent`, `ixi-plugins`, `ixi-modules`, `ixi-services`,
+`ixi-telemetry`, `ixi-cli`, `ixi-desktop-core`.
 
 ## Ограничения
 

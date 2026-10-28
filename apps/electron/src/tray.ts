@@ -33,7 +33,7 @@ const CORE_LABELS: Readonly<Record<string, string>> = {
 };
 
 function iconPath(): string {
-  return path.resolve(__dirname, "../../../assets/alice.ico");
+  return path.resolve(__dirname, "../../../assets/ixi.ico");
 }
 
 /// Создать трей. `null` — иконка недоступна: тогда честно нет трея, а не
@@ -49,7 +49,7 @@ export function createTray(actions: TrayActions): TrayController | null {
   }
 
   const tray = new Tray(icon);
-  tray.setToolTip("A.L.I.C.E. — Command Center");
+  tray.setToolTip("IXI — Command Center");
 
   let coreState = "starting";
   let coreNote = "";
@@ -92,8 +92,8 @@ export function createTray(actions: TrayActions): TrayController | null {
     tray.setContextMenu(menu);
     tray.setToolTip(
       coreState === "failed"
-        ? "A.L.I.C.E. — ядро недоступно"
-        : "A.L.I.C.E. — Command Center",
+        ? "IXI — ядро недоступно"
+        : "IXI — Command Center",
     );
   };
 

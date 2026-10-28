@@ -29,7 +29,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-RUNTIME = Path(os.environ.get("LOCALAPPDATA", "")) / "ALICE" / "runtime"
+RUNTIME = Path(os.environ.get("LOCALAPPDATA", "")) / "IXI" / "runtime"
 MODELS = RUNTIME / "models"
 SERVER = RUNTIME / "cuda" / "llama-server.exe"
 TARGET = MODELS / "Qwen3.5-9B-Q4_K_M.gguf"

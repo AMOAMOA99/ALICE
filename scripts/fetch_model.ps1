@@ -1,7 +1,7 @@
-﻿# ALICE - загрузка локальной модели (Qwen3).
+﻿# IXI - загрузка локальной модели (Qwen3).
 #
 # Модели не входят в установщик: они большие и лицензируются отдельно.
-# Скрипт кладёт GGUF в runtime-каталог ALICE и проверяет размер.
+# Скрипт кладёт GGUF в runtime-каталог IXI и проверяет размер.
 #
 # Использование:
 #   powershell -ExecutionPolicy Bypass -File scripts\fetch_model.ps1
@@ -56,7 +56,7 @@ $models = @{
 
 $spec = $models[$Model]
 if (-not $Destination) {
-    $Destination = Join-Path $env:LOCALAPPDATA "ALICE\runtime\models"
+    $Destination = Join-Path $env:LOCALAPPDATA "IXI\runtime\models"
 }
 New-Item -ItemType Directory -Force -Path $Destination | Out-Null
 $target = Join-Path $Destination $spec.File
@@ -102,4 +102,4 @@ if ($spec.Size -gt 0 -and $actual -ne $spec.Size) {
     throw "Размер файла $actual не совпадает с ожидаемым $($spec.Size)"
 }
 Write-Host "Готово: $target ($([math]::Round($actual/1GB,2)) ГиБ)"
-Write-Host "Укажите путь при необходимости: `$env:ALICE_MODEL_DIR = '$Destination'"
+Write-Host "Укажите путь при необходимости: `$env:IXI_MODEL_DIR = '$Destination'"

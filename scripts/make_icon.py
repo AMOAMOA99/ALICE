@@ -1,14 +1,14 @@
-"""Иконка ALICE: фирменный «глаз в контуре» (эмблема из интерфейса).
+"""Иконка IXI: фирменный «глаз в контуре» (эмблема из интерфейса).
 
 Повторяет знак NeuralCore: внешний контур SCP-эмблемы, внутреннее кольцо,
-три стрелки к центру и глаз A.L.I.C.E. Геометрия берётся из тех же путей,
+три стрелки к центру и глаз IXI Геометрия берётся из тех же путей,
 что и в `ui/src/components/NeuralCore.tsx`; палитра — фиолетовая.
 
 Тёмный скруглённый квадрат с сеткой и свечением. Рисуется с 4-кратным
 суперсэмплингом, глаз увеличен и подсвечен, чтобы читаться на 16–32 px.
 
 Запуск: python scripts/make_icon.py
-Результат: assets/alice.png (256), assets/alice.ico (16…256).
+Результат: assets/ixi.png (256), assets/ixi.ico (16…256).
 """
 
 from __future__ import annotations
@@ -302,13 +302,13 @@ def main() -> int:
     os.makedirs(OUT_DIR, exist_ok=True)
 
     big = draw_icon(SIZE)
-    png_path = os.path.join(OUT_DIR, "alice.png")
+    png_path = os.path.join(OUT_DIR, "ixi.png")
     big.resize((256, 256), Image.LANCZOS).save(png_path, "PNG")
     print(f"сохранено: {png_path}")
 
     sizes = [16, 24, 32, 48, 64, 128, 256]
     frames = [draw_icon(s) for s in sizes]
-    ico_path = os.path.join(OUT_DIR, "alice.ico")
+    ico_path = os.path.join(OUT_DIR, "ixi.ico")
     # append_images обязателен: иначе Pillow масштабирует один кадр 256
     # и теряет отдельные упрощённые рисунки для 16–32 px.
     frames[-1].save(

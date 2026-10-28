@@ -24,7 +24,7 @@ export function Sidebar({ current, onNavigate, coreStatus, version }: SidebarPro
           <img className="brand__icon" src={brandIcon} alt="" draggable={false} />
         </span>
         <span className="brand__text">
-          <strong>A.L.I.C.E.</strong>
+          <strong>IXI</strong>
           <small>Command Center</small>
         </span>
       </button>

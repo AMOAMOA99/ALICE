@@ -23,7 +23,7 @@ export function ChatPage({
   return (
     <div className="chat-page">
       <Panel
-        title="Диалог с A.L.I.C.E."
+        title="Диалог с IXI"
         icon={<Bot size={16} />}
         aside={
           <StatusPill
@@ -72,8 +72,8 @@ export function ChatPage({
                       <strong>
                         {message.role === "user"
                           ? "Вы"
-                          : message.role === "alice"
-                            ? "A.L.I.C.E."
+                          : message.role === "ixi"
+                            ? "IXI"
                             : "Система"}
                       </strong>
                       <time>{clockTime(message.at)}</time>
@@ -92,13 +92,13 @@ export function ChatPage({
                 </li>
               ))}
               {chat.busy ? (
-                <li className="message message--alice">
+                <li className="message message--ixi">
                   <span className="message__avatar">
                     <Bot size={15} />
                   </span>
                   <div className="message__body">
                     <div className="message__meta">
-                      <strong>A.L.I.C.E.</strong>
+                      <strong>IXI</strong>
                       <span className="typing" aria-label="Печатает">
                         <i />
                         <i />

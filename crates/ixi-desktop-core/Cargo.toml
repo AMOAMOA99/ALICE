@@ -1,0 +1,31 @@
+[package]
+name = "ixi-desktop-core"
+description = "IXI: общее ядро оболочки — состояние, снимки и команды (этап 13)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+ixi-ai = { path = "../ixi-ai" }
+ixi-runtime = { path = "../ixi-runtime" }
+ixi-telemetry = { path = "../ixi-telemetry" }
+ixi-tasks = { path = "../ixi-tasks" }
+ixi-memory = { path = "../ixi-memory" }
+ixi-platform = { path = "../ixi-platform" }
+ixi-voice = { path = "../ixi-voice" }
+ixi-resources = { path = "../ixi-resources" }
+ixi-events = { path = "../ixi-events" }
+ixi-security = { path = "../ixi-security" }
+ixi-contract = { path = "../ixi-contract" }
+base64 = "0.22"
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

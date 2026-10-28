@@ -1,4 +1,4 @@
-# A.L.I.C.E. — Мастер-план v2
+# IXI — Мастер-план v2
 
 > Единый согласованный план проекта. Заменяет MASTER_PLAN.md / PLAN.md / STATUS.md / DECISIONS.md
 > Версия: 0.13.0 (план) · Сводка по состоянию на 2026-10-25 · Модель по умолчанию: Qwen3.5-9B Q4_K_M (CUDA)
@@ -37,10 +37,10 @@ Unavailable/Partial, разрешения вне LLM. Проект НЕ упир
 | STT | 0,69–1,7 с | узкое место — вне ядра |
 
 Трогать в ядре (точечно, с откатом):
-- Разбить alice-desktop-core/src/lib.rs (крупный).
+- Разбить ixi-desktop-core/src/lib.rs (крупный).
 - Два admission-контроллера → один VramArbiter (RAII-лизи).
 - Четыре журнала → journal spine (append-only + correlation_id).
-- Контракт → alice-contract (генерация TS/whitelist/parity).
+- Контракт → ixi-contract (генерация TS/whitelist/parity).
 - PDP + provenance в ToolBridge.
 
 Не трогать: переписывание на другой язык, микросервисы, второй планировщик/шину, смена SQLite.
@@ -57,14 +57,14 @@ Unavailable/Partial, разрешения вне LLM. Проект НЕ упир
 2. Гейт D2 (9B): закрыт частично — 9B установлена, CUDA, проверена по качеству (n=10 арифметики).
    НЕ закрыты: tool-calls, RU/EN-набор, лицензия весов, откат на 4B одной настройкой.
 3. Updater: сделано скачивание, SHA-256, staging, миграции, активация, health-check, откат
-   (`alice-platform::updater`) и подписанный манифест minisign (`update_source::parse_signed_manifest`).
+   (`ixi-platform::updater`) и подписанный манифест minisign (`update_source::parse_signed_manifest`).
    НЕ сделано: автоматическая проверка и установка в фоне без участия пользователя.
 4. Evolution Engine: профиль/навыки/опыт есть; дерево компетенций/XP/квесты/Lab — частично или нет.
 5. Ground-truth: есть набор 16 запросов (accuracy 50 %, recall 20 %); полноценного ground-truth нет.
 6. Полный прогон: 949 passed — промежуточный; финальный — после заморозки (ADR-0022).
 7. Этап 14: упаковка установщика — ПОСЛЕ приёмки; апдейтер — до. Снять двойное планирование.
 8. Схема памяти: действующая — v8 (learning_experience); граф знаний добавит v9.
-9. Контракт команд: единый источник — реестр alice-contract (генерируемый), не ручные 34→52.
+9. Контракт команд: единый источник — реестр ixi-contract (генерируемый), не ручные 34→52.
 10. Критерий этапа 15 переписан: вместо «параллельно TTS+LLM+CV» — последовательный режим
    с численными порогами и измеренной деградацией (§14.1). Прежняя формулировка невыполнима
    (11,0 ГиБ из 12 на две модели) и непроверяема (в ней нет числа).
@@ -73,20 +73,20 @@ Unavailable/Partial, разрешения вне LLM. Проект НЕ упир
 
 ## 4. Целевая архитектура
 
-Крейты (21): alice-contract, alice-core, alice-modules, alice-events, alice-tasks, alice-tools,
-alice-resources, alice-telemetry, alice-fault, alice-memory (только SQL), alice-intent,
-alice-plugins, alice-platform (единственный allow unsafe), alice-ai, alice-voice, alice-autonomy,
-alice-security (PDP/PEP), alice-runtime, alice-cli, alice-services, alice-desktop-core.
+Крейты (21): ixi-contract, ixi-core, ixi-modules, ixi-events, ixi-tasks, ixi-tools,
+ixi-resources, ixi-telemetry, ixi-fault, ixi-memory (только SQL), ixi-intent,
+ixi-plugins, ixi-platform (единственный allow unsafe), ixi-ai, ixi-voice, ixi-autonomy,
+ixi-security (PDP/PEP), ixi-runtime, ixi-cli, ixi-services, ixi-desktop-core.
 Плюс `apps/core-daemon` — воспроизводимое ядро для оболочек.
 
-Инварианты (проверяются тестом по cargo metadata, `crates/alice-contract/tests/invariants.rs`):
+Инварианты (проверяются тестом по cargo metadata, `crates/ixi-contract/tests/invariants.rs`):
 - Зависимости только вниз, циклы запрещены.
-- unsafe_code = deny с единственным allow в alice-platform (ADR-0008) — Win32 FFI живёт там.
-- rusqlite — только в alice-memory и alice-events.
-- alice-contract — лист: от него не зависят другие крейты.
+- unsafe_code = deny с единственным allow в ixi-platform (ADR-0008) — Win32 FFI живёт там.
+- rusqlite — только в ixi-memory и ixi-events.
+- ixi-contract — лист: от него не зависят другие крейты.
 - Один планировщик; один писатель в GPU-очередь.
 
-Топология процессов (runtime): alice-core-daemon (ядро), Electron main/renderer, llama-server (9B),
+Топология процессов (runtime): ixi-core-daemon (ядро), Electron main/renderer, llama-server (9B),
 asr_worker (Vosk), qwen_worker (TTS), uia_worker, ocr (→ PaddleOCR).
 
 Зоны доверия: Z0 ядро → Z1 проверенные инструменты → Z2 свои Python-сервисы → Z3 плагины →
@@ -99,7 +99,7 @@ Z4 внешние данные (недоверенные, provenance).
 P0 (критично, делать первым):
 - PDP + provenance (закрыть prompt-injection).
 - Подпись обновлений + allowlist env при spawn.
-- Контракт как код (alice-contract) + doc-lint + CI tier-тесты.
+- Контракт как код (ixi-contract) + doc-lint + CI tier-тесты.
 - VramArbiter с лизами; KV-кэш q4_0; маршрутизация 4B/1.5B (9B — основная).
 - Резидентный OCR + prefetch-кольцо; GBNF для tool-calls.
 - Onboarding (мастер первого запуска); supervisor воркеров.
@@ -126,7 +126,7 @@ P2 (желательно):
 Фаза 0 — Безопасность (до любых фич): PDP+provenance; подпись обновлений; allowlist env;
 опасные цели deny-by-default. Выход: tool-call из untrusted не мутирует без подтверждения.
 
-Фаза 1 — Контракт и CI: alice-contract + генерация TS/whitelist/parity; doc-lint; tier-тесты.
+Фаза 1 — Контракт и CI: ixi-contract + генерация TS/whitelist/parity; doc-lint; tier-тесты.
 Выход: COMMANDS.len() == dispatch == ts-whitelist. **Выполнено (2026-10-26).**
 Реестр объявлен макросом `command_registry!` (имена и спецификации не могут
 разойтись), `generate --check` ловит устаревшие артефакты, doc-lint сверяет
@@ -139,8 +139,10 @@ P2 (желательно):
 Выход: состояния cold/warm/loaded в system_state. **Выполнено (2026-10-27).**
 `system_state` отдаёт снимок журнала VRAM (`vram`: ёмкость, чужие процессы,
 лизи с приоритетом и состоянием) и `ai.model`/`ai.vramState`/`ai.vramMb`;
-страница «Модели» показывает, кто держит память. Остаток пятой задачи — двойной
-резерв под TTS в `plan_offload`, он ждёт замеров на эталонной машине.
+страница «Модели» показывает, кто держит память. Пятая задача закрыта целиком:
+двойной резерв под TTS в `plan_offload` устранён — бюджет для `-ngl` считает
+арбитр, и вклад синтеза речи учитывается ровно один раз в любом состоянии
+(было ≈0,8 ГиБ бюджета вместо ≈5,6 ГиБ, и 9B уходила на CPU).
 
 Фаза 3 — Восприятие: резидентный OCR; PaddleOCR; prefetch-кольцо; verify-контракт (Effect).
 Выход: цикл восприятия ~1 с → 150–250 мс.
@@ -160,7 +162,7 @@ P2 (желательно):
 Фаза 8 — Интернет и постоянное обучение: справочные запросы с источником;
 фоновое пополнение графа знаний (entities/relations с provenance); учебный
 цикл «ошибка → поиск → попытка → опыт»; обновление моделей по подписи.
-Выход: ALICE не застывает на моменте сборки; без сети работает как сейчас —
+Выход: IXI не застывает на моменте сборки; без сети работает как сейчас —
 интернет опционален. Зависит от Фазы 4 (граф/XP) и подписи обновлений.
 
 ---
@@ -304,7 +306,7 @@ GBNF (grammar-constrained decoding) для tool-calls — главный неи�
 ≈2,6 ГиБ.
 
 **Требование выполнено:** `Runtime::ask_voice_with` поднимает заданную модель
-(`alice_ai::VOICE_MODEL_ID`), а не профиль. Профиль для голоса не годился по
+(`ixi_ai::VOICE_MODEL_ID`), а не профиль. Профиль для голоса не годился по
 существу: он умеет только «поменьше» и «побольше», а здесь модель задана
 требованием — поместиться рядом с синтезом речи.
 
@@ -319,7 +321,7 @@ Qwen3-4B-Instruct-2507: она объявлена диалоговой (`ModelRo
 голосового хода поднята 4B, и текстовый запрос (профиль `Performance` → 9B)
 перезапустит сервер, а следующий голосовой ход — вернёт 4B. Каждое
 переключение стоит загрузки модели с диска. Общий слот на две модели — это
-подключение `alice_ai::routing::Router`, отдельная задача.
+подключение `ixi_ai::routing::Router`, отдельная задача.
 
 **Что считается деградацией:** рост p50 хода под фоновой нагрузкой — это
 измеряемая величина, а не отказ. Критерий требует, чтобы (а) фоновая работа
@@ -328,7 +330,7 @@ Qwen3-4B-Instruct-2507: она объявлена диалоговой (`ModelRo
 
 **Ограничение проверки (не «выполнено»):** строки про фоновый OCR автоматического
 скрипта пока не имеют. Нагрузка воспроизводится вручную — цикл
-`cargo run -p alice-autonomy --example snapshot_probe` во время прогона
+`cargo run -p ixi-autonomy --example snapshot_probe` во время прогона
 `measure_dialog_turn.py`; число записывается в отчёт. Пока такого прогона нет,
 порог «+40 %» остаётся требованием, а не измеренным фактом.
 

@@ -1,14 +1,14 @@
-//! Контракт команд между Electron и ядром ALICE.
+//! Контракт команд между Electron и ядром IXI.
 //!
-//! Файл СГЕНЕРИРОВАН из `crates/alice-contract` — править вручную нельзя.
-//! Источник правды: `alice_contract::COMMANDS`.
-//! Пересобрать: `cargo run -p alice-contract --bin generate`.
-//! Проверка расхождения: `cargo test -p alice-contract`.
+//! Файл СГЕНЕРИРОВАН из `crates/ixi-contract` — править вручную нельзя.
+//! Источник правды: `ixi_contract::COMMANDS`.
+//! Пересобрать: `cargo run -p ixi-contract --bin generate`.
+//! Проверка расхождения: `cargo test -p ixi-contract`.
 //!
 //! Один список на оболочку: renderer не может вызвать ничего вне него, а main
 //! проверяет имя до обращения к процессу ядра.
 
-/// Версия схемы контракта (совпадает с `alice_contract::SCHEMA_VERSION`).
+/// Версия схемы контракта (совпадает с `ixi_contract::SCHEMA_VERSION`).
 export const SCHEMA_VERSION = 1;
 
 /// Имена команд, разрешённых к вызову из renderer (54 команд).

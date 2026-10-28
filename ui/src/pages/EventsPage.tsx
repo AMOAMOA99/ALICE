@@ -50,7 +50,7 @@ export function EventsPage({ events }: { events: AppEvent[] }) {
         />
         <p className="note">
           Журнал хранится в памяти оболочки (256 записей) и очищается при
-          перезапуске. Постоянный журнал ядра подключается через alice-events.
+          перезапуске. Постоянный журнал ядра подключается через ixi-events.
         </p>
       </Panel>
     </div>

@@ -1,0 +1,34 @@
+[package]
+name = "ixi-ai"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "IXI: ИИ-провайдеры, локальная модель и резервные варианты (этап 12)"
+
+[dependencies]
+ixi-core = { path = "../ixi-core" }
+ixi-fault = { path = "../ixi-fault" }
+ixi-platform = { path = "../ixi-platform" }
+ixi-resources = { path = "../ixi-resources" }
+ixi-tasks = { path = "../ixi-tasks" }
+ixi-tools = { path = "../ixi-tools" }
+ixi-security = { path = "../ixi-security" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+# Блокирующий HTTP-клиент без скрытого runtime: провайдер вызывается и из
+# синхронного ядра, и из async-цикла инструментов (см. ADR-0009).
+ureq = { version = "2", features = ["json", "tls"] }
+# Перечисление процессов нужно, чтобы подчистить осиротевшие `llama-server`
+# от прошлых запусков (см. `local::stop_stale_servers`).
+sysinfo = "0.39"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

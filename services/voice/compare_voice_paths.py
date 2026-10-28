@@ -22,10 +22,10 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 LOCAL = Path(os.environ["LOCALAPPDATA"])
-MODEL_DIR = LOCAL / "ALICE" / "runtime" / "qwen3tts" / "Qwen3-TTS-12Hz-1.7B-Base"
-REFERENCE = LOCAL / "ALICE" / "runtime" / "qwen3tts" / "voice-clone" / "reference.wav"
+MODEL_DIR = LOCAL / "IXI" / "runtime" / "qwen3tts" / "Qwen3-TTS-12Hz-1.7B-Base"
+REFERENCE = LOCAL / "IXI" / "runtime" / "qwen3tts" / "voice-clone" / "reference.wav"
 TEXT = "Сейчас 02:14. Проверяю системы."
-OUT = Path(os.environ.get("ALICE_VOICE_COMPARE_OUT", Path.cwd() / "voice_compare"))
+OUT = Path(os.environ.get("IXI_VOICE_COMPARE_OUT", Path.cwd() / "voice_compare"))
 
 from qwen_tts import Qwen3TTSModel  # noqa: E402
 

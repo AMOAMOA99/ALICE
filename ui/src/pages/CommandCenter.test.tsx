@@ -19,11 +19,11 @@ const chat: ChatState = {
 const voice: VoiceController = {
   micState: "off",
   micError: null,
-  aliceState: "idle",
-  aliceError: null,
+  ixiState: "idle",
+  ixiError: null,
   speakEnabled: false,
   micAnalyser: null,
-  aliceAnalyser: null,
+  ixiAnalyser: null,
   conversation: false,
   turn: "idle",
   heard: null,
@@ -43,7 +43,7 @@ function renderCenter(onNavigate: (section: SectionId) => void = () => {}) {
   render(
     <CommandCenter
       state={null}
-      stateError="Оболочка Electron не запущена: ядро ALICE недоступно"
+      stateError="Оболочка Electron не запущена: ядро IXI недоступно"
       telemetry={null}
       telemetryError="нет снимка"
       events={[]}
@@ -96,7 +96,7 @@ describe("CommandCenter", () => {
     () => {
       const onNavigate = vi.fn();
       renderCenter(onNavigate);
-      fireEvent.click(screen.getByText("Память A.L.I.C.E."));
+      fireEvent.click(screen.getByText("Память IXI"));
       expect(onNavigate).toHaveBeenCalledWith("memory");
     },
     TEST_TIMEOUT,

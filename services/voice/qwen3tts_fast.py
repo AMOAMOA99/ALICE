@@ -22,7 +22,7 @@
   совпадают с библиотечным путём;
 * модель, веса и референс — те же: голос не меняется.
 
-Включается по умолчанию; `ALICE_QWEN3_FAST=0` возвращает библиотечный путь
+Включается по умолчанию; `IXI_QWEN3_FAST=0` возвращает библиотечный путь
 (он же эталон для сравнительных замеров). Воркер сам снимает графы при
 загрузке модели (`warmup`) и откатывается на библиотечный путь, если захват
 не удался.
@@ -248,10 +248,10 @@ def _engine(talker) -> _FastTalker:
     Держим движок на объекте talker, а не в модульном словаре: иначе после
     `unload()` словарь удерживал бы старую модель и VRAM не освобождалась.
     """
-    engine = getattr(talker, "_alice_engine", None)
+    engine = getattr(talker, "_ixi_engine", None)
     if engine is None:
         engine = _FastTalker(talker)
-        talker._alice_engine = engine
+        talker._ixi_engine = engine
     return engine
 
 
@@ -344,14 +344,14 @@ def fast_talker_generate(
 
 def install(talker) -> None:
     """Подменить `generate` talker'а на быстрый цикл (идемпотентно)."""
-    if getattr(talker, "_alice_fast", False):
+    if getattr(talker, "_ixi_fast", False):
         return
 
     def _generate(self, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003
         return fast_talker_generate(self, *args, **kwargs)
 
     talker.generate = _generate.__get__(talker, type(talker))
-    talker._alice_fast = True
+    talker._ixi_fast = True
 
 
 def warmup(talker) -> None:
@@ -360,7 +360,7 @@ def warmup(talker) -> None:
     Захват CUDA-графов — разовая работа (~1–3 с). Её место в прогреве
     голосовой подсистемы (`warm_voice`), а не в первом ответе.
     """
-    if getattr(talker, "_alice_fast_warm", False):
+    if getattr(talker, "_ixi_fast_warm", False):
         return
     _engine(talker)
-    talker._alice_fast_warm = True
+    talker._ixi_fast_warm = True

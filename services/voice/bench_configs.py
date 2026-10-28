@@ -24,12 +24,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-RUNTIME = Path(os.environ.get("LOCALAPPDATA", "")) / "ALICE" / "runtime"
+RUNTIME = Path(os.environ.get("LOCALAPPDATA", "")) / "IXI" / "runtime"
 MODELS = RUNTIME / "models"
 SERVER = RUNTIME / "cuda" / "llama-server.exe"
 
 SYSTEM_VOICE = (
-    "Ты ALICE, локальный ассистент на Windows. Отвечай кратко, по-русски. "
+    "Ты IXI, локальный ассистент на Windows. Отвечай кратко, по-русски. "
     "Ответь одной короткой фразой, максимум двумя, до 12 слов."
 )
 

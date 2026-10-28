@@ -1,6 +1,6 @@
 //! Паритет команд: каждая из 54 команд доступна через процесс ядра.
 //!
-//! Тест поднимает настоящий `alice-core-daemon` с изолированным `LOCALAPPDATA`
+//! Тест поднимает настоящий `ixi-core-daemon` с изолированным `LOCALAPPDATA`
 //! и проверяет JSON-контракт: те же имена, те же аргументы `camelCase`, те же
 //! формы ответов и честные ошибки. Живые `send_command`/`synthesize_speech`
 //! здесь не вызываются: им нужны модель и Qwen-TTS — это проверяется отдельно.
@@ -27,9 +27,9 @@ struct Daemon {
 impl Daemon {
     fn start() -> Self {
         let dir = tempfile::tempdir().expect("временный каталог");
-        let mut child = Command::new(env!("CARGO_BIN_EXE_alice-core-daemon"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_ixi-core-daemon"))
             .env("LOCALAPPDATA", dir.path())
-            .env_remove("ALICE_MODEL_DIR")
+            .env_remove("IXI_MODEL_DIR")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -321,7 +321,7 @@ fn memory_commands_round_trip_on_isolated_storage() {
     let sources = daemon.ok("learning_sources", json!({}));
     assert!(sources.is_array());
     let note_path = std::env::temp_dir().join(format!(
-        "alice-parity-source-{}-{}.md",
+        "ixi-parity-source-{}-{}.md",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

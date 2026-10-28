@@ -1,6 +1,6 @@
 //! Preload-мост Electron.
 //!
-//! Renderer не получает Node: только `window.alice` с тремя операциями.
+//! Renderer не получает Node: только `window.ixi` с тремя операциями.
 //! Контракт совпадает с Tauri-мостом (`ui/src/lib/bridge.ts`) — те же имена
 //! команд и те же аргументы, поэтому React-код не переписывается.
 //!
@@ -20,7 +20,7 @@ const api = {
   /// Единственный путь к ядру: команда проверяется по белому списку в main.
   invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
     return ipcRenderer
-      .invoke("alice:invoke", command, args ?? null)
+      .invoke("ixi:invoke", command, args ?? null)
       .then((reply: CoreReply) => {
         if (reply && reply.ok) {
           return reply.value as T;
@@ -33,13 +33,13 @@ const api = {
 
   /// Честный статус ядра (сейчас — `unavailable`).
   coreStatus(): Promise<unknown> {
-    return ipcRenderer.invoke("alice:core-status");
+    return ipcRenderer.invoke("ixi:core-status");
   },
 
   /// Версия оболочки из `package.json`/установщика.
   version(): Promise<string> {
-    return ipcRenderer.invoke("alice:app-version");
+    return ipcRenderer.invoke("ixi:app-version");
   },
 };
 
-contextBridge.exposeInMainWorld("alice", Object.freeze(api));
+contextBridge.exposeInMainWorld("ixi", Object.freeze(api));

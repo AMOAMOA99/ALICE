@@ -1,7 +1,7 @@
 # coding=utf-8
-"""Живой голосовой ход диалога через настоящее ядро ALICE.
+"""Живой голосовой ход диалога через настоящее ядро IXI.
 
-Поднимает `alice-core-daemon.exe` (тот же процесс, что и у Command Center) и
+Поднимает `ixi-core-daemon.exe` (тот же процесс, что и у Command Center) и
 проходит полный ход: WAV пользователя → `transcribe_audio` (Vosk) →
 `send_command` (LLM) → `synthesize_speech` (Qwen3-TTS). Каждый этап
 замеряется отдельно, чтобы видеть, где именно теряется время.
@@ -21,7 +21,7 @@ import wave
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-DAEMON = ROOT / "target" / "debug" / "alice-core-daemon.exe"
+DAEMON = ROOT / "target" / "debug" / "ixi-core-daemon.exe"
 
 
 class Core:

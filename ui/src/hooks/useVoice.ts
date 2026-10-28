@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { bridge } from "../lib/bridge";
 
 export type MicState = "off" | "connecting" | "on" | "error";
-export type AliceState = "idle" | "synthesizing" | "speaking" | "error";
+export type IxiState = "idle" | "synthesizing" | "speaking" | "error";
 /** Фаза голосового диалога (вход → распознавание → ответ → озвучка). */
 export type TurnState =
   | "idle"
@@ -15,11 +15,11 @@ export type TurnState =
 export interface VoiceController {
   micState: MicState;
   micError: string | null;
-  aliceState: AliceState;
-  aliceError: string | null;
+  ixiState: IxiState;
+  ixiError: string | null;
   speakEnabled: boolean;
   micAnalyser: AnalyserNode | null;
-  aliceAnalyser: AnalyserNode | null;
+  ixiAnalyser: AnalyserNode | null;
   /** Идёт ли непрерывный голосовой диалог. */
   conversation: boolean;
   /** Текущая фаза диалога. */
@@ -72,7 +72,7 @@ function freshVad(): VadState {
 /**
  * Голосовой контур Command Center.
  *
- * Микрофон — реальный поток Web Audio. A.L.I.C.E. — настоящий WAV из
+ * Микрофон — реальный поток Web Audio. IXI — настоящий WAV из
  * Qwen3-TTS. Диалог: речь пользователя (VAD) → PCM 16 кГц → Vosk в Rust →
  * текст в чат → ответ LLM → озвучка. Ни один шаг не имитируется: если
  * распознавание недоступно, интерфейс показывает ошибку, а не выдуманный текст.
@@ -80,11 +80,11 @@ function freshVad(): VadState {
 export function useVoice(autoSpeak: boolean | null): VoiceController {
   const [micState, setMicState] = useState<MicState>("off");
   const [micError, setMicError] = useState<string | null>(null);
-  const [aliceState, setAliceState] = useState<AliceState>("idle");
-  const [aliceError, setAliceError] = useState<string | null>(null);
+  const [ixiState, setIxiState] = useState<IxiState>("idle");
+  const [ixiError, setIxiError] = useState<string | null>(null);
   const [speakEnabled, setSpeakEnabled] = useState(false);
   const [micAnalyser, setMicAnalyser] = useState<AnalyserNode | null>(null);
-  const [aliceAnalyser, setAliceAnalyser] = useState<AnalyserNode | null>(null);
+  const [ixiAnalyser, setIxiAnalyser] = useState<AnalyserNode | null>(null);
   const [conversation, setConversation] = useState(false);
   const [turn, setTurn] = useState<TurnState>("idle");
   const [heard, setHeard] = useState<string | null>(null);
@@ -103,7 +103,7 @@ export function useVoice(autoSpeak: boolean | null): VoiceController {
   const conversationRef = useRef(false);
   const turnRef = useRef<TurnState>("idle");
   const lastIgnoredPhaseRef = useRef<TurnState | null>(null);
-  const aliceStateRef = useRef<AliceState>("idle");
+  const ixiStateRef = useRef<IxiState>("idle");
   const vadRef = useRef<VadState>(freshVad());
   const busyTurnRef = useRef(false);
   const handlerRef = useRef<((text: string) => Promise<void>) | null>(null);
@@ -145,12 +145,12 @@ export function useVoice(autoSpeak: boolean | null): VoiceController {
       }
       bufferSourceRef.current = null;
     }
-    setAliceAnalyser(null);
+    setIxiAnalyser(null);
   }, []);
 
   useEffect(() => {
-    aliceStateRef.current = aliceState;
-  }, [aliceState]);
+    ixiStateRef.current = ixiState;
+  }, [ixiState]);
 
   useEffect(() => {
     return () => {
@@ -201,16 +201,16 @@ export function useVoice(autoSpeak: boolean | null): VoiceController {
     if (!conversationRef.current) {
       return;
     }
-    if (aliceState === "speaking") {
+    if (ixiState === "speaking") {
       setTurnState("speaking");
-    } else if (aliceState === "synthesizing") {
+    } else if (ixiState === "synthesizing") {
       setTurnState("thinking");
-    } else if (aliceState === "error") {
+    } else if (ixiState === "error") {
       setTurnState("listening");
-    } else if (aliceState === "idle" && !busyTurnRef.current) {
+    } else if (ixiState === "idle" && !busyTurnRef.current) {
       setTurnState("listening");
     }
-  }, [aliceState, setTurnState]);
+  }, [ixiState, setTurnState]);
 
   const finishUtterance = useCallback(async () => {
     const vad = vadRef.current;
@@ -251,7 +251,7 @@ export function useVoice(autoSpeak: boolean | null): VoiceController {
       if (!conversationRef.current) {
         return;
       }
-      const state = aliceStateRef.current;
+      const state = ixiStateRef.current;
       if (state === "idle" || state === "error") {
         setTurnState("listening");
       }
@@ -314,7 +314,7 @@ export function useVoice(autoSpeak: boolean | null): VoiceController {
           if (phase === "speaking") {
             speechGeneration.current += 1;
             disposeAudio();
-            setAliceState("idle");
+            setIxiState("idle");
           }
           setTurnState("listening");
         }
@@ -426,8 +426,8 @@ export function useVoice(autoSpeak: boolean | null): VoiceController {
   const stop = useCallback(() => {
     speechGeneration.current += 1;
     disposeAudio();
-    setAliceState("idle");
-    setAliceError(null);
+    setIxiState("idle");
+    setIxiError(null);
   }, [disposeAudio]);
 
   /** Проиграть готовый фрагмент и дождаться его конца. */
@@ -462,8 +462,8 @@ export function useVoice(autoSpeak: boolean | null): VoiceController {
       const generation = speechGeneration.current + 1;
       speechGeneration.current = generation;
       disposeAudio();
-      setAliceError(null);
-      setAliceState("synthesizing");
+      setIxiError(null);
+      setIxiState("synthesizing");
 
       const phrases = speechPhrases(clean);
       try {
@@ -475,7 +475,7 @@ export function useVoice(autoSpeak: boolean | null): VoiceController {
         analyser.fftSize = 1024;
         analyser.smoothingTimeConstant = 0.72;
         analyser.connect(context.destination);
-        setAliceAnalyser(analyser);
+        setIxiAnalyser(analyser);
 
         // Ответ синтезируется по фразам: следующая готовится, пока звучит
         // текущая. Первый звук появляется после готовности первой фразы, а не
@@ -498,20 +498,20 @@ export function useVoice(autoSpeak: boolean | null): VoiceController {
           if (generation !== speechGeneration.current) {
             return;
           }
-          setAliceState("speaking");
+          setIxiState("speaking");
           await playBuffer(context, analyser, buffer);
         }
         if (generation === speechGeneration.current) {
           disposeAudio();
-          setAliceState("idle");
+          setIxiState("idle");
         }
       } catch (error) {
         if (generation !== speechGeneration.current) {
           return;
         }
         disposeAudio();
-        setAliceState("error");
-        setAliceError(
+        setIxiState("error");
+        setIxiError(
           error instanceof Error ? error.message : "Озвучка недоступна",
         );
       }
@@ -577,11 +577,11 @@ export function useVoice(autoSpeak: boolean | null): VoiceController {
   return {
     micState,
     micError,
-    aliceState,
-    aliceError,
+    ixiState,
+    ixiError,
     speakEnabled,
     micAnalyser,
-    aliceAnalyser,
+    ixiAnalyser,
     conversation,
     turn,
     heard,

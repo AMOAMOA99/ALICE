@@ -82,13 +82,13 @@ export const SECTION_TITLES: Record<SectionId, string> = {
 };
 
 export const SECTION_SUBTITLES: Record<SectionId, string> = {
-  home: "Состояние A.L.I.C.E. и текущая деятельность в реальном времени",
+  home: "Состояние IXI и текущая деятельность в реальном времени",
   chat: "Запросы к ядру через существующий runtime",
   tasks: "Очередь задач ядра",
   mail: "Внешняя интеграция",
   calendar: "Внешняя интеграция",
   notes: "Хранилище заметок",
-  memory: "Долговременная память A.L.I.C.E.",
+  memory: "Долговременная память IXI",
   voice: "Синтез и распознавание речи",
   vision: "Машинное зрение и UI Automation",
   models: "Языковые модели и провайдеры",

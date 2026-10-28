@@ -1,23 +1,23 @@
-// Типы моста Electron: preload отдаёт ровно `window.alice`.
+// Типы моста Electron: preload отдаёт ровно `window.ixi`.
 // Декларация отдельная, чтобы UI-код не зависел от Electron-пакета.
 
-export interface AliceCoreStatus {
+export interface IxiCoreStatus {
   state: "unavailable" | "ready" | "starting";
   note: string;
   commands: number;
 }
 
-export interface AliceElectronBridge {
+export interface IxiElectronBridge {
   readonly shell: "electron";
   invoke<T>(command: string, args?: Record<string, unknown>): Promise<T>;
-  coreStatus(): Promise<AliceCoreStatus>;
+  coreStatus(): Promise<IxiCoreStatus>;
   version(): Promise<string>;
 }
 
 declare global {
   interface Window {
     /// Есть только в Electron-оболочке; в другом окружении — undefined.
-    alice?: AliceElectronBridge;
+    ixi?: IxiElectronBridge;
   }
 }
 

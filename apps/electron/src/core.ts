@@ -1,7 +1,7 @@
-//! Клиент процесса ядра ALICE (JSON-RPC 2.0 поверх stdio).
+//! Клиент процесса ядра IXI (JSON-RPC 2.0 поверх stdio).
 //!
 //! Electron не запускает Rust внутри себя и не дублирует логику: он держит
-//! отдельный процесс `alice-core-daemon` и пересылает ему разрешённые команды.
+//! отдельный процесс `ixi-core-daemon` и пересылает ему разрешённые команды.
 //! Если процесса нет (бинарник не собран) — статус честно `unavailable`, а
 //! каждая команда возвращает ошибку, а не выдуманные данные.
 
@@ -77,10 +77,10 @@ export function onCoreStatusChange(listener: CoreStatusListener): () => void {
 function executableCandidates(): string[] {
   const name =
     process.platform === "win32"
-      ? "alice-core-daemon.exe"
-      : "alice-core-daemon";
+      ? "ixi-core-daemon.exe"
+      : "ixi-core-daemon";
   const candidates: string[] = [];
-  const fromEnv = process.env.ALICE_CORE_BIN;
+  const fromEnv = process.env.IXI_CORE_BIN;
   if (fromEnv && fromEnv.trim()) {
     candidates.push(fromEnv.trim());
   }
@@ -268,8 +268,8 @@ async function ensureCore(): Promise<void> {
     setStatus({
       state: "unavailable",
       note:
-        "Ядро не собрано: нет alice-core-daemon. Соберите: " +
-        "cargo build -p alice-core-daemon (или задайте ALICE_CORE_BIN).",
+        "Ядро не собрано: нет ixi-core-daemon. Соберите: " +
+        "cargo build -p ixi-core-daemon (или задайте IXI_CORE_BIN).",
       version: null,
       pid: null,
     });

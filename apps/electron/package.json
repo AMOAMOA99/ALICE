@@ -1,13 +1,13 @@
 {
-  "name": "alice-electron",
+  "name": "ixi-electron",
   "private": true,
   "version": "0.12.0",
-  "description": "A.L.I.C.E. Command Center — оболочка Electron (этап 13, ADR-0023)",
+  "description": "IXI Command Center — оболочка Electron (этап 13, ADR-0023)",
   "type": "commonjs",
   "main": "dist/main.js",
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "core": "cargo build --manifest-path ../../Cargo.toml -p alice-core-daemon",
+    "core": "cargo build --manifest-path ../../Cargo.toml -p ixi-core-daemon",
     "start": "npm run build && npm run core && electron .",
     "smoke": "npm run build && npm run core && electron . --smoke",
     "typecheck": "tsc -p tsconfig.json --noEmit"

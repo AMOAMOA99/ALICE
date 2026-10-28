@@ -1,4 +1,4 @@
-"""UI Automation worker для ALICE (Шаг 12.6.1.2).
+"""UI Automation worker для IXI (Шаг 12.6.1.2).
 
 Построчный JSON через stdin/stdout. Пакет `uiautomation` (COM UIA) — внешняя
 зависимость, как Vosk: если его нет, воркер сообщает `error` и завершает работу,

@@ -107,7 +107,7 @@ export function VoicePage({ state }: { state: SystemState | null }) {
   const [settings, setSettings] = useState<VoiceSettings | null>(null);
   const [draft, setDraft] = useState<VoiceDraft | null>(null);
   const [testText, setTestText] = useState(
-    "Привет. Меня зовут A.L.I.C.E. Это проверка клонированного голоса: мягко, тепло и разборчиво.",
+    "Привет. Меня зовут IXI Это проверка клонированного голоса: мягко, тепло и разборчиво.",
   );
   const [busy, setBusy] = useState(false);
   const [playing, setPlaying] = useState(false);
@@ -428,7 +428,7 @@ export function VoicePage({ state }: { state: SystemState | null }) {
                 <input
                   type="text"
                   value={draft.cloneReference}
-                  placeholder="%LOCALAPPDATA%\ALICE\runtime\qwen3tts\voice-clone\reference.wav"
+                  placeholder="%LOCALAPPDATA%\IXI\runtime\qwen3tts\voice-clone\reference.wav"
                   onChange={(event) =>
                     setDraft({ ...draft, cloneReference: event.target.value })
                   }
@@ -456,7 +456,7 @@ export function VoicePage({ state }: { state: SystemState | null }) {
                 Только тембр (x-vector), без текста референса
               </label>
               <p className="note">
-                A.L.I.C.E. говорит только этим клонированным голосом; другого
+                IXI говорит только этим клонированным голосом; другого
                 голоса и резервного движка нет. Клонируйте только голос, на
                 который у вас есть права: свой голос, письменное согласие
                 диктора или свободная лицензия.
@@ -582,7 +582,7 @@ export function VoicePage({ state }: { state: SystemState | null }) {
         <p className="note">
           Микрофон включается в эквалайзере командного центра: уровень
           анализируется реальным Web Audio. Полный контур ASR/VAD остаётся в
-          alice-voice и требует отдельного подключения к оболочке.
+          ixi-voice и требует отдельного подключения к оболочке.
         </p>
       </Panel>
     </div>
@@ -686,7 +686,7 @@ export function ModelsPage({ state }: { state: SystemState | null }) {
                 <strong>{formatBytes(vram.externalMib * MIB)}</strong>
               </li>
               <li>
-                <span>Держат лизи ALICE</span>
+                <span>Держат лизи IXI</span>
                 <strong>{formatBytes(vram.reservedMib * MIB)}</strong>
               </li>
               <li>
@@ -707,7 +707,7 @@ export function ModelsPage({ state }: { state: SystemState | null }) {
               </ul>
             ) : (
               <p className="note">
-                Никто из компонентов ALICE сейчас не держит VRAM: модели
+                Никто из компонентов IXI сейчас не держит VRAM: модели
                 поднимаются при первом запросе.
               </p>
             )}
@@ -990,7 +990,7 @@ export function SettingsPage({
           </button>
           <span className="note">
             Файл сверяется с SHA-256 из подписанного манифеста: без подписи
-            установка отклоняется. Установщик запускается вручную: ALICE не
+            установка отклоняется. Установщик запускается вручную: IXI не
             перезапускает себя молча.
           </span>
         </div>
@@ -1800,7 +1800,7 @@ export function LearningPage({ state }: { state: SystemState | null }) {
         );
         const link = document.createElement("a");
         link.href = url;
-        link.download = "alice-dataset.jsonl";
+        link.download = "ixi-dataset.jsonl";
         link.click();
         URL.revokeObjectURL(url);
         setLearningError(null);
@@ -2872,7 +2872,7 @@ export function NotesPage() {
       icon={<NotebookPen size={28} />}
       title="Заметки не подключены"
       note="Отдельного хранилища заметок нет."
-      detail="Заметки нельзя подменять памятью A.L.I.C.E. без модели доменов и прав. Решение будет принято отдельно, без второй базы данных."
+      detail="Заметки нельзя подменять памятью IXI без модели доменов и прав. Решение будет принято отдельно, без второй базы данных."
     />
   );
 }

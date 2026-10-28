@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { BridgeError, bridge, hasCore, isElectron } from "./bridge";
-import type { AliceElectronBridge } from "./electron";
+import type { IxiElectronBridge } from "./electron";
 
 const TEST_TIMEOUT = 2000;
 
 function electronBridge(
-  invoke: AliceElectronBridge["invoke"],
-): AliceElectronBridge {
+  invoke: IxiElectronBridge["invoke"],
+): IxiElectronBridge {
   return {
     shell: "electron",
     invoke,
@@ -48,7 +48,7 @@ describe("bridge", () => {
     "routes commands through the Electron preload bridge",
     async () => {
       const calls: Array<[string, Record<string, unknown> | undefined]> = [];
-      window.alice = electronBridge(async <T,>(
+      window.ixi = electronBridge(async <T,>(
         command: string,
         args?: Record<string, unknown>,
       ) => {
@@ -64,7 +64,7 @@ describe("bridge", () => {
         });
         expect(calls).toEqual([["system_state", undefined]]);
       } finally {
-        delete window.alice;
+        delete window.ixi;
       }
     },
     TEST_TIMEOUT,
@@ -73,8 +73,8 @@ describe("bridge", () => {
   it(
     "wraps preload failures in BridgeError and keeps the honest reason",
     async () => {
-      window.alice = electronBridge(async () => {
-        throw new Error("Ядро ALICE не подключено: процесс ядра не запущен");
+      window.ixi = electronBridge(async () => {
+        throw new Error("Ядро IXI не подключено: процесс ядра не запущен");
       });
 
       try {
@@ -82,7 +82,7 @@ describe("bridge", () => {
         await expect(failure).rejects.toBeInstanceOf(BridgeError);
         await expect(failure).rejects.toThrow(/процесс ядра не запущен/);
       } finally {
-        delete window.alice;
+        delete window.ixi;
       }
     },
     TEST_TIMEOUT,

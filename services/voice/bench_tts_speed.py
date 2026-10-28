@@ -30,14 +30,14 @@ from pathlib import Path
 LOCAL = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
 MODEL_DIR = Path(
     os.environ.get(
-        "ALICE_QWEN3_TTS",
-        LOCAL / "ALICE" / "runtime" / "qwen3tts" / "Qwen3-TTS-12Hz-1.7B-Base",
+        "IXI_QWEN3_TTS",
+        LOCAL / "IXI" / "runtime" / "qwen3tts" / "Qwen3-TTS-12Hz-1.7B-Base",
     )
 )
 REFERENCE = Path(
     os.environ.get(
-        "ALICE_QWEN3_REFERENCE",
-        LOCAL / "ALICE" / "runtime" / "qwen3tts" / "voice-clone" / "reference.wav",
+        "IXI_QWEN3_REFERENCE",
+        LOCAL / "IXI" / "runtime" / "qwen3tts" / "voice-clone" / "reference.wav",
     )
 )
 DEFAULT_TEXT = "Сейчас 02:14. Проверяю системы."

@@ -15,7 +15,7 @@
 
 Зачем сверять с оценкой
 -----------------------
-`alice_ai::kv_cache` считает размер аналитически по метаданным GGUF. Если
+`ixi_ai::kv_cache` считает размер аналитически по метаданным GGUF. Если
 оценка расходится с `KV buffer size`, значит арифметика врёт, и планировать
 VRAM по ней нельзя. Скрипт печатает расхождение в процентах.
 
@@ -49,7 +49,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-RUNTIME = Path(os.environ.get("LOCALAPPDATA", "")) / "ALICE" / "runtime"
+RUNTIME = Path(os.environ.get("LOCALAPPDATA", "")) / "IXI" / "runtime"
 MODELS = RUNTIME / "models"
 SERVER = RUNTIME / "cuda" / "llama-server.exe"
 
@@ -65,7 +65,7 @@ PROMPTS: list[tuple[str, str]] = [
 ]
 
 SYSTEM_VOICE = (
-    "Ты ALICE, локальный ассистент на Windows. Отвечай кратко, по-русски. "
+    "Ты IXI, локальный ассистент на Windows. Отвечай кратко, по-русски. "
     "Ответь одной короткой фразой, максимум двумя, до 12 слов."
 )
 
@@ -229,7 +229,7 @@ def stream_request(port: int, prompt: str, max_tokens: int = 160) -> dict[str, A
 def measure(case: Case, model: Path, context: int, threads: int, repeats: int) -> dict[str, Any]:
     """Поднять сервер с одним типом KV, замерить, погасить."""
     baseline = gpu_used_mb()
-    log_path = Path(os.environ.get("TEMP", ".")) / "alice-kv-bench" / f"{case.dtype}.log"
+    log_path = Path(os.environ.get("TEMP", ".")) / "ixi-kv-bench" / f"{case.dtype}.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
 
     with log_path.open("w", encoding="utf-8") as log_file:
@@ -292,7 +292,7 @@ def measure(case: Case, model: Path, context: int, threads: int, repeats: int) -
 def estimate_mib(model: Path, context: int) -> dict[str, float] | None:
     """Аналитическая оценка из метаданных GGUF (для сверки с логом).
 
-    Считает по тем же правилам, что `alice_ai::kv_cache`: строка
+    Считает по тем же правилам, что `ixi_ai::kv_cache`: строка
     `kv_heads × head_dim` на слой, два тензора (K и V), блоки по 32 элемента.
     """
     sys.path.insert(0, str(Path(__file__).parent))

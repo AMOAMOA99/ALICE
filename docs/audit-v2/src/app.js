@@ -85,7 +85,7 @@ function renderOverview() {
 
   const inner = `
     <h2>Обзор</h2>
-    <p class="lead">Сводный архитектурный аудит проекта A.L.I.C.E. ${esc(meta.rev)} · ${esc(meta.date)}. Источник: ${esc(meta.source)}.</p>
+    <p class="lead">Сводный архитектурный аудит проекта IXI ${esc(meta.rev)} · ${esc(meta.date)}. Источник: ${esc(meta.source)}.</p>
     <div class="card verdict">
       <p class="headline">${esc(verdict.headline)}</p>
       <p>${esc(verdict.text)}</p>
@@ -238,11 +238,11 @@ function renderBenchmarking() {
 
   const inner = `
     <h2>Аналоги и лучшие практики</h2>
-    <p class="lead">Что делают похожие системы (local computer-use агенты, память, оркестрация) и что из этого стоит взять в A.L.I.C.E., не меняя саму идею — локальная персональная ИИ-система, офлайн-first, честные отказы.</p>
+    <p class="lead">Что делают похожие системы (local computer-use агенты, память, оркестрация) и что из этого стоит взять в IXI, не меняя саму идею — локальная персональная ИИ-система, офлайн-first, честные отказы.</p>
     <div class="grid grid-2">${analogueBlocks}</div>
-    <div class="card" style="margin-top:16px"><h3>Лучшие практики — и как они ложатся на A.L.I.C.E.</h3>
+    <div class="card" style="margin-top:16px"><h3>Лучшие практики — и как они ложатся на IXI</h3>
       <div class="tbl-wrap"><table>
-        <thead><tr><th>Практика</th><th>Откуда</th><th>Суть</th><th>Применение в ALICE</th></tr></thead>
+        <thead><tr><th>Практика</th><th>Откуда</th><th>Суть</th><th>Применение в IXI</th></tr></thead>
         <tbody>${bpRows}</tbody>
       </table></div>
     </div>
@@ -882,7 +882,7 @@ function download(name, content, mime) {
 
 document.getElementById("export-json").addEventListener("click", () => {
   const payload = { meta, verdict, targetCrates, invariants, fixes, contradictions, optimizations, roadmap, whatNotToDo, analogues, bestPractices, featuresToAdopt, modelOptimizations, speculativeDiagnosis, censorship, productImprovements, quickWins, uiPrinciples, uiImprovements, uiQuickWins, futureIdeas, knowledgeGraph, deepSpecs, fullArchitecture, coreDiagnosis, deepOptimizations, detailedPlan, pcComplex, checklist: checklistItems.map((i) => ({ id: i.id, group: i.group, prio: i.prio, title: i.title, detail: i.detail, done: checklistDone.has(i.id) })) };
-  download("alice-architecture-audit.json", JSON.stringify(payload, null, 2), "application/json");
+  download("ixi-architecture-audit.json", JSON.stringify(payload, null, 2), "application/json");
 });
 
 document.getElementById("export-csv").addEventListener("click", () => {
@@ -895,7 +895,7 @@ document.getElementById("export-csv").addEventListener("click", () => {
   for (const ph of detailedPlan.phases) for (const t of ph.tasks) rows.push(["plan-task", ph.name, t.title, t.est, t.desc + (t.deps.length ? " | deps: " + t.deps.join(",") : "")]);
   for (const i of pcComplex.ideas) rows.push(["pc-idea", i.prio, i.category, i.title, i.what + " | Ценность: " + i.value + " | Усилия: " + i.effort]);
   for (const i of checklistItems) rows.push(["action", i.prio, i.group, i.title, i.detail + (checklistDone.has(i.id) ? " | DONE" : "")]);
-  download("alice-architecture-audit.csv", "\ufeff" + toCsv(rows), "text/csv;charset=utf-8");
+  download("ixi-architecture-audit.csv", "\ufeff" + toCsv(rows), "text/csv;charset=utf-8");
 });
 
 renderTabs();

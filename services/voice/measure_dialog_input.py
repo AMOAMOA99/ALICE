@@ -64,7 +64,7 @@ def resample(samples, from_rate: int, to_rate: int):
 
 def recognise(wav: Path) -> dict:
     pcm = pcm16_mono16k(wav)
-    vosk_root = Path(os.environ["LOCALAPPDATA"]) / "ALICE/runtime/vosk"
+    vosk_root = Path(os.environ["LOCALAPPDATA"]) / "IXI/runtime/vosk"
     model = vosk_root / "vosk-model-small-ru-0.22"
     lib = vosk_root / "wheel/vosk"
 

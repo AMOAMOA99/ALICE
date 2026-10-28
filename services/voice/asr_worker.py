@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""ASR-воркер ALICE: Vosk + локальная модель, поток PCM через stdin.
+"""ASR-воркер IXI: Vosk + локальная модель, поток PCM через stdin.
 
 Зачем отдельный процесс: распознавание — это ИИ-интеграция, а по архитектуре
-ALICE (гибридное ядро) такие компоненты живут в Python. Ядро при этом не
+IXI (гибридное ядро) такие компоненты живут в Python. Ядро при этом не
 зависит от Python-библиотек и может честно сообщить `Unavailable`, если
 интерпретатор, библиотека или модель не установлены.
 
@@ -97,7 +97,7 @@ def main() -> int:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     if hasattr(sys.stderr, "reconfigure"):
         sys.stderr.reconfigure(encoding="utf-8", errors="replace")
-    parser = argparse.ArgumentParser(description="ALICE Vosk ASR worker")
+    parser = argparse.ArgumentParser(description="IXI Vosk ASR worker")
     parser.add_argument("--lib", required=True, help="каталог с libvosk")
     parser.add_argument("--model", required=True, help="каталог модели Vosk")
     parser.add_argument("--sample-rate", type=int, default=SAMPLE_RATE)

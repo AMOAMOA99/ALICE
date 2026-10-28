@@ -15,17 +15,17 @@ def main() -> None:
     draw = ImageDraw.Draw(image)
     draw.text(
         (30, 30),
-        "HELLO ALICE 123",
+        "HELLO IXI 123",
         font=ImageFont.truetype("C:/Windows/Fonts/arial.ttf", 64),
         fill=(0, 0, 0),
     )
     draw.text(
         (30, 150),
-        "ПРИВЕТ АЛИСА",
+        "ПРИВЕТ ИКСИ",
         font=ImageFont.truetype("C:/Windows/Fonts/arial.ttf", 64),
         fill=(0, 0, 0),
     )
-    target = Path(__file__).resolve().parent.parent / "crates/alice-platform/tests/fixtures/ocr_hello.bmp"
+    target = Path(__file__).resolve().parent.parent / "crates/ixi-platform/tests/fixtures/ocr_hello.bmp"
     target.parent.mkdir(parents=True, exist_ok=True)
     image.save(target, "BMP")
     print(f"сохранено: {target} ({width}×{height})")

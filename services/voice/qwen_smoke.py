@@ -11,7 +11,7 @@
 Запуск (Python из venv qwen3tts):
     python services/voice/qwen_smoke.py --out docs/audit/voice
 
-По умолчанию берётся `%LOCALAPPDATA%\\ALICE\\runtime\\qwen3tts\\voice-clone\\`
+По умолчанию берётся `%LOCALAPPDATA%\\IXI\\runtime\\qwen3tts\\voice-clone\\`
 (`reference.wav` + `reference.txt`).
 """
 
@@ -30,7 +30,7 @@ from pathlib import Path
 WORKER = Path(__file__).with_name("qwen_worker.py")
 DEFAULT_PYTHON = (
     Path(os.environ.get("LOCALAPPDATA", Path.home()))
-    / "ALICE"
+    / "IXI"
     / "runtime"
     / "venvs"
     / "qwen3tts"
@@ -39,7 +39,7 @@ DEFAULT_PYTHON = (
 )
 DEFAULT_REFERENCE = (
     Path(os.environ.get("LOCALAPPDATA", Path.home()))
-    / "ALICE"
+    / "IXI"
     / "runtime"
     / "qwen3tts"
     / "voice-clone"
@@ -49,13 +49,13 @@ DEFAULT_REFERENCE = (
 PHRASES = [
     (
         "ru",
-        "Привет. Меня зовут A.L.I.C.E. Я говорю естественным, мягким и тёплым "
+        "Привет. Меня зовут IXI Я говорю естественным, мягким и тёплым "
         "голосом. Это проверка русской речи.",
         "Russian",
     ),
     (
         "en",
-        "Hello. My name is A.L.I.C.E. This is a check of the English voice: "
+        "Hello. My name is IXI This is a check of the English voice: "
         "natural, soft, and warm.",
         "English",
     ),
@@ -108,7 +108,7 @@ def run(
 
     out_dir.mkdir(parents=True, exist_ok=True)
     environment = dict(os.environ)
-    environment.setdefault("ALICE_QWEN3_DEBUG", "1")
+    environment.setdefault("IXI_QWEN3_DEBUG", "1")
     process = subprocess.Popen(
         [str(python), "-u", str(WORKER)],
         stdin=subprocess.PIPE,
@@ -193,17 +193,17 @@ def main() -> int:
     parser.add_argument(
         "--python",
         type=Path,
-        default=Path(os.environ.get("ALICE_QWEN_PYTHON", DEFAULT_PYTHON)),
+        default=Path(os.environ.get("IXI_QWEN_PYTHON", DEFAULT_PYTHON)),
     )
     parser.add_argument(
         "--out",
         type=Path,
-        default=Path(os.environ.get("TEMP", ".")) / "alice-qwen-smoke",
+        default=Path(os.environ.get("TEMP", ".")) / "ixi-qwen-smoke",
     )
     parser.add_argument(
         "--reference",
         type=Path,
-        default=Path(os.environ.get("ALICE_QWEN3_REFERENCE", DEFAULT_REFERENCE)),
+        default=Path(os.environ.get("IXI_QWEN3_REFERENCE", DEFAULT_REFERENCE)),
         help="запись-референс (WAV/FLAC/MP3, 5–20 с чистой речи)",
     )
     parser.add_argument(

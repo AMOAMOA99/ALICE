@@ -84,8 +84,8 @@ export function ConfirmationDialog() {
             <div className="confirm__body">
               <strong className="confirm__title">
                 {untrusted
-                  ? "ALICE хочет выполнить действие, найденное в чужих данных"
-                  : "ALICE просит подтвердить действие"}
+                  ? "IXI хочет выполнить действие, найденное в чужих данных"
+                  : "IXI просит подтвердить действие"}
               </strong>
               <p className="confirm__desc">
                 {request.description || request.action}

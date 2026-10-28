@@ -7,7 +7,7 @@
 import { Notification } from "electron";
 import * as path from "node:path";
 
-const ICON = path.resolve(__dirname, "../../../assets/alice.ico");
+const ICON = path.resolve(__dirname, "../../../assets/ixi.ico");
 
 /// Поддерживает ли система уведомления.
 export function notificationsSupported(): boolean {

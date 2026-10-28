@@ -1,4 +1,4 @@
-﻿# ALICE — чистая сборка и установщик.
+﻿# IXI — чистая сборка и установщик.
 #
 # Запуск: powershell -ExecutionPolicy Bypass -File scripts\build.ps1
 # Требования: Rust, Inno Setup 6 (ISCC.exe) — только для установщика.
@@ -22,7 +22,7 @@ cargo test --workspace -- --test-threads=1
 if ($LASTEXITCODE -ne 0) { throw "tests" }
 
 Write-Host "4/5 release"
-cargo build --release -p alice-cli
+cargo build --release -p ixi-cli
 if ($LASTEXITCODE -ne 0) { throw "release" }
 
 Write-Host "5/5 установщик"
@@ -38,9 +38,9 @@ if (-not $iscc) {
     exit 2
 }
 
-& $iscc "scripts\alice.iss"
+& $iscc "scripts\ixi.iss"
 if ($LASTEXITCODE -ne 0) { throw "iscc" }
 $version = ([regex]::Match((Get-Content "Cargo.toml" -Raw), '(?m)^\[workspace\.package\][\s\S]*?^version\s*=\s*"([^"]+)"')).Groups[1].Value
-$setup = "dist\ALICE-Setup-$version.exe"
+$setup = "dist\IXI-Setup-$version.exe"
 if (-not (Test-Path $setup)) { throw "установщик не появился: $setup" }
 Write-Host "Готово: $setup"

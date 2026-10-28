@@ -1,0 +1,22 @@
+[package]
+name = "ixi-voice"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "IXI: голосовой ввод — микрофон, VAD, распознавание, активация по имени, горячая клавиша (этап 12.4)"
+
+[dependencies]
+ixi-core = { path = "../ixi-core" }
+ixi-platform = { path = "../ixi-platform" }
+ixi-resources = { path = "../ixi-resources" }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+whatlang = "0.18"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

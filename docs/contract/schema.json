@@ -1,7 +1,7 @@
 {
-  "$id": "https://alice.local/contract/core-commands.schema.json",
+  "$id": "https://ixi.local/contract/core-commands.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "Сгенерирован из crates/alice-contract. Правьте реестр, а не этот файл.",
+  "description": "Сгенерирован из crates/ixi-contract. Правьте реестр, а не этот файл.",
   "properties": {
     "method": {
       "description": "Имя команды ядра.",
@@ -71,7 +71,7 @@
   "required": [
     "method"
   ],
-  "title": "ALICE: контракт команд ядра",
+  "title": "IXI: контракт команд ядра",
   "type": "object",
   "x-commands": [
     {

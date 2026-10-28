@@ -1,19 +1,19 @@
-﻿# ALICE — проверка чистой установки.
+﻿# IXI — проверка чистой установки.
 #
-# Берёт готовый установщик `dist\ALICE-Setup-<версия>.exe`, ставит его во
+# Берёт готовый установщик `dist\IXI-Setup-<версия>.exe`, ставит его во
 # временный каталог, проверяет состав, запускает установленное окно и
 # `--self-check`, затем удаляет. Система после проверки остаётся чистой:
 # компоненты ИИ (4 ГБ) не скачиваются, ярлыки не создаются.
 #
 # Запуск:
 #   powershell -ExecutionPolicy Bypass -File scripts\verify_install.ps1
-#   powershell -ExecutionPolicy Bypass -File scripts\verify_install.ps1 -Setup dist\ALICE-Setup-0.5.0.exe
+#   powershell -ExecutionPolicy Bypass -File scripts\verify_install.ps1 -Setup dist\IXI-Setup-0.5.0.exe
 #
 # Сначала соберите установщик: scripts\build.ps1.
 
 param(
     [string]$Setup,
-    [string]$Dir = (Join-Path $env:TEMP "alice-install-test")
+    [string]$Dir = (Join-Path $env:TEMP "ixi-install-test")
 )
 
 $ErrorActionPreference = "Stop"
@@ -28,11 +28,11 @@ if (-not $Setup) {
     $cargo = Get-Content (Join-Path $root "Cargo.toml") -Raw
     $version = ([regex]::Match($cargo, '(?m)^\[workspace\.package\][\s\S]*?^version\s*=\s*"([^"]+)"')).Groups[1].Value
     if (-not $version) { Fail "не прочитал версию из Cargo.toml" }
-    $Setup = Join-Path $root "dist\ALICE-Setup-$version.exe"
+    $Setup = Join-Path $root "dist\IXI-Setup-$version.exe"
 }
 if (-not (Test-Path $Setup)) { Fail "нет установщика: $Setup (сначала scripts\build.ps1)" }
 $Setup = (Resolve-Path $Setup).Path
-$log = Join-Path $env:TEMP "alice-install.log"
+$log = Join-Path $env:TEMP "ixi-install.log"
 
 Write-Host "1/6 удаление прошлой попытки"
 if (Test-Path $Dir) { Remove-Item $Dir -Recurse -Force }
@@ -45,9 +45,9 @@ if ($install.ExitCode -ne 0) { Fail "установщик вернул $($instal
 
 Write-Host "3/6 состав установки"
 $required = @(
-    "alice-ui.exe",
-    "alice-cli.exe",
-    "config\alice.toml",
+    "ixi-ui.exe",
+    "ixi-cli.exe",
+    "config\ixi.toml",
     "LICENSE",
     "README.md",
     "scripts\fetch_runtime.ps1",
@@ -65,9 +65,9 @@ try {
     # `Start-Process` с перенаправлением потоков: PowerShell 5.1 иначе считает
     # любую строку в stderr (а CLI пишет туда «завершена штатно») ошибкой и
     # обрывает проверку, хотя код возврата 0.
-    $out = Join-Path $env:TEMP "alice-self-check.out"
-    $err = Join-Path $env:TEMP "alice-self-check.err"
-    $cli = Join-Path $Dir "alice-cli.exe"
+    $out = Join-Path $env:TEMP "ixi-self-check.out"
+    $err = Join-Path $env:TEMP "ixi-self-check.err"
+    $cli = Join-Path $Dir "ixi-cli.exe"
     $check = Start-Process -FilePath $cli -ArgumentList @("--self-check") `
         -WorkingDirectory $Dir -Wait -PassThru `
         -RedirectStandardOutput $out -RedirectStandardError $err -WindowStyle Hidden
@@ -76,11 +76,11 @@ try {
     if ($text -notmatch "READY") { Fail "self-check без READY:`n$text" }
     Write-Host "   self-check: READY"
 
-    $ui = Start-Process -FilePath ".\alice-ui.exe" -PassThru
+    $ui = Start-Process -FilePath ".\ixi-ui.exe" -PassThru
     Start-Sleep -Seconds 12
     $ui.Refresh()
     if ($ui.HasExited) { Fail "окно закрылось само (код $($ui.ExitCode))" }
-    if ($ui.MainWindowTitle -ne "ALICE") { Fail "заголовок окна '$($ui.MainWindowTitle)'" }
+    if ($ui.MainWindowTitle -ne "IXI") { Fail "заголовок окна '$($ui.MainWindowTitle)'" }
     Write-Host "   окно: $($ui.MainWindowTitle), $([math]::Round($ui.WorkingSet64 / 1MB, 1)) МБ"
     Stop-Process -Id $ui.Id -Force
 } finally {
@@ -88,16 +88,16 @@ try {
 }
 
 Write-Host "5/6 повторная установка сохраняет настройки"
-$config = Join-Path $Dir "config\alice.toml"
+$config = Join-Path $Dir "config\ixi.toml"
 Add-Content -Path $config -Value "# marker: settings survive upgrade"
 $again = Start-Process -FilePath $Setup -ArgumentList @(
     "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=$Dir", "/TASKS=", "/LOG=$log"
 ) -Wait -PassThru
 if ($again.ExitCode -ne 0) { Fail "повторная установка вернула $($again.ExitCode)" }
 if (-not (Select-String -Path $config -Pattern "settings survive upgrade" -Quiet)) {
-    Fail "повторная установка затёрла config\alice.toml"
+    Fail "повторная установка затёрла config\ixi.toml"
 }
-Write-Host "   config\alice.toml не затёрт, код 0"
+Write-Host "   config\ixi.toml не затёрт, код 0"
 
 Write-Host "6/6 удаление"
 $uninstaller = Join-Path $Dir "unins000.exe"
@@ -114,7 +114,7 @@ if (Test-Path $Dir) {
 
 # Компоненты ИИ и память живут отдельно и переживают удаление — это не мусор,
 # а данные пользователя.
-$runtime = Join-Path $env:LOCALAPPDATA "ALICE\runtime"
+$runtime = Join-Path $env:LOCALAPPDATA "IXI\runtime"
 $kept = if (Test-Path $runtime) { "да" } else { "нет (компоненты не ставились)" }
 Write-Host "   каталог удалён; runtime оставлен: $kept"
 Write-Host "ГОТОВО: чистая установка проверена"

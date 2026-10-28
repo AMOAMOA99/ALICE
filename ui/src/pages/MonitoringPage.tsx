@@ -100,7 +100,7 @@ export function MonitoringPage({
       <div className="info-grid">
         <div className="info">
           <span className="info__label">Источник</span>
-          <strong>alice-telemetry</strong>
+          <strong>ixi-telemetry</strong>
           <p>Единый фоновый сборщик для Command Center и текущего интерфейса.</p>
         </div>
         <div className="info">
@@ -111,7 +111,7 @@ export function MonitoringPage({
         <div className="info">
           <span className="info__label">Память</span>
           <strong>{state?.memory.entries ?? "—"} записей</strong>
-          <p>Счётчики памяти приходят из alice-memory, а не из интерфейса.</p>
+          <p>Счётчики памяти приходят из ixi-memory, а не из интерфейса.</p>
         </div>
         <div className="info">
           <span className="info__label">Состояние</span>

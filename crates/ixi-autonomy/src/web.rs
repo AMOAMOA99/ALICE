@@ -1,0 +1,396 @@
+//! Браузер и локальные документы (Шаг 12.6.1.7).
+//!
+//! Браузер — Python-воркер на Playwright с установленным Chrome; контекст
+//! изолирован (без профиля, cookies и паролей пользователя). Документы —
+//! локальный воркер (pypdf/python-docx), без облака.
+//!
+//! Содержимое страниц и документов — недоверенные данные: оно не меняет
+//! разрешения и не превращается в команды.
+
+use std::ffi::OsString;
+use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+
+/// Встроенные воркеры.
+/// Скрыть окно консоли у дочернего процесса.
+#[cfg(windows)]
+fn hide_console(command: &mut std::process::Command) {
+    use std::os::windows::process::CommandExt;
+    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+}
+
+#[cfg(not(windows))]
+fn hide_console(_command: &mut std::process::Command) {}
+
+const BROWSER_SCRIPT: &str = include_str!("../../../services/browser/browser_worker.py");
+const DOCUMENT_SCRIPT: &str = include_str!("../../../services/documents/document_worker.py");
+
+/// Верхняя граница ответа воркера.
+const RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Ошибка браузера/документов.
+#[derive(Debug, thiserror::Error)]
+pub enum WebError {
+    /// Возможность недоступна.
+    #[error("недоступно: {what}: {why}")]
+    Unavailable {
+        /// Чего нет.
+        what: String,
+        /// Почему.
+        why: String,
+    },
+    /// Ошибка выполнения.
+    #[error("ошибка: {0}")]
+    Failed(String),
+    /// Тайм-аут.
+    #[error("тайм-аут: {0}")]
+    Timeout(String),
+}
+
+fn unavailable(what: &str, why: impl Into<String>) -> WebError {
+    WebError::Unavailable {
+        what: what.to_string(),
+        why: why.into(),
+    }
+}
+
+impl From<String> for WebError {
+    fn from(error: String) -> Self {
+        WebError::Failed(error)
+    }
+}
+
+impl From<&str> for WebError {
+    fn from(error: &str) -> Self {
+        WebError::Failed(error.to_string())
+    }
+}
+
+struct Worker {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<std::process::ChildStdout>,
+}
+
+impl Worker {
+    fn start(python: &OsString, script: &std::path::Path, what: &str) -> Result<Self, WebError> {
+        let mut process_command = Command::new(python);
+        hide_console(&mut process_command);
+        // Web-воркер работает с внешними страницами: секреты IXI ему не нужны
+        // и не должны быть достижимы из его окружения.
+        ixi_platform::env::apply(&mut process_command);
+        let mut child = process_command
+            .arg("-u")
+            .arg(script)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|error| unavailable(what, format!("Python не запущен: {error}")))?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| WebError::Failed("воркер не отдал stdin".into()))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| WebError::Failed("воркер не отдал stdout".into()))?;
+        let mut worker = Self {
+            child,
+            stdin,
+            stdout: BufReader::new(stdout),
+        };
+        let ready = worker.read_line(Duration::from_secs(20))?;
+        if ready.get("type").and_then(Value::as_str) == Some("error") {
+            let message = ready
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("воркер не готов");
+            return Err(unavailable(what, message));
+        }
+        Ok(worker)
+    }
+
+    fn send(&mut self, request: &Value) -> Result<Value, WebError> {
+        let line = serde_json::to_string(request)
+            .map_err(|error| WebError::Failed(format!("запрос: {error}")))?;
+        self.stdin
+            .write_all(line.as_bytes())
+            .and_then(|()| self.stdin.write_all(b"\n"))
+            .and_then(|()| self.stdin.flush())
+            .map_err(|error| WebError::Failed(format!("передача запроса: {error}")))?;
+        self.read_line(RESPONSE_TIMEOUT)
+    }
+
+    fn read_line(&mut self, timeout: Duration) -> Result<Value, WebError> {
+        // Чтение с верхней границей времени: воркер может зависнуть.
+        let deadline = Instant::now() + timeout;
+        let mut line = String::new();
+        loop {
+            if Instant::now() >= deadline {
+                return Err(WebError::Timeout("ответ воркера".into()));
+            }
+            line.clear();
+            let read = self
+                .stdout
+                .read_line(&mut line)
+                .map_err(|error| WebError::Failed(format!("чтение ответа: {error}")))?;
+            if read == 0 {
+                return Err(WebError::Failed("воркер закрыл поток".into()));
+            }
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let value: Value = serde_json::from_str(trimmed)
+                .map_err(|error| WebError::Failed(format!("некорректный JSON: {error}")))?;
+            if value.get("type").and_then(Value::as_str) == Some("error") {
+                let message = value
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("ошибка воркера");
+                return Err(WebError::Failed(message.to_string()));
+            }
+            return Ok(value);
+        }
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        let _ = self.stdin.write_all(b"{\"cmd\":\"shutdown\"}\n");
+        let _ = self.stdin.flush();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Браузер (Playwright).
+pub struct Browser {
+    python: OsString,
+    script: PathBuf,
+    worker: Mutex<Option<Worker>>,
+}
+
+impl Browser {
+    /// Создать адаптер.
+    pub fn new() -> Self {
+        Self {
+            python: std::env::var_os("IXI_PYTHON").unwrap_or_else(|| OsString::from("python")),
+            script: std::env::var_os("IXI_BROWSER_WORKER")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| write_script("browser_worker.py", BROWSER_SCRIPT)),
+            worker: Mutex::new(None),
+        }
+    }
+
+    fn call(&self, request: &Value) -> Result<Value, WebError> {
+        let mut guard = self
+            .worker
+            .lock()
+            .map_err(|_| WebError::Failed("состояние браузера повреждено".into()))?;
+        if guard.is_none() {
+            *guard = Some(Worker::start(&self.python, &self.script, "браузер")?);
+        }
+        let worker = guard
+            .as_mut()
+            .ok_or_else(|| WebError::Failed("воркер не запущен".into()))?;
+        worker.send(request)
+    }
+
+    /// Проверить доступность.
+    pub fn probe(&self) -> Result<String, WebError> {
+        let response = self.call(&serde_json::json!({"cmd": "probe"}))?;
+        Ok(response
+            .get("version")
+            .and_then(Value::as_str)
+            .unwrap_or("playwright")
+            .to_string())
+    }
+
+    /// Открыть URL; возвращает итоговый адрес и заголовок.
+    pub fn open(&self, url: &str) -> Result<(String, String), WebError> {
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            return Err(WebError::Failed(
+                "разрешены только http/https (file:// и data: запрещены)".into(),
+            ));
+        }
+        let response = self.call(&serde_json::json!({"cmd": "open", "url": url}))?;
+        Ok((
+            response
+                .get("url")
+                .and_then(Value::as_str)
+                .unwrap_or(url)
+                .to_string(),
+            response
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+        ))
+    }
+
+    /// Текст страницы или элемента.
+    pub fn text(&self, selector: Option<&str>) -> Result<String, WebError> {
+        let response = self.call(&serde_json::json!({"cmd": "text", "selector": selector}))?;
+        Ok(response
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string())
+    }
+
+    /// Клик по селектору.
+    pub fn click(&self, selector: &str) -> Result<(), WebError> {
+        self.call(&serde_json::json!({"cmd": "click", "selector": selector}))?;
+        Ok(())
+    }
+
+    /// Заполнить поле.
+    pub fn fill(&self, selector: &str, text: &str) -> Result<(), WebError> {
+        self.call(&serde_json::json!({"cmd": "fill", "selector": selector, "text": text}))?;
+        Ok(())
+    }
+
+    /// Ссылки страницы.
+    pub fn links(&self) -> Result<Vec<(String, String)>, WebError> {
+        let response = self.call(&serde_json::json!({"cmd": "links"}))?;
+        let links = response
+            .get("links")
+            .and_then(Value::as_array)
+            .ok_or_else(|| WebError::Failed("ответ без links".into()))?;
+        Ok(links
+            .iter()
+            .map(|link| {
+                (
+                    link.get("href")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string(),
+                    link.get("text")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string(),
+                )
+            })
+            .collect())
+    }
+}
+
+impl Default for Browser {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Извлечённая страница документа.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentPage {
+    /// Номер страницы (1 для текста/DOCX).
+    pub page: u32,
+    /// Текст.
+    pub text: String,
+}
+
+/// Локальные документы.
+pub struct Documents {
+    python: OsString,
+    script: PathBuf,
+    worker: Mutex<Option<Worker>>,
+}
+
+impl Documents {
+    /// Создать адаптер.
+    pub fn new() -> Self {
+        Self {
+            python: std::env::var_os("IXI_PYTHON").unwrap_or_else(|| OsString::from("python")),
+            script: std::env::var_os("IXI_DOCUMENTS_WORKER")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| write_script("document_worker.py", DOCUMENT_SCRIPT)),
+            worker: Mutex::new(None),
+        }
+    }
+
+    /// Извлечь текст из локального файла.
+    pub fn extract(&self, path: &std::path::Path) -> Result<Vec<DocumentPage>, WebError> {
+        if !path.is_file() {
+            return Err(WebError::Failed(format!(
+                "файл не найден: {}",
+                path.display()
+            )));
+        }
+        let mut guard = self
+            .worker
+            .lock()
+            .map_err(|_| WebError::Failed("состояние документов повреждено".into()))?;
+        if guard.is_none() {
+            *guard = Some(Worker::start(&self.python, &self.script, "документы")?);
+        }
+        let worker = guard
+            .as_mut()
+            .ok_or_else(|| WebError::Failed("воркер не запущен".into()))?;
+        let response = worker.send(&serde_json::json!({
+            "cmd": "extract",
+            "path": path.to_string_lossy(),
+        }))?;
+        let pages = response
+            .get("pages")
+            .and_then(Value::as_array)
+            .ok_or_else(|| WebError::Failed("ответ без pages".into()))?;
+        Ok(pages
+            .iter()
+            .map(|page| DocumentPage {
+                page: page.get("page").and_then(Value::as_u64).unwrap_or(1) as u32,
+                text: page
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+            })
+            .collect())
+    }
+}
+
+impl Default for Documents {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Найти фрагменты текста по запросу (без embeddings: точное вхождение).
+pub fn search(pages: &[DocumentPage], query: &str, limit: usize) -> Vec<(u32, String)> {
+    let wanted = query.trim().to_lowercase();
+    if wanted.is_empty() || limit == 0 {
+        return Vec::new();
+    }
+    let mut result = Vec::new();
+    for page in pages {
+        for line in page.text.lines() {
+            if line.to_lowercase().contains(&wanted) {
+                result.push((page.page, line.trim().to_string()));
+                if result.len() >= limit {
+                    return result;
+                }
+            }
+        }
+    }
+    result
+}
+
+fn write_script(name: &str, body: &str) -> PathBuf {
+    let directory = std::env::temp_dir().join("ixi-workers");
+    if std::fs::create_dir_all(&directory).is_err() {
+        return PathBuf::from("");
+    }
+    let path = directory.join(name);
+    let current = std::fs::read_to_string(&path).ok();
+    if current.as_deref() != Some(body) && std::fs::write(&path, body).is_err() {
+        return PathBuf::from("");
+    }
+    path
+}

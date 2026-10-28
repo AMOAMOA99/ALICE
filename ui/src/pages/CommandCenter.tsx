@@ -101,7 +101,7 @@ export function CommandCenter({
     elapsed,
     runningTask: runningTask?.title ?? null,
     micError: voice.micError,
-    aliceError: voice.aliceError,
+    ixiError: voice.ixiError,
   });
 
   const meta = state
@@ -369,7 +369,7 @@ export function CommandCenter({
         </Panel>
 
         <Panel
-          title="Память A.L.I.C.E."
+          title="Память IXI"
           icon={<Brain size={16} />}
           aside={
             state?.memory.status === "ready" ? undefined : (
@@ -601,13 +601,13 @@ function visualFor(
   if (chatBusy) {
     return "thinking";
   }
-  if (voice.aliceState === "synthesizing") {
+  if (voice.ixiState === "synthesizing") {
     return "thinking";
   }
-  if (voice.aliceState === "speaking") {
+  if (voice.ixiState === "speaking") {
     return "speaking";
   }
-  if (voice.aliceState === "error" || voice.micState === "error") {
+  if (voice.ixiState === "error" || voice.micState === "error") {
     return "limited";
   }
   if (taskRunning) {
@@ -661,14 +661,14 @@ function coreDetail(input: {
   elapsed: number;
   runningTask: string | null;
   micError: string | null;
-  aliceError: string | null;
+  ixiError: string | null;
 }): string {
   const { visual, state } = input;
   switch (visual) {
     case "thinking":
       return input.chatBusy
         ? `«${truncate(input.pendingText ?? "запрос", 64)}» · ${input.elapsed.toFixed(1)} с`
-        : "Синтез голоса A.L.I.C.E.";
+        : "Синтез голоса IXI";
     case "speaking":
       return input.lastText
         ? truncate(input.lastText, 72)
@@ -684,7 +684,7 @@ function coreDetail(input: {
     case "limited":
       return (
         input.micError ??
-        input.aliceError ??
+        input.ixiError ??
         state?.core.message ??
         "Работа с ограничениями"
       );

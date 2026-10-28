@@ -18,7 +18,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-RUNTIME = Path.home() / "AppData" / "Local" / "ALICE" / "runtime"
+RUNTIME = Path.home() / "AppData" / "Local" / "IXI" / "runtime"
 SERVER = RUNTIME / "cuda" / "llama-server.exe"
 MODELS = RUNTIME / "models"
 

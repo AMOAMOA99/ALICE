@@ -32,25 +32,25 @@ class WorkerUnitTests(unittest.TestCase):
     def test_language_detection(self) -> None:
         self.assertEqual(qwen_worker._detect_language("Привет, мир"), "Russian")
         self.assertEqual(qwen_worker._detect_language("Hello, world"), "English")
-        self.assertEqual(qwen_worker._detect_language("Привет, Alice"), "Auto")
+        self.assertEqual(qwen_worker._detect_language("Привет, Ixi"), "Auto")
 
-    def test_alice_name_is_localized_for_russian(self) -> None:
+    def test_ixi_name_is_localized_for_russian(self) -> None:
         self.assertEqual(
-            qwen_worker._normalize_for_tts("Привет, A.L.I.C.E.", "Russian"),
-            "Привет, Алиса.",
+            qwen_worker._normalize_for_tts("Привет, IXI", "Russian"),
+            "Привет, Икси.",
         )
         self.assertEqual(
-            qwen_worker._normalize_for_tts("Привет, Alice", "Auto"),
-            "Привет, Алиса",
+            qwen_worker._normalize_for_tts("Привет, Ixi", "Auto"),
+            "Привет, Икси",
         )
         self.assertEqual(
-            qwen_worker._normalize_for_tts("Hello, A.L.I.C.E.", "English"),
-            "Hello, A.L.I.C.E.",
+            qwen_worker._normalize_for_tts("Hello, IXI", "English"),
+            "Hello, IXI",
         )
 
     def test_long_text_is_split_into_short_chunks(self) -> None:
         text = (
-            "Привет. Меня зовут Алиса. Я говорю естественным, мягким и тёплым "
+            "Привет. Меня зовут Икси. Я говорю естественным, мягким и тёплым "
             "голосом. Это проверка русской речи."
         )
         self.assertEqual(len(qwen_worker._split_for_qwen(text)), 1)

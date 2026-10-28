@@ -12,7 +12,7 @@ interface CommandInputProps {
 export function CommandInput({
   busy,
   compact = false,
-  placeholder = "Спросить A.L.I.C.E. или дать команду…",
+  placeholder = "Спросить IXI или дать команду…",
   autoFocus = false,
   onSend,
 }: CommandInputProps) {
@@ -36,7 +36,7 @@ export function CommandInput({
         value={text}
         onChange={(event) => setText(event.target.value)}
         placeholder={placeholder}
-        aria-label="Команда A.L.I.C.E."
+        aria-label="Команда IXI"
         autoComplete="off"
         spellCheck={false}
         autoFocus={autoFocus}

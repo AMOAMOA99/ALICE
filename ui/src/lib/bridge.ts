@@ -38,12 +38,12 @@ import type {
   UpdateInstall,
 } from "./types";
 
-// Одна оболочка после гейта X (ADR-0023/0021): Electron — window.alice из
-// preload. В обычном браузере (vite dev) window.alice нет: интерфейс должен
+// Одна оболочка после гейта X (ADR-0023/0021): Electron — window.ixi из
+// preload. В обычном браузере (vite dev) window.ixi нет: интерфейс должен
 // честно показать, что ядро недоступно, а не подставлять демонстрационные
 // данные.
 export const isElectron = (): boolean =>
-  typeof window !== "undefined" && window.alice?.shell === "electron";
+  typeof window !== "undefined" && window.ixi?.shell === "electron";
 
 // «Ядро доступно» для страниц.
 export const hasCore = (): boolean => isElectron();
@@ -66,11 +66,11 @@ function reason(error: unknown): string {
 async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   if (!isElectron()) {
     throw new BridgeError(
-      "Оболочка Electron не запущена: ядро ALICE недоступно",
+      "Оболочка Electron не запущена: ядро IXI недоступно",
     );
   }
   try {
-    return await window.alice!.invoke<T>(command, args);
+    return await window.ixi!.invoke<T>(command, args);
   } catch (error) {
     throw new BridgeError(reason(error));
   }

@@ -22,6 +22,6 @@ describe("speechPhrases", () => {
   });
 
   it("не теряет текст без знаков препинания", () => {
-    expect(speechPhrases("привет алиса")).toEqual(["привет алиса"]);
+    expect(speechPhrases("привет икси")).toEqual(["привет икси"]);
   });
 });

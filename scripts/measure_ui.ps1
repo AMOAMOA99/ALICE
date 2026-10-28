@@ -1,16 +1,16 @@
-﻿# ALICE — реальные замеры интерфейса.
+﻿# IXI — реальные замеры интерфейса.
 #
 # Запуск: powershell -ExecutionPolicy Bypass -File scripts\measure_ui.ps1
-# Требует собранный target\release\alice-ui.exe.
+# Требует собранный target\release\ixi-ui.exe.
 #
 # Печатает: время до окна, RAM сразу и через 30/60 с, CPU-время за 10 с,
 # число потоков и дескрипторов. Никаких выдуманных чисел: только замеры.
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
-$exe = Join-Path $root "target\release\alice-ui.exe"
+$exe = Join-Path $root "target\release\ixi-ui.exe"
 if (-not (Test-Path $exe)) {
-    throw "Не найден $exe. Соберите: cargo build --release -p alice-ui"
+    throw "Не найден $exe. Соберите: cargo build --release -p ixi-ui"
 }
 
 $start = Get-Date
@@ -19,7 +19,7 @@ $windowMs = $null
 for ($i = 0; $i -lt 200; $i++) {
     Start-Sleep -Milliseconds 50
     $process.Refresh()
-    if ($process.MainWindowTitle -like "*ALICE*") {
+    if ($process.MainWindowTitle -like "*IXI*") {
         $windowMs = [int]((Get-Date) - $start).TotalMilliseconds
         break
     }
@@ -45,7 +45,7 @@ Start-Sleep -Seconds 20
 $process.Refresh()
 $ram60 = [math]::Round($process.WorkingSet64 / 1MB, 1)
 
-Write-Host "=== ALICE UI: замеры ==="
+Write-Host "=== IXI UI: замеры ==="
 Write-Host "окно, мс:            $windowMs"
 Write-Host "RAM старт, МБ:       $ramStart"
 Write-Host "RAM +30 с, МБ:       $ram30"

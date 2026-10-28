@@ -64,22 +64,22 @@ jobs:
         # ни модель, ни рабочий стол.
         run: >
           cargo test
-          -p alice-cli
-          -p alice-events
-          -p alice-fault
-          -p alice-intent
-          -p alice-memory
-          -p alice-modules
-          -p alice-plugins
-          -p alice-resources
-          -p alice-tasks
-          -p alice-tools
+          -p ixi-cli
+          -p ixi-events
+          -p ixi-fault
+          -p ixi-intent
+          -p ixi-memory
+          -p ixi-modules
+          -p ixi-plugins
+          -p ixi-resources
+          -p ixi-tasks
+          -p ixi-tools
           --tests
 
       - name: Голос — разбор текста и очередь фраз
         # `tts_criteria` герметичен: проверяется нормализация и нарезка фраз,
         # а не синтез. Сам синтез требует весов Qwen и живёт в уровне `live`.
-        run: cargo test -p alice-voice --test tts_criteria
+        run: cargo test -p ixi-voice --test tts_criteria
 
   # ───────────────────────────────────────────────────────────────
   # Уровень 2: контракт. Реестр — единственный источник истины.
@@ -98,14 +98,14 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Реестр, doc-lint и инварианты
-        run: cargo test -p alice-contract
+        run: cargo test -p ixi-contract
 
       - name: Артефакты не разошлись с реестром
         # Падает, если core-contract.ts или schema.json устарели.
-        run: cargo run -p alice-contract --bin generate -- --check
+        run: cargo run -p ixi-contract --bin generate -- --check
 
       - name: Паритет команд через живой процесс ядра
-        run: cargo test -p alice-core-daemon --test parity
+        run: cargo test -p ixi-core-daemon --test parity
 
       - name: Установка Node
         uses: actions/setup-node@v4
@@ -154,14 +154,14 @@ jobs:
 
       - name: Платформа — рабочий стол, ввод, экран
         run: >
-          cargo test -p alice-platform
+          cargo test -p ixi-platform
           --test platform_criteria
           --test screen_criteria
           --test input_criteria
           --test uia_criteria
 
       - name: Автономия — критерии приёмки
-        run: cargo test -p alice-autonomy --test acceptance_criteria
+        run: cargo test -p ixi-autonomy --test acceptance_criteria
 
       - name: Установка Node
         uses: actions/setup-node@v4
@@ -197,13 +197,13 @@ jobs:
         run: cargo test --workspace -- --ignored
 
       - name: Критерий ИИ на настоящей модели
-        # Требует llama-server и GGUF-модель (ALICE_LLAMA_SERVER,
-        # ALICE_MODEL_DIR). Без них тест честно падает с инструкцией.
-        run: cargo test -p alice-ai --test ai_criteria
+        # Требует llama-server и GGUF-модель (IXI_LLAMA_SERVER,
+        # IXI_MODEL_DIR). Без них тест честно падает с инструкцией.
+        run: cargo test -p ixi-ai --test ai_criteria
 
       - name: Критерий голоса на настоящем Vosk
-        # Требует libvosk и модель (ALICE_VOSK_LIB, ALICE_VOSK_MODEL).
-        run: cargo test -p alice-voice --test voice_criteria
+        # Требует libvosk и модель (IXI_VOSK_LIB, IXI_VOSK_MODEL).
+        run: cargo test -p ixi-voice --test voice_criteria
 
   # ───────────────────────────────────────────────────────────────
   # Секреты: отдельно от всего, на своём раннере.

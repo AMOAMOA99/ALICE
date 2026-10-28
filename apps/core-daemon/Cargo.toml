@@ -1,6 +1,6 @@
 [package]
-name = "alice-core-daemon"
-description = "ALICE: процесс ядра для оболочек (JSON-RPC поверх stdio, этап 13)"
+name = "ixi-core-daemon"
+description = "IXI: процесс ядра для оболочек (JSON-RPC поверх stdio, этап 13)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,12 +8,12 @@ license.workspace = true
 authors.workspace = true
 
 [[bin]]
-name = "alice-core-daemon"
+name = "ixi-core-daemon"
 path = "src/main.rs"
 
 [dependencies]
-alice-core = { path = "../../crates/alice-core" }
-alice-desktop-core = { path = "../../crates/alice-desktop-core" }
+ixi-core = { path = "../../crates/ixi-core" }
+ixi-desktop-core = { path = "../../crates/ixi-desktop-core" }
 serde_json.workspace = true
 tokio.workspace = true
 

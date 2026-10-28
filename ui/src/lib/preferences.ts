@@ -23,7 +23,7 @@ export interface UiPreferences {
   refreshMs: RefreshPreference;
 }
 
-export const UI_PREFERENCES_KEY = "alice.ui.preferences.v1";
+export const UI_PREFERENCES_KEY = "ixi.ui.preferences.v1";
 
 export const DEFAULT_UI_PREFERENCES: UiPreferences = {
   motion: "system",

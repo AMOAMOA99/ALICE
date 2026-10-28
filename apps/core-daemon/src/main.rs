@@ -1,10 +1,10 @@
-//! Процесс ядра ALICE для оболочек (этап 13, ADR-0023).
+//! Процесс ядра IXI для оболочек (этап 13, ADR-0023).
 //!
 //! Общается с Electron (и любым другим клиентом) по JSON-RPC 2.0 поверх stdio:
 //! одна строка — один запрос, одна строка — один ответ. В stdout попадают
 //! только протокольные сообщения; диагностика идёт в stderr.
 //!
-//! Ядро не зависит от UI: тот же `alice-desktop-core`, что используют Tauri и
+//! Ядро не зависит от UI: тот же `ixi-desktop-core`, что используют Tauri и
 //! Electron. Никаких фиктивных данных: ошибка — это ошибка.
 
 use std::io::{BufRead, Write};
@@ -39,7 +39,7 @@ fn error_reply(id: Value, code: i64, message: &str) -> Value {
     })
 }
 
-async fn handle(desktop: Arc<alice_desktop_core::Desktop>, output: Output, line: String) {
+async fn handle(desktop: Arc<ixi_desktop_core::Desktop>, output: Output, line: String) {
     let request: Value = match serde_json::from_str(&line) {
         Ok(value) => value,
         Err(error) => {
@@ -74,8 +74,8 @@ async fn handle(desktop: Arc<alice_desktop_core::Desktop>, output: Output, line:
                 "id": id,
                 "result": {
                     "state": "ready",
-                    "version": alice_desktop_core::version(),
-                    "commands": alice_desktop_core::COMMANDS,
+                    "version": ixi_desktop_core::version(),
+                    "commands": ixi_desktop_core::COMMANDS,
                     "pid": std::process::id(),
                 },
             }),
@@ -91,7 +91,7 @@ async fn handle(desktop: Arc<alice_desktop_core::Desktop>, output: Output, line:
         std::process::exit(0);
     }
 
-    if !alice_desktop_core::COMMANDS.contains(&method) {
+    if !ixi_desktop_core::COMMANDS.contains(&method) {
         send(
             &output,
             &error_reply(
@@ -103,7 +103,7 @@ async fn handle(desktop: Arc<alice_desktop_core::Desktop>, output: Output, line:
         return;
     }
 
-    match alice_desktop_core::dispatch(&desktop, method, args).await {
+    match ixi_desktop_core::dispatch(&desktop, method, args).await {
         Ok(result) => send(
             &output,
             &json!({ "jsonrpc": "2.0", "id": id, "result": result }),
@@ -115,17 +115,17 @@ async fn handle(desktop: Arc<alice_desktop_core::Desktop>, output: Output, line:
 fn main() {
     // stdout — только протокол: журнал ядра уходит в stderr, иначе его
     // строки перемешаются с ответами JSON-RPC.
-    alice_core::logging::set_console(alice_core::logging::Console::Stderr);
+    ixi_core::logging::set_console(ixi_core::logging::Console::Stderr);
 
     let runtime = match Runtime::new() {
         Ok(runtime) => runtime,
         Err(error) => {
-            eprintln!("[alice-core] не удалось создать runtime: {error}");
+            eprintln!("[ixi-core] не удалось создать runtime: {error}");
             std::process::exit(1);
         }
     };
 
-    let desktop = alice_desktop_core::start();
+    let desktop = ixi_desktop_core::start();
     let output: Output = Arc::new(Mutex::new(std::io::stdout()));
 
     send(
@@ -134,8 +134,8 @@ fn main() {
             "jsonrpc": "2.0",
             "method": "core_ready",
             "params": {
-                "version": alice_desktop_core::version(),
-                "commands": alice_desktop_core::COMMANDS.len(),
+                "version": ixi_desktop_core::version(),
+                "commands": ixi_desktop_core::COMMANDS.len(),
                 "pid": std::process::id(),
             },
         }),

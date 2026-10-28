@@ -1,4 +1,4 @@
-# UIA-воркер ALICE
+# UIA-воркер IXI
 
 Воркер читает структуру интерфейса Windows через UI Automation (COM) и
 общается с ядром построчным JSON через stdin/stdout.

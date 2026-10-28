@@ -35,7 +35,7 @@ const state = {
       { domain: "tool_results", count: 0, disabled: false },
       { domain: "statistics", count: 0, disabled: false },
     ],
-    note: "SQLite alice-memory",
+    note: "SQLite ixi-memory",
   },
 } as unknown as SystemState;
 

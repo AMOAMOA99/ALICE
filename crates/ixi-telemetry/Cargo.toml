@@ -1,0 +1,16 @@
+[package]
+name = "ixi-telemetry"
+description = "IXI: фоновый сбор телеметрии (CPU, RAM, диски, GPU, память) для интерфейсов"
+version.workspace = true
+edition.workspace = true
+rust-version = "1.75"
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+ixi-platform = { path = "../ixi-platform" }
+ixi-memory = { path = "../ixi-memory" }
+ixi-resources = { path = "../ixi-resources" }
+
+[lints]
+workspace = true

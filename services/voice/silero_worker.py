@@ -1,4 +1,4 @@
-"""Silero TTS worker для ALICE.
+"""Silero TTS worker для IXI.
 
 Голоса Kira (xenia/kseniya/baya) — это публичные модели Silero, не код Kira.
 Лицензия российских голосов Silero: CC BY-NC 4.0 (некоммерческое
@@ -49,16 +49,16 @@ def known_ssml_latin_failure(error):
 
 
 def model_root():
-    root = os.environ.get("ALICE_SILERO")
+    root = os.environ.get("IXI_SILERO")
     if root:
         return root
     base = os.environ.get("LOCALAPPDATA") or os.environ.get("TEMP") or "."
-    return os.path.join(base, "ALICE", "runtime", "silero")
+    return os.path.join(base, "IXI", "runtime", "silero")
 
 
 def model_path():
     """Путь к модели: явный выбор, затем v5_5 (SSML), затем v5_ru."""
-    explicit = os.environ.get("ALICE_SILERO_MODEL")
+    explicit = os.environ.get("IXI_SILERO_MODEL")
     if explicit:
         if os.path.isabs(explicit):
             return explicit

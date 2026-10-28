@@ -1,7 +1,7 @@
 # coding=utf-8
-# Copyright 2026 The A.L.I.C.E. project.
+# Copyright 2026 The IXI project.
 # SPDX-License-Identifier: MIT
-"""Qwen3-TTS Base worker for A.L.I.C.E. (clone only).
+"""Qwen3-TTS Base worker for IXI (clone only).
 
 The worker is intentionally small: it speaks a line-oriented JSON protocol on
 stdin/stdout and keeps the heavy model in this process only.  The Rust side
@@ -61,28 +61,28 @@ os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
 DEFAULT_MODEL_DIR = (
     Path(os.environ.get("LOCALAPPDATA", tempfile.gettempdir()))
-    / "ALICE"
+    / "IXI"
     / "runtime"
     / "qwen3tts"
     / "Qwen3-TTS-12Hz-1.7B-Base"
 )
 
 # Клонирование использует Base-веса (`tts_model_type` = base). Прямой путь можно
-# переопределить `ALICE_QWEN3_TTS_CLONE`, затем общим `ALICE_QWEN3_TTS`.
+# переопределить `IXI_QWEN3_TTS_CLONE`, затем общим `IXI_QWEN3_TTS`.
 MODEL_DIR = Path(
     os.environ.get(
-        "ALICE_QWEN3_TTS_CLONE",
-        os.environ.get("ALICE_QWEN3_TTS", str(DEFAULT_MODEL_DIR)),
+        "IXI_QWEN3_TTS_CLONE",
+        os.environ.get("IXI_QWEN3_TTS", str(DEFAULT_MODEL_DIR)),
     )
 )
 
 MODEL_NAME = "Qwen3-TTS-12Hz-1.7B-Base"
 CACHE_DIR = Path(
     os.environ.get(
-        "ALICE_QWEN3_CACHE",
+        "IXI_QWEN3_CACHE",
         str(
             Path(os.environ.get("LOCALAPPDATA", tempfile.gettempdir()))
-            / "ALICE"
+            / "IXI"
             / "cache"
             / "tts"
             / "qwen3"
@@ -92,13 +92,13 @@ CACHE_DIR = Path(
 
 # Keep the allocator below the whole card.  The desktop, LLM and CV modules
 # share the same RTX 3060; 8 GiB is a configurable default, not a hard promise.
-VRAM_BUDGET_GB = float(os.environ.get("ALICE_QWEN3_VRAM_GB", "8.0"))
+VRAM_BUDGET_GB = float(os.environ.get("IXI_QWEN3_VRAM_GB", "8.0"))
 
 # Быстрый цикл генерации (StaticCache + CUDA Graphs, `qwen3tts_fast.py`).
 # По умолчанию включён: живой замер воркера дал RTF 0,96 против 3,30 на
-# библиотечном пути. `ALICE_QWEN3_FAST=0` возвращает эталонный путь (он же
+# библиотечном пути. `IXI_QWEN3_FAST=0` возвращает эталонный путь (он же
 # используется для сравнительных замеров).
-FAST_PATH = os.environ.get("ALICE_QWEN3_FAST", "1").strip().lower() not in {
+FAST_PATH = os.environ.get("IXI_QWEN3_FAST", "1").strip().lower() not in {
     "0",
     "false",
     "no",
@@ -112,7 +112,7 @@ _SPACES = re.compile(r"[ \t]+")
 # The product name is written in Latin, but VoiceDesign may switch to English
 # or spell it letter by letter in a Russian sentence.  Replace only the known
 # name; a general transliteration would damage technical terms.
-_ALICE_NAME = re.compile(r"\bA\.?\s*L\.?\s*I\.?\s*C\.?\s*E\b", re.IGNORECASE)
+_IXI_NAME = re.compile(r"\bA\.?\s*L\.?\s*I\.?\s*C\.?\s*E\b", re.IGNORECASE)
 
 # Original stdout for the JSON protocol.  `main()` may redirect `sys.stdout`
 # to stderr to keep third-party prints out of the protocol.
@@ -162,20 +162,20 @@ def _detect_language(text: str) -> str:
 def _normalize_for_tts(text: str, language: str) -> str:
     """Replace the Latin product name in Russian speech.
 
-    `A.L.I.C.E.` in a Russian phrase made the model switch to English or spell
+    `IXI` in a Russian phrase made the model switch to English or spell
     the letters; the real 44.56 s RU WAV was such a failure.  Only the known
     name is replaced, not technical Latin terms in general.
     """
     if language == "Russian" or (language == "Auto" and _CYRILLIC.search(text)):
-        return _ALICE_NAME.sub("Алиса", text)
+        return _IXI_NAME.sub("Икси", text)
     return text
 
 
 # VoiceDesign can ramble on long Russian input.  The default 240 keeps a normal
 # short phrase (the 110-char smoke text) as one request; the Rust layer already
 # splits at 420.  Longer text is chunked to limit runaway.  Tunable for
-# experiments with ALICE_QWEN3_MAX_CHARS.
-MAX_QWEN_CHARS = max(40, int(os.environ.get("ALICE_QWEN3_MAX_CHARS", "240")))
+# experiments with IXI_QWEN3_MAX_CHARS.
+MAX_QWEN_CHARS = max(40, int(os.environ.get("IXI_QWEN3_MAX_CHARS", "240")))
 _SENTENCE_SPLIT = re.compile(r"(?<=[.!?…])\s+")
 
 
@@ -746,7 +746,7 @@ def main() -> int:
                         "plain": _plain_text("<speak>Привет &amp; пока</speak>"),
                         "russian": _detect_language("Привет, мир"),
                         "english": _detect_language("Hello, world"),
-                        "mixed": _detect_language("Привет, Alice"),
+                        "mixed": _detect_language("Привет, Ixi"),
                         "model_present": (MODEL_DIR / "model.safetensors").is_file(),
                     }
                 )
@@ -769,11 +769,11 @@ def main() -> int:
                 _error(
                     "oom",
                     "CUDA OOM while running Qwen3-TTS; the model was unloaded. "
-                    f"Lower ALICE_QWEN3_VRAM_GB or free VRAM. Details: {error}",
+                    f"Lower IXI_QWEN3_VRAM_GB or free VRAM. Details: {error}",
                 )
             else:
                 _error("synthesis", f"{type(error).__name__}: {error}")
-            if os.environ.get("ALICE_QWEN3_DEBUG"):
+            if os.environ.get("IXI_QWEN3_DEBUG"):
                 traceback.print_exc(file=sys.stderr)
     return 0
 

@@ -23,9 +23,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 PY_QWEN = (
     Path(os.environ.get("LOCALAPPDATA", ""))
-    / "ALICE/runtime/venvs/qwen3tts/Scripts/python.exe"
+    / "IXI/runtime/venvs/qwen3tts/Scripts/python.exe"
 )
-DEFAULT_WAV = Path(os.environ["TEMP"]) / "alice-dialog-question.wav"
+DEFAULT_WAV = Path(os.environ["TEMP"]) / "ixi-dialog-question.wav"
 
 
 def run_vosk(wav: Path) -> dict:

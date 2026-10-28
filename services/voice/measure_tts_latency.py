@@ -23,12 +23,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 WORKER = ROOT / "services" / "voice" / "qwen_worker.py"
 PY = Path(
-    Path(os.environ.get("LOCALAPPDATA", "")) / "ALICE/runtime/venvs/qwen3tts/Scripts/python.exe"
+    Path(os.environ.get("LOCALAPPDATA", "")) / "IXI/runtime/venvs/qwen3tts/Scripts/python.exe"
 )
-REF_AUDIO = Path(os.environ.get("LOCALAPPDATA", "")) / "ALICE/runtime/qwen3tts/voice-clone/reference.wav"
-REF_TEXT = Path(os.environ.get("LOCALAPPDATA", "")) / "ALICE/runtime/qwen3tts/voice-clone/reference.txt"
+REF_AUDIO = Path(os.environ.get("LOCALAPPDATA", "")) / "IXI/runtime/qwen3tts/voice-clone/reference.wav"
+REF_TEXT = Path(os.environ.get("LOCALAPPDATA", "")) / "IXI/runtime/qwen3tts/voice-clone/reference.txt"
 
-TEXT = "Привет, Алиса! Напомни, пожалуйста, что нужно сделать сегодня."
+TEXT = "Привет, Икси! Напомни, пожалуйста, что нужно сделать сегодня."
 
 
 def now_ms() -> float:

@@ -845,7 +845,7 @@ a {
   background: rgba(56, 189, 248, 0.035);
 }
 
-.voicebar--alice {
+.voicebar--ixi {
   border-color: rgba(167, 139, 250, 0.3);
   background: rgba(139, 92, 246, 0.055);
 }
@@ -877,7 +877,7 @@ a {
   box-shadow: 0 0 8px var(--cyan);
 }
 
-.voicebar__dot--alice {
+.voicebar__dot--ixi {
   background: var(--violet-bright);
   box-shadow: 0 0 9px var(--violet);
 }
@@ -909,7 +909,7 @@ a {
   white-space: nowrap;
 }
 
-.voicebar--alice .voicebar__text strong {
+.voicebar--ixi .voicebar__text strong {
   color: var(--violet-bright);
 }
 
