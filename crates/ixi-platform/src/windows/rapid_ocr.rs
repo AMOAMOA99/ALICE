@@ -32,7 +32,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::error::{PlatformError, Result};
-use crate::traits::{OcrService, OcrText, OcrWord};
+use crate::traits::{OcrMode, OcrService, OcrText, OcrWord};
 
 /// Встроенный воркер: версия скрипта всегда совпадает с ядром.
 const WORKER_SCRIPT: &str = include_str!("../../../../services/desktop/rapidocr_worker.py");
@@ -406,7 +406,19 @@ fn parse_result(body: &str, language: &str) -> Result<OcrText> {
         words,
         language: language.to_string(),
         angle: None,
+        mode: parse_mode(value.get("mode").and_then(serde_json::Value::as_str)),
     })
+}
+
+/// Режим из ответа воркера. Неизвестное значение — `None`, а не `Full`:
+/// выдавать догадку за факт о том, как читался кадр, нельзя.
+fn parse_mode(mode: Option<&str>) -> Option<OcrMode> {
+    match mode? {
+        "full" => Some(OcrMode::Full),
+        "incremental" => Some(OcrMode::Incremental),
+        "unchanged" => Some(OcrMode::Unchanged),
+        _ => None,
+    }
 }
 
 fn number(value: &serde_json::Value, key: &str) -> f32 {
@@ -552,6 +564,46 @@ mod tests {
     #[test]
     fn a_broken_body_is_an_error_not_empty_text() {
         assert!(parse_result("не json", "rus").is_err());
+    }
+
+    #[test]
+    fn the_mode_from_the_worker_reaches_the_result() {
+        // Режим — единственное, чем «прочитано по частям» отличается от
+        // «прочитано целиком»: время ответа на это не отвечает.
+        for (body, expected) in [
+            (
+                r#"{"text":"a","words":[],"mode":"full"}"#,
+                Some(OcrMode::Full),
+            ),
+            (
+                r#"{"text":"a","words":[],"mode":"incremental"}"#,
+                Some(OcrMode::Incremental),
+            ),
+            (
+                r#"{"text":"a","words":[],"mode":"unchanged"}"#,
+                Some(OcrMode::Unchanged),
+            ),
+        ] {
+            assert_eq!(parse_result(body, "rus").unwrap().mode, expected);
+        }
+    }
+
+    #[test]
+    fn an_unknown_or_absent_mode_is_none_and_never_a_guess() {
+        // Выдать догадку за факт о том, как читался кадр, нельзя: `full` там,
+        // где воркер ничего не сообщил, превращает быстрый ответ в доказательство.
+        assert_eq!(
+            parse_result(r#"{"text":"a","words":[]}"#, "rus")
+                .unwrap()
+                .mode,
+            None
+        );
+        assert_eq!(
+            parse_result(r#"{"text":"a","words":[],"mode":"cached"}"#, "rus")
+                .unwrap()
+                .mode,
+            None
+        );
     }
 
     #[test]

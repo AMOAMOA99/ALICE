@@ -36,6 +36,14 @@ async fn main() {
     let mut paid_once = 0.0_f64;
     let mut cached = 0.0_f64;
 
+    // Прогрев: первый вызов поднимает воркер и грузит модели (1,8 с). Он не
+    // характеристика цикла, поэтому меряется отдельно.
+    let (cold, cost, chars, message) = call(tool, &cancel).await;
+    println!("прогрев: {cold:>7.1} мс, снимок {cost:>7.1} мс, {chars} символов{message}");
+    if chars == 0 {
+        return;
+    }
+
     println!("-- с паузой {PAUSE:?}: кольцо успевает снять новый кадр");
     for attempt in 1..=4 {
         let (waited, cost, chars, message) = call(tool, &cancel).await;

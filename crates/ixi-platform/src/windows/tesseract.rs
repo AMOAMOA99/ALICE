@@ -44,7 +44,7 @@ fn hide_console(command: &mut std::process::Command) {
 fn hide_console(_command: &mut std::process::Command) {}
 
 use crate::error::{PlatformError, Result};
-use crate::traits::{OcrService, OcrText, OcrWord};
+use crate::traits::{OcrMode, OcrService, OcrText, OcrWord};
 
 /// Встроенный воркер: версия скрипта всегда совпадает с ядром.
 const WORKER_SCRIPT: &str = include_str!("../../../../services/desktop/tesseract_worker.py");
@@ -538,6 +538,8 @@ fn ocr_text(tsv: &str, language: &str) -> OcrText {
         words,
         language: language.to_string(),
         angle: None,
+        // Tesseract читает кадр целиком всегда.
+        mode: Some(OcrMode::Full),
     }
 }
 

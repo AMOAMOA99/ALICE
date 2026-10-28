@@ -614,6 +614,7 @@ mod tests {
 
     use super::*;
 
+    use ixi_platform::OcrMode;
     use std::time::Instant;
 
     #[test]
@@ -625,6 +626,7 @@ mod tests {
             words: Vec::new(),
             language: "ru".to_string(),
             angle: None,
+            mode: Some(OcrMode::Full),
         };
         assert!(cache.get(&pixels, 4, 4, Some("ru")).is_none());
         cache.put(&pixels, 4, 4, Some("ru"), text);
