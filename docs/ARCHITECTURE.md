@@ -52,7 +52,7 @@
 | asr_worker (Vosk) | STT: waveIn → VAD → partial/final | Резидентный на диалог | MicRecovery + backoff → GiveUp с причиной |
 | qwen_worker (TTS) | Клон-голос: синтез WAV, быстрый цикл (StaticCache + CUDA Graphs) | Ленивый; stop_speech убивает воркер | Ошибка синтеза → явная ошибка, не подмена голоса |
 | uia_worker | UI Automation: tree/find/probe | По запросу | DEGRADED; fallback на OCR |
-| ocr (RapidOCR → Tesseract) | OCR слов с координатами | Резидентный воркер, p50 381 мс | Unavailable, нет ложных данных |
+| ocr (RapidOCR → Tesseract) | OCR слов с координатами | Резидентный воркер; 381 мс на кадре 1000×300, 2,6–5,0 с на полном экране | Unavailable, нет ложных данных |
 
 ### Потоки данных
 - **Запрос к модели**: React/CLI → ixi-runtime → AiRouter → llama-server(SSE) → ToolBridge → ToolExecutor *(TTFT p50 132 мс (9B, без RAG))*

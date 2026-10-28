@@ -15,7 +15,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde_json::{Map, Value};
@@ -28,6 +28,7 @@ use ixi_tasks::plan::RiskLevel;
 use ixi_tools::contract::{ContractedTool, InputSchema, ResourceNeeds, ToolContract};
 use ixi_tools::parse_args;
 
+use crate::prefetch::{PrefetchConfig, SnapshotRing};
 use crate::snapshot::{window_lines, OcrCache, ScreenSnapshot, SnapshotLimits};
 use crate::target::{locate, uia_match_confidence, Strategy, Target, TargetQuery};
 use crate::verify::{wait_for_visual_change, Observation, Verification};
@@ -52,6 +53,13 @@ const VERIFY_TIMEOUT: Duration = Duration::from_millis(2000);
 
 /// Шаг опроса между снимками при проверке.
 const VERIFY_STEP: Duration = Duration::from_millis(150);
+
+/// Сколько ждать снимок от кольца, прежде чем снимать в своём потоке.
+///
+/// Бюджет снимка (`SNAPSHOT_BUDGET`, 8 с) плюс один цикл кольца. Источник
+/// кольца сам укладывается в этот бюджет, поэтому больше ждать нечего: если
+/// кадра нет и за это время, кольцо зависло, а не «ещё думает».
+const RING_WAIT: Duration = Duration::from_secs(9);
 
 /// Верхняя граница на один снимок при проверке.
 const VERIFY_CAPTURE_LIMIT: Duration = Duration::from_secs(2);
@@ -194,6 +202,31 @@ fn platform_or_fail() -> Result<Platform, OperationResult<String>> {
             error.to_string(),
         )
     })
+}
+
+/// Один `Platform` на процесс.
+///
+/// Каждый `Platform` несёт свои воркеры: OCR — отдельный процесс Python с
+/// моделями ONNX, UIA — свой. Пока инструменты поднимали платформу на каждый
+/// вызов, `screen.see` и кольцо снимков заводили по OCR-воркеру и распознавали
+/// один и тот же экран дважды: замер на трёх подряд вызовах дал 3,3 с и 6,9 с
+/// вместо ~0,4 с, потому что два процесса делили одно ядро. `ui.type` в том же
+/// режиме платил 1,8 с загрузки моделей за каждый ввод.
+///
+/// Платформа создаётся один раз и переиспользуется всеми инструментами.
+/// Гонка двух первых вызовов безвредна: побеждает один, второй отпускает свою
+/// (воркеры ленивые — при создании они не запускаются). Неудача не
+/// запоминается: следующий вызов попробует собрать платформу снова, а не
+/// будет вечно отвечать отказом.
+#[allow(clippy::result_large_err)]
+fn shared_platform() -> Result<Arc<Platform>, OperationResult<String>> {
+    static PLATFORM: OnceLock<Arc<Platform>> = OnceLock::new();
+    if let Some(platform) = PLATFORM.get() {
+        return Ok(Arc::clone(platform));
+    }
+    let platform = Arc::new(platform_or_fail()?);
+    let _ = PLATFORM.set(Arc::clone(&platform));
+    Ok(PLATFORM.get().map(Arc::clone).unwrap_or(platform))
 }
 
 /// Виртуальный код клавиши по имени (как в документации Windows).
@@ -582,18 +615,55 @@ fn guard_active_window(platform: &Platform) -> Option<String> {
 /// Инструмент «посмотреть, что на экране».
 ///
 /// Держит кэш OCR: повторный снимок неизменившегося кадра не запускает
-/// Tesseract. Кэш принадлежит инструменту (живёт вместе с реестром), а не
+/// распознавание. Кэш принадлежит инструменту (живёт вместе с реестром), а не
 /// глобальной переменной.
+///
+/// Рядом живёт prefetch-кольцо: первый вызов поднимает его, следующие читают
+/// готовый снимок, пока тот не старше одного цикла кольца. Кольцо само выходит
+/// через `idle`, поэтому постоянного фонового захвата экрана нет — он был бы
+/// наблюдением за человеком, а не ускорением.
 pub struct ScreenSeeTool {
     ocr_cache: Arc<Mutex<OcrCache>>,
+    ring: Arc<Mutex<Option<Arc<SnapshotRing>>>>,
 }
 
 impl Default for ScreenSeeTool {
     fn default() -> Self {
         Self {
             ocr_cache: Arc::new(Mutex::new(OcrCache::default())),
+            ring: Arc::new(Mutex::new(None)),
         }
     }
+}
+
+/// Поднять кольцо снимков, если его нет или оно уже вышло.
+///
+/// Источник кольца — тот же `Platform` и тот же кэш OCR, что у прямого захвата.
+/// Это не мелочь: с отдельным `Platform` кольцо поднимает второй OCR-воркер
+/// (второй процесс Python с моделями ONNX), и два распознавания одного экрана
+/// делят одно ядро — выходит вдвое медленнее, чем одно.
+fn ensure_ring(
+    slot: &Arc<Mutex<Option<Arc<SnapshotRing>>>>,
+    cache: &Arc<Mutex<OcrCache>>,
+    platform: &Arc<Platform>,
+) -> Arc<SnapshotRing> {
+    let mut guard = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(ring) = guard.as_ref() {
+        if !ring.stats().stopped {
+            return Arc::clone(ring);
+        }
+    }
+    let platform = Arc::clone(platform);
+    let cache = Arc::clone(cache);
+    let limits = SnapshotLimits::default();
+    let ring = Arc::new(SnapshotRing::start(PrefetchConfig::default(), move || {
+        let mut cache = cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        ScreenSnapshot::capture_with_cache(&platform, &limits, &mut cache)
+    }));
+    *guard = Some(Arc::clone(&ring));
+    ring
 }
 
 impl ScreenSeeTool {
@@ -613,18 +683,31 @@ impl ToolExecutor for ScreenSeeTool {
         let args = args.to_string();
         let cancel = cancel.clone();
         let cache = Arc::clone(&self.ocr_cache);
+        let ring = Arc::clone(&self.ring);
         boxed(async move {
             let map = args_or_fail(&args)?;
             if cancel.is_cancelled() {
                 return Err(OperationResult::cancelled("осмотр экрана отменён"));
             }
-            let platform = platform_or_fail()?;
+            let platform = shared_platform()?;
             // Один снимок вместо трёх источников порознь: модель видит, что
             // получено, чем и за сколько, и что не удалось.
             let limits = SnapshotLimits {
                 elements: truthy(&map, "elements"),
                 ..SnapshotLimits::default()
             };
+            // Готовый снимок кольца годится, только если в нём есть всё, что
+            // просили: дерево UIA кольцо не снимает.
+            if !limits.elements {
+                let ring = ensure_ring(&ring, &cache, &platform);
+                if let Some(snapshot) = ring.await_fresh(RING_WAIT) {
+                    return Ok(OperationResult::success(snapshot.describe()));
+                }
+                // Кольцо не ответило за бюджет — ждать дальше было бы
+                // самообманом: снимаем сами, а кольцо погасим, чтобы
+                // следующий вызов поднял его заново, а не ждал зависшее.
+                ring.stop();
+            }
             let mut cache = cache
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -684,7 +767,7 @@ impl ToolExecutor for UiFindTool {
             if cancel.is_cancelled() {
                 return Err(OperationResult::cancelled("поиск элемента отменён"));
             }
-            let platform = platform_or_fail()?;
+            let platform = shared_platform()?;
             let role = optional_text(&map, "role").map(str::to_string);
 
             let mut found: Vec<String> = Vec::new();
@@ -797,7 +880,7 @@ impl ToolExecutor for UiClickTool {
             if cancel.is_cancelled() {
                 return Err(OperationResult::cancelled("клик отменён до выполнения"));
             }
-            let platform = platform_or_fail()?;
+            let platform = shared_platform()?;
             let target = resolve_point(&platform, &map)
                 .map_err(|reason| OperationResult::failure("не нашла, по чему кликнуть", reason))?;
             // Опасная цель — отказ до действия (Фаза 0, deny-by-default):
@@ -903,7 +986,7 @@ impl ToolExecutor for UiTypeTool {
             if cancel.is_cancelled() {
                 return Err(OperationResult::cancelled("ввод текста отменён"));
             }
-            let platform = platform_or_fail()?;
+            let platform = shared_platform()?;
 
             // Запрет опасных целей (Фаза 0, deny-by-default): ввод в окно
             // консоли или повышение привилегий — не то, что модель решает.
@@ -1040,7 +1123,7 @@ impl ToolExecutor for UiKeysTool {
             if cancel.is_cancelled() {
                 return Err(OperationResult::cancelled("нажатия клавиш отменены"));
             }
-            let platform = platform_or_fail()?;
+            let platform = shared_platform()?;
             // Нажатия клавиш в консоли — это выполнение команды, а не ввод
             // текста: запрещаем так же, как ввод (Фаза 0, deny-by-default).
             if let Some(reason) = guard_active_window(&platform) {
@@ -1105,7 +1188,7 @@ impl ToolExecutor for WindowListTool {
             if cancel.is_cancelled() {
                 return Err(OperationResult::cancelled("перечень окон отменён"));
             }
-            let platform = platform_or_fail()?;
+            let platform = shared_platform()?;
             let windows = platform.windows().list().map_err(|error| {
                 OperationResult::failure("не удалось перечислить окна", error.to_string())
             })?;
@@ -1168,7 +1251,7 @@ impl ToolExecutor for WindowFocusTool {
             if cancel.is_cancelled() {
                 return Err(OperationResult::cancelled("подъём окна отменён"));
             }
-            let platform = platform_or_fail()?;
+            let platform = shared_platform()?;
 
             let (window_id, window_title) = match id {
                 Some(id) => (id, format!("окно {id}")),
