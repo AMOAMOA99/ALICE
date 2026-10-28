@@ -13,6 +13,7 @@
   - [Правки](docs/FIXES.md), [Оптимизации](docs/OPTIMIZATIONS.md)
   - [Модели и цензура](docs/MODELS.md), [Аналоги и практики](docs/BENCHMARKING.md)
   - [Продукт и интерфейс](docs/PRODUCT.md), [Новые идеи и граф знаний](docs/IDEAS.md)
+  - [Концепт интерфейса](docs/UI_CONCEPT.md) — сцена, нить, состояние; приёмы Cloud и Hermes AI; пульт для телефона
   - [Спецификации](docs/SPECS.md), [План внедрения](docs/PLAN.md)
   - [Проект и архитектура](docs/PROJECT.md), [Реализация](docs/IMPLEMENTATION.md)
   - [Интерактивная версия аудита](docs/audit-v2/index.html)
