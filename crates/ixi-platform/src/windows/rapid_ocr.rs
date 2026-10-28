@@ -26,7 +26,7 @@
 //! два движка — чтобы у ядра не появилось второго способа говорить с OCR.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -493,6 +493,7 @@ fn hide_console(_command: &mut Command) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     fn fixture_bgra() -> Option<(Vec<u8>, u32, u32)> {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
