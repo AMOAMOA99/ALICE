@@ -586,7 +586,20 @@ OBSERVE → INTERPRET → PLAN → VALIDATE → EXECUTE → VERIFY → (RECOVER)
 
 ### 6.5. OCR и UIA
 
-- OCR — Tesseract CLI, `rus+eng`, TSV; BMP во временный файл; тайм-аут 30 с.
+- OCR — **цепочка двух движков** (`ixi_platform::windows::OcrChain`):
+  RapidOCR (PP-OCR + ONNX Runtime) первым, Tesseract резервом. Раньше здесь
+  стоял один Tesseract, и на машине без русского `traineddata` OCR не работал
+  вовсе — заглушка «недоступно» скрывала причину. Теперь отсутствие движка не
+  отменяет второй, а отказ перечисляет обе причины.
+- RapidOCR: резидентный воркер `services/desktop/rapidocr_worker.py`, модели
+  `runtime/ocr` (детекция `PP-OCRv6_det_small`, распознавание
+  `cyrillic_PP-OCRv5_rec_mobile`), Python из `runtime/venvs/ocr`. Протокол тот
+  же, что у Tesseract-воркера: строка JSON с длиной, затем кадр BGRA байтами.
+  Замер: **p50 381 мс, p95 404 мс** на кадре 1000×300
+  (`cargo run -p ixi-platform --example ocr_bench`).
+- Tesseract остаётся резервом: резидентный воркер через `libtesseract`,
+  `rus+eng`, TSV, тайм-аут 30 с; путь через CLI с временным BMP — последний
+  откат. Принудительно выбрать его для сравнения: `IXI_OCR_ENGINE=tesseract`.
 - UIA — Python-воркер `services/desktop/uia_worker.py`; глубина 1–32, узлов
   1–20 000; поля `IsPassword` не отдают имя и значение.
 - WinRT-OCR остаётся диагностическим экспериментом, не рабочим движком.
@@ -1145,7 +1158,8 @@ cargo test -p ixi-platform --test uia_criteria   # Python + uiautomation
 - Нет потокового TTS: воркер возвращает полный WAV (`non_streaming_mode=True`);
   время до первого звука равно времени синтеза.
 - Остановка TTS убивает процесс; следующая фраза снова грузит модель.
-- OCR доминирует в снимке экрана (Tesseract — отдельный процесс).
+- OCR доминирует в снимке экрана: p50 381 мс у RapidOCR, и это всё ещё
+  отдельный процесс (ONNX Runtime в Python).
 - Exact-frame кэш OCR не даёт выигрыша на анимированном рабочем столе.
 - Нейроэмбеддинги не подключены; синонимы hashing-поиском не понимаются.
 - Sentinel не читает журнал Windows/ETW; Defender только отображается.

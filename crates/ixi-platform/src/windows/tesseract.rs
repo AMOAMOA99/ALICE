@@ -1,4 +1,4 @@
-//! Локальный Tesseract CLI как движок OCR (Шаг 12.6.1.2).
+//! Локальный Tesseract как движок OCR (Шаг 12.6.1.2).
 //!
 //! Tesseract — Apache-2.0, работает офлайн, без облака. Он используется как
 //! основной OCR, потому что встроенный `Windows.Media.Ocr` на проверке
@@ -7,10 +7,30 @@
 //! Бинарник и языковые модели — внешние зависимости (как Vosk): по умолчанию
 //! `%LOCALAPPDATA%\IXI\runtime\tesseract` или `C:\Program Files\Tesseract-OCR`.
 //! Если их нет — `Unavailable`, а не пустой текст.
+//!
+//! # Резидентный воркер
+//!
+//! Раньше каждый кадр проходил через диск: временный BMP → `tesseract.exe` →
+//! временный TSV. Это три файловые операции и загрузка языковой модели на
+//! каждый снимок. Теперь движок живёт в отдельном Python-процессе, который
+//! загружает `libtesseract` один раз и получает кадр байтами по каналу
+//! (`services/desktop/tesseract_worker.py`, протокол описан в шапке скрипта).
+//!
+//! Воркер — не обязательное условие: если Python, `libtesseract` или сам
+//! воркер недоступны, распознавание идёт прежним путём через CLI. Ошибка
+//! воркера не превращается в «текста нет». Принудительно выбрать CLI можно
+//! переменной `IXI_OCR_CLI=1` — это нужно для сравнения замеров, а не для
+//! работы.
+//!
+//! Кэш остаётся снаружи, в вызывающем (`ixi_autonomy::snapshot::OcrCache`):
+//! ключ — точный хеш кадра. Воркер дополнительно помнит последний кадр по
+//! точному хешу пикселей: этим пользуются прямые вызовы `recognize`, у которых
+//! своего кэша нет. Оба уровня сравнивают пиксели, а не время или «похожесть».
 
-use std::io::Write;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Скрыть окно консоли у дочернего процесса.
@@ -26,14 +46,61 @@ fn hide_console(_command: &mut std::process::Command) {}
 use crate::error::{PlatformError, Result};
 use crate::traits::{OcrService, OcrText, OcrWord};
 
-/// Верхняя граница распознавания.
+/// Встроенный воркер: версия скрипта всегда совпадает с ядром.
+const WORKER_SCRIPT: &str = include_str!("../../../../services/desktop/tesseract_worker.py");
+
+/// Верхняя граница распознавания (столько же было у CLI).
 const OCR_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Tesseract CLI.
+/// Верхняя граница запуска воркера и загрузки модели.
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Имена `libtesseract` в установке Tesseract для Windows.
+const DLL_NAMES: [&str; 3] = [
+    "libtesseract-5.dll",
+    "libtesseract.dll",
+    "libtesseract-4.dll",
+];
+
+/// Tesseract: резидентный воркер с откатом на CLI.
 #[derive(Clone, Debug)]
 pub struct TesseractOcrService {
     executable: PathBuf,
     tessdata: PathBuf,
+    worker: Arc<WorkerSlot>,
+}
+
+/// Общий на все клоны адаптера слот воркера.
+///
+/// `Platform` хранит адаптер по значению и раздаёт `&dyn OcrService`; клоны
+/// (если появятся) должны делить один движок, иначе на каждый клон пришлось бы
+/// по процессу и по копии модели в памяти.
+#[derive(Debug, Default)]
+struct WorkerSlot {
+    state: Mutex<Option<Worker>>,
+}
+
+impl Drop for WorkerSlot {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.state.lock() {
+            if let Some(mut worker) = guard.take() {
+                let _ = worker.stdin.write_all(b"{\"cmd\":\"shutdown\"}\n");
+                let _ = worker.stdin.flush();
+                if let Ok(mut child) = worker.child.lock() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Worker {
+    /// Процесс отдельно: по тайм-ауту его нужно убить из другого потока.
+    child: Arc<Mutex<Child>>,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
 }
 
 impl TesseractOcrService {
@@ -74,6 +141,7 @@ impl TesseractOcrService {
         Ok(Self {
             executable,
             tessdata,
+            worker: Arc::default(),
         })
     }
 
@@ -87,6 +155,7 @@ impl TesseractOcrService {
         Self {
             executable: PathBuf::new(),
             tessdata: PathBuf::new(),
+            worker: Arc::default(),
         }
     }
 
@@ -162,19 +231,212 @@ impl TesseractOcrService {
                 tsv_path.display()
             ))
         })?;
-        let words = parse_tsv(&tsv);
-        let text = words
-            .iter()
-            .map(|word| word.text.as_str())
-            .collect::<Vec<_>>()
-            .join(" ");
         let _ = std::fs::remove_file(&tsv_path);
-        Ok(OcrText {
-            text,
-            words,
-            language: language.to_string(),
-            angle: None,
+        Ok(ocr_text(&tsv, language))
+    }
+
+    /// Распознать через резидентный воркер.
+    fn recognize_resident(
+        &self,
+        pixels: &[u8],
+        width: u32,
+        height: u32,
+        language: &str,
+    ) -> Result<OcrText> {
+        let tsv = self.worker_request(pixels, width, height, language)?;
+        Ok(ocr_text(&tsv, language))
+    }
+
+    /// Попросить воркер распознать кадр и вернуть TSV.
+    fn worker_request(
+        &self,
+        pixels: &[u8],
+        width: u32,
+        height: u32,
+        language: &str,
+    ) -> Result<String> {
+        let mut guard = self
+            .worker
+            .state
+            .lock()
+            .map_err(|_| PlatformError::failed("состояние OCR-воркера повреждено"))?;
+        if guard.is_none() {
+            *guard = Some(self.start_worker()?);
+        }
+        let worker = guard
+            .as_mut()
+            .ok_or_else(|| PlatformError::failed("OCR-воркер не запущен"))?;
+        let header = serde_json::json!({
+            "cmd": "ocr",
+            "width": width,
+            "height": height,
+            "language": language,
+            "len": pixels.len(),
         })
+        .to_string();
+        let Worker {
+            child,
+            stdin,
+            stdout,
+        } = worker;
+        // Обмен идёт в отдельном потоке, чтобы тайм-аут был настоящим: иначе
+        // зависший вызов libtesseract держал бы вызывающего без ограничения.
+        let result = std::thread::scope(|scope| {
+            let (sender, receiver) = mpsc::channel();
+            scope.spawn(move || {
+                let _ = sender.send(exchange(stdin, stdout, &header, pixels));
+            });
+            match receiver.recv_timeout(OCR_TIMEOUT) {
+                Ok(result) => result,
+                Err(_) => {
+                    if let Ok(mut child) = child.lock() {
+                        let _ = child.kill();
+                    }
+                    receiver
+                        .recv()
+                        .unwrap_or_else(|_| Err(PlatformError::timeout("ответ OCR-воркера")))
+                }
+            }
+        });
+        if result.is_err() {
+            // Следующий вызов поднимет воркер заново: после сбоя канал
+            // доверия не заслуживает.
+            *guard = None;
+        }
+        result
+    }
+
+    /// Распознать прежним путём: временный BMP и `tesseract.exe`.
+    fn recognize_cli(
+        &self,
+        pixels: &[u8],
+        width: u32,
+        height: u32,
+        language: &str,
+    ) -> Result<OcrText> {
+        if self.executable.as_os_str().is_empty() {
+            return Err(PlatformError::unavailable(
+                "OCR Tesseract",
+                "tesseract.exe не найден (задайте IXI_TESSERACT)",
+            ));
+        }
+        let path =
+            std::env::temp_dir().join(format!("ixi-ocr-{}-{}.bmp", std::process::id(), next_id()));
+        write_bmp(&path, pixels, width, height)?;
+        let result = self.recognize_file(&path, language);
+        let _ = std::fs::remove_file(&path);
+        result
+    }
+
+    /// Запустить резидентный воркер и дождаться готовности движка.
+    fn start_worker(&self) -> Result<Worker> {
+        if self.executable.as_os_str().is_empty() {
+            return Err(PlatformError::unavailable(
+                "OCR Tesseract",
+                "tesseract.exe не найден (задайте IXI_TESSERACT)",
+            ));
+        }
+        let python = std::env::var_os("IXI_PYTHON")
+            .unwrap_or_else(|| std::ffi::OsString::from(default_python()));
+        let script = std::env::var_os("IXI_TESSERACT_WORKER")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| write_embedded_worker().unwrap_or_else(|_| PathBuf::from("")));
+        if script.as_os_str().is_empty() || !script.is_file() {
+            return Err(PlatformError::unavailable(
+                "OCR Tesseract",
+                format!(
+                    "воркер не найден: {} (задайте IXI_TESSERACT_WORKER)",
+                    script.display()
+                ),
+            ));
+        }
+        let mut command = Command::new(&python);
+        hide_console(&mut command);
+        // Воркер получает только системные переменные (см. `crate::env`).
+        crate::env::apply(&mut command);
+        command.env("IXI_TESSDATA", &self.tessdata);
+        if let Some(dll) = dll_beside(&self.executable) {
+            command.env("IXI_TESSERACT_DLL", dll);
+        }
+        let mut child = command
+            .arg("-u")
+            .arg(&script)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|error| {
+                PlatformError::unavailable(
+                    "OCR Tesseract",
+                    format!(
+                        "Python не запущен ({:?}): {error} (задайте IXI_PYTHON)",
+                        python
+                    ),
+                )
+            })?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| PlatformError::failed("OCR-воркер не отдал stdin"))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| PlatformError::failed("OCR-воркер не отдал stdout"))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| PlatformError::failed("OCR-воркер не отдал stderr"))?;
+        std::thread::Builder::new()
+            .name("ixi-ocr-stderr".into())
+            .spawn(move || {
+                let reader = BufReader::new(stderr);
+                for _ in reader.lines() {}
+            })
+            .map_err(|error| PlatformError::failed(format!("поток stderr OCR: {error}")))?;
+        let mut worker = Worker {
+            child: Arc::new(Mutex::new(child)),
+            stdin,
+            stdout: BufReader::new(stdout),
+        };
+        let deadline = Instant::now() + STARTUP_TIMEOUT;
+        let mut line = String::new();
+        loop {
+            if Instant::now() >= deadline {
+                stop(&mut worker);
+                return Err(PlatformError::timeout("запуск OCR-воркера"));
+            }
+            line.clear();
+            let read = worker.stdout.read_line(&mut line).map_err(|error| {
+                PlatformError::failed(format!("чтение готовности OCR: {error}"))
+            })?;
+            if read == 0 {
+                stop(&mut worker);
+                return Err(PlatformError::unavailable(
+                    "OCR Tesseract",
+                    "воркер завершился до готовности (проверьте libtesseract и IXI_TESSDATA)",
+                ));
+            }
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let value: serde_json::Value = match serde_json::from_str(trimmed) {
+                Ok(value) => value,
+                Err(_) => continue,
+            };
+            match value.get("type").and_then(serde_json::Value::as_str) {
+                Some("ready") => return Ok(worker),
+                Some("error") => {
+                    let message = value
+                        .get("message")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("ошибка запуска OCR");
+                    stop(&mut worker);
+                    return Err(PlatformError::unavailable("OCR Tesseract", message));
+                }
+                _ => continue,
+            }
+        }
     }
 }
 
@@ -215,37 +477,153 @@ impl OcrService for TesseractOcrService {
         height: u32,
         language: Option<&str>,
     ) -> Result<OcrText> {
-        if width == 0 || height == 0 {
-            return Err(PlatformError::invalid("пустое изображение для OCR"));
-        }
-        let expected = width as usize * height as usize * 4;
-        if pixels.len() != expected {
-            return Err(PlatformError::invalid(format!(
-                "BGRA-буфер {} байт, ожидалось {expected}",
-                pixels.len()
-            )));
-        }
-        let language = match language {
-            Some("ru") | Some("ru-RU") => "rus",
-            Some("en") | Some("en-US") => "eng",
-            Some("rus+eng") => "rus+eng",
-            Some(other) => {
-                return Err(PlatformError::invalid(format!(
-                    "язык OCR не поддержан: {other} (ожидается ru/en-US)"
-                )))
+        validate_image(pixels, width, height)?;
+        let language = tessdata_language(language)?;
+        if std::env::var_os("IXI_OCR_CLI").is_none() {
+            match self.recognize_resident(pixels, width, height, language) {
+                Ok(text) => return Ok(text),
+                Err(worker) => {
+                    // Воркер — ускорение, а не условие работы: без Python или
+                    // libtesseract остаётся прежний путь через CLI.
+                    return match self.recognize_cli(pixels, width, height, language) {
+                        Ok(text) => Ok(text),
+                        Err(cli) if cli.is_unavailable() => Err(worker),
+                        Err(cli) => Err(cli),
+                    };
+                }
             }
-            None => "rus+eng",
-        };
-        let path =
-            std::env::temp_dir().join(format!("ixi-ocr-{}-{}.bmp", std::process::id(), next_id()));
-        write_bmp(&path, pixels, width, height)?;
-        let result = self.recognize_file(&path, language);
-        let _ = std::fs::remove_file(&path);
-        result.map(|mut text| {
-            text.language = language.to_string();
-            text
-        })
+        }
+        self.recognize_cli(pixels, width, height, language)
     }
+}
+
+/// Проверить кадр до обращения к движку.
+fn validate_image(pixels: &[u8], width: u32, height: u32) -> Result<()> {
+    if width == 0 || height == 0 {
+        return Err(PlatformError::invalid("пустое изображение для OCR"));
+    }
+    let expected = width as usize * height as usize * 4;
+    if pixels.len() != expected {
+        return Err(PlatformError::invalid(format!(
+            "BGRA-буфер {} байт, ожидалось {expected}",
+            pixels.len()
+        )));
+    }
+    Ok(())
+}
+
+/// Имя языка Tesseract по имени языка контракта. Одно правило на оба пути.
+fn tessdata_language(language: Option<&str>) -> Result<&'static str> {
+    match language {
+        Some("ru") | Some("ru-RU") => Ok("rus"),
+        Some("en") | Some("en-US") => Ok("eng"),
+        Some("rus+eng") => Ok("rus+eng"),
+        Some(other) => Err(PlatformError::invalid(format!(
+            "язык OCR не поддержан: {other} (ожидается ru/en-US)"
+        ))),
+        None => Ok("rus+eng"),
+    }
+}
+
+/// OcrText из TSV: текст и слова с координатами.
+fn ocr_text(tsv: &str, language: &str) -> OcrText {
+    let words = parse_tsv(tsv);
+    let text = words
+        .iter()
+        .map(|word| word.text.as_str())
+        .collect::<Vec<_>>()
+        .join(" ");
+    OcrText {
+        text,
+        words,
+        language: language.to_string(),
+        angle: None,
+    }
+}
+
+/// Один обмен с воркером: заголовок, кадр, ответ.
+fn exchange(
+    stdin: &mut ChildStdin,
+    stdout: &mut BufReader<ChildStdout>,
+    header: &str,
+    pixels: &[u8],
+) -> Result<String> {
+    stdin
+        .write_all(header.as_bytes())
+        .and_then(|()| stdin.write_all(b"\n"))
+        .and_then(|()| stdin.write_all(pixels))
+        .and_then(|()| stdin.flush())
+        .map_err(|error| PlatformError::failed(format!("передача кадра OCR: {error}")))?;
+    let mut line = String::new();
+    let read = stdout
+        .read_line(&mut line)
+        .map_err(|error| PlatformError::failed(format!("чтение ответа OCR: {error}")))?;
+    if read == 0 {
+        return Err(PlatformError::failed("OCR-воркер закрыл поток"));
+    }
+    let value: serde_json::Value = serde_json::from_str(line.trim()).map_err(|error| {
+        PlatformError::failed(format!("некорректный JSON OCR-воркера: {error}"))
+    })?;
+    if value.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
+        let message = value
+            .get("error")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("неизвестная ошибка OCR-воркера");
+        return Err(PlatformError::failed(message.to_string()));
+    }
+    let length = value
+        .get("len")
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| PlatformError::failed("ответ OCR без длины TSV"))? as usize;
+    let mut body = vec![0u8; length];
+    stdout
+        .read_exact(&mut body)
+        .map_err(|error| PlatformError::failed(format!("чтение TSV OCR: {error}")))?;
+    String::from_utf8(body)
+        .map_err(|error| PlatformError::failed(format!("TSV OCR не в UTF-8: {error}")))
+}
+
+/// Погасить воркер, не дожидаясь `Drop`.
+fn stop(worker: &mut Worker) {
+    let _ = worker.stdin.write_all(b"{\"cmd\":\"shutdown\"}\n");
+    let _ = worker.stdin.flush();
+    if let Ok(mut child) = worker.child.lock() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+/// `libtesseract` рядом с `tesseract.exe`, если он там есть.
+fn dll_beside(executable: &Path) -> Option<PathBuf> {
+    let directory = executable.parent()?;
+    DLL_NAMES
+        .iter()
+        .map(|name| directory.join(name))
+        .find(|path| path.is_file())
+}
+
+fn write_embedded_worker() -> Result<PathBuf> {
+    let directory = std::env::temp_dir().join("ixi-ocr");
+    std::fs::create_dir_all(&directory).map_err(|error| {
+        PlatformError::failed(format!("каталог воркера {}: {error}", directory.display()))
+    })?;
+    let script = directory.join("tesseract_worker.py");
+    let current = std::fs::read_to_string(&script).ok();
+    if current.as_deref() != Some(WORKER_SCRIPT) {
+        std::fs::write(&script, WORKER_SCRIPT)
+            .map_err(|error| PlatformError::failed(format!("запись воркера OCR: {error}")))?;
+    }
+    Ok(script)
+}
+
+#[cfg(windows)]
+fn default_python() -> &'static str {
+    "python"
+}
+
+#[cfg(not(windows))]
+fn default_python() -> &'static str {
+    "python3"
 }
 
 fn tesseract_root() -> PathBuf {
@@ -331,6 +709,8 @@ fn parse_tsv(tsv: &str) -> Vec<OcrWord> {
 
 #[cfg(test)]
 mod tests {
+    #![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used))]
+
     use super::*;
 
     use std::time::{Duration, Instant};
@@ -350,6 +730,51 @@ mod tests {
             .join("tests")
             .join("fixtures")
             .join("ocr_hello.bmp")
+    }
+
+    /// Фикстура — 24-битный BMP снизу вверх; воркер ждёт BGRA сверху вниз.
+    fn fixture_bgra() -> Option<(Vec<u8>, u32, u32)> {
+        let bytes = std::fs::read(fixture_path()).ok()?;
+        if bytes.len() < 54 || &bytes[0..2] != b"BM" {
+            return None;
+        }
+        let offset = u32::from_le_bytes(bytes.get(10..14)?.try_into().ok()?) as usize;
+        let width = i32::from_le_bytes(bytes.get(18..22)?.try_into().ok()?);
+        let height = i32::from_le_bytes(bytes.get(22..26)?.try_into().ok()?);
+        let bpp = u16::from_le_bytes(bytes.get(28..30)?.try_into().ok()?);
+        if width <= 0 || height <= 0 || bpp != 24 {
+            return None;
+        }
+        let width = width as u32;
+        let height = height as u32;
+        let row = (width as usize * 3 + 3) & !3;
+        let mut pixels = vec![0u8; width as usize * height as usize * 4];
+        for y in 0..height as usize {
+            let source = offset + (height as usize - 1 - y) * row;
+            let target = y * width as usize * 4;
+            for x in 0..width as usize {
+                let b = *bytes.get(source + x * 3)?;
+                let g = *bytes.get(source + x * 3 + 1)?;
+                let r = *bytes.get(source + x * 3 + 2)?;
+                pixels[target + x * 4] = b;
+                pixels[target + x * 4 + 1] = g;
+                pixels[target + x * 4 + 2] = r;
+                pixels[target + x * 4 + 3] = 255;
+            }
+        }
+        Some((pixels, width, height))
+    }
+
+    #[test]
+    fn language_names_have_one_mapping_for_both_paths() {
+        bounded("языки OCR", Duration::from_secs(1), || {
+            assert_eq!(tessdata_language(None).unwrap(), "rus+eng");
+            assert_eq!(tessdata_language(Some("ru")).unwrap(), "rus");
+            assert_eq!(tessdata_language(Some("ru-RU")).unwrap(), "rus");
+            assert_eq!(tessdata_language(Some("en-US")).unwrap(), "eng");
+            assert_eq!(tessdata_language(Some("rus+eng")).unwrap(), "rus+eng");
+            assert!(tessdata_language(Some("de")).is_err());
+        });
     }
 
     #[test]
@@ -400,6 +825,66 @@ mod tests {
             let pixels = vec![255u8; 100 * 100 * 4];
             assert!(service.recognize(&pixels, 100, 100, Some("de")).is_err());
             assert!(service.recognize(&[0u8; 8], 100, 100, Some("ru")).is_err());
+        });
+    }
+
+    #[test]
+    fn resident_worker_recognizes_a_frame_without_temp_files() {
+        bounded("OCR-воркер", Duration::from_secs(60), || {
+            let Some((pixels, width, height)) = fixture_bgra() else {
+                eprintln!("DEBUG: fixture не разобрана");
+                return;
+            };
+            eprintln!("DEBUG: кадр {width}x{height}, {} байт", pixels.len());
+            // Язык — английский: он есть в любой установке Tesseract, а русская
+            // модель здесь не обязательна (её проверяет тест выше).
+            let executable = PathBuf::from(r"C:\Program Files\Tesseract-OCR\tesseract.exe");
+            let tessdata = PathBuf::from(r"C:\Program Files\Tesseract-OCR\tessdata");
+            if !executable.is_file() || !tessdata.join("eng.traineddata").is_file() {
+                eprintln!(
+                    "DEBUG: exe={} ({}) tessdata={} ({})",
+                    executable.display(),
+                    executable.is_file(),
+                    tessdata.display(),
+                    tessdata.join("eng.traineddata").is_file()
+                );
+                return;
+            }
+            let service = TesseractOcrService {
+                executable,
+                tessdata,
+                worker: Arc::default(),
+            };
+            let tsv = match service.worker_request(&pixels, width, height, "eng") {
+                Ok(tsv) => tsv,
+                Err(error) if error.is_unavailable() => {
+                    // Нет Python или libtesseract — честное «недоступно».
+                    println!("воркер недоступен: {error}");
+                    return;
+                }
+                Err(error) => panic!("воркер: {error:?}"),
+            };
+            let text = ocr_text(&tsv, "eng");
+            assert!(
+                text.text.to_uppercase().contains("HELLO"),
+                "текст из воркера: {:?}",
+                text.text
+            );
+            // Повторный кадр берётся из кэша воркера: тот же TSV.
+            let again = service
+                .worker_request(&pixels, width, height, "eng")
+                .expect("повторный кадр");
+            assert_eq!(again, tsv);
+            // Путь через `recognize` тоже работает и даёт тот же текст.
+            let full = service
+                .recognize(&pixels, width, height, Some("en"))
+                .expect("распознавание");
+            assert_eq!(full.language, "eng");
+            assert!(
+                full.text.to_uppercase().contains("HELLO"),
+                "{:?}",
+                full.text
+            );
         });
     }
 }

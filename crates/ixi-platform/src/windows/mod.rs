@@ -12,7 +12,9 @@
 mod input;
 pub mod job;
 pub mod now_playing;
+mod ocr_chain;
 pub mod qwen_tts;
+mod rapid_ocr;
 mod screen;
 pub mod silero;
 mod speech;
@@ -25,7 +27,9 @@ pub use input::{
     Win32WindowControl,
 };
 pub use job::ModelJob;
+pub use ocr_chain::OcrChain;
 pub use qwen_tts::QwenSpeechService;
+pub use rapid_ocr::RapidOcrService;
 pub use screen::Win32ScreenService;
 pub use silero::SileroSpeechService;
 pub use speech::{PiperSpeechService, SapiSpeechService, WinRtSpeechService};

@@ -81,7 +81,7 @@ type UiaAdapter = crate::windows::PythonUiAutomation;
 #[cfg(target_os = "linux")]
 type UiaAdapter = crate::uia::UnavailableUiAutomation;
 #[cfg(windows)]
-type OcrAdapter = crate::windows::TesseractOcrService;
+type OcrAdapter = crate::windows::OcrChain;
 #[cfg(target_os = "linux")]
 type OcrAdapter = crate::ocr::UnavailableOcrService;
 #[cfg(windows)]
@@ -312,9 +312,11 @@ impl Platform {
         let uia = crate::windows::PythonUiAutomation::new();
         #[cfg(target_os = "linux")]
         let uia = crate::uia::UnavailableUiAutomation::new("UI Automation");
+        // Цепочка движков: RapidOCR первым, Tesseract резервом. Отсутствие
+        // одного не отменяет другой, а если нет ни одного — отказ назовёт обе
+        // причины (см. `windows::ocr_chain`).
         #[cfg(windows)]
-        let ocr = crate::windows::TesseractOcrService::discover()
-            .unwrap_or_else(|_| crate::windows::TesseractOcrService::missing());
+        let ocr = crate::windows::OcrChain::discover();
         #[cfg(target_os = "linux")]
         let ocr = crate::ocr::UnavailableOcrService::new("OCR");
         #[cfg(windows)]
