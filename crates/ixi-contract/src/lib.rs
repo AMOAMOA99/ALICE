@@ -453,6 +453,16 @@ command_registry! {
     "learning_idle_maintenance" => Learning, "Плановое обслуживание обучения в простое.",
         [],
         true;
+    "knowledge_graph" => Learning, "Граф знаний: сущности и связи между ними.",
+        [ArgSpec::optional("limit", ArgType::Integer, "Сколько сущностей вернуть.")],
+        false;
+    "knowledge_path" => Learning, "Как связаны две сущности графа знаний.",
+        [
+            ArgSpec::required("from", ArgType::String, "Откуда идти (идентификатор сущности)."),
+            ArgSpec::required("to", ArgType::String, "Куда идти (идентификатор сущности)."),
+            ArgSpec::optional("depth", ArgType::Integer, "Сколько шагов разрешено."),
+        ],
+        false;
 
     // ─── Внешний мир ────────────────────────────────────────────────────────
     "media_now_playing" => World, "Что сейчас играет.",

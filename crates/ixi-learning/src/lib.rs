@@ -12,7 +12,9 @@
 //!   честный откат при ухудшении;
 //! - **эволюция** ([`evolution`], [`evolution_lab`], [`orchestrator`],
 //!   [`quest_engine`], [`adaptive`], [`composition`], [`specializations`],
-//!   [`economy`]): граф навыков, квесты, XP и политика допуска.
+//!   [`economy`]): граф навыков, квесты, XP и политика допуска;
+//! - **граф знаний** ([`knowledge`]): сущности, связи и упоминания, с
+//!   уровнем добычи у каждой связи.
 //!
 //! # Граница
 //!
@@ -36,6 +38,7 @@ pub mod evaluation;
 pub mod evolution;
 pub mod evolution_lab;
 pub mod experience;
+pub mod knowledge;
 pub mod orchestrator;
 pub mod quest_engine;
 pub mod skill;
@@ -45,6 +48,10 @@ pub mod xp;
 
 pub use evaluation::{ControlCase, Evaluation, RollbackOutcome, VersionComparison};
 pub use experience::{ExperienceRecord, ExperienceStats, KindCount};
+pub use knowledge::{
+    entity_id, extract, Entity, EntityKind, Hop, KnowledgeGraph, Mention, Relation, RelationKind,
+    Tier,
+};
 pub use skill::{
     Experiment, ExperimentDecision, QualityRecord, Skill, SkillStatus, TrainingCandidate,
     TrainingSample, Trust,

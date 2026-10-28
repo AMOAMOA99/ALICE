@@ -16,7 +16,7 @@ use std::time::Duration;
 use rusqlite::{Connection, OptionalExtension};
 
 /// Текущая версия схемы (последняя применённая миграция).
-pub const SCHEMA_VERSION: i64 = 9;
+pub const SCHEMA_VERSION: i64 = 10;
 
 /// Сколько резервных копий хранится (старые вытесняются).
 pub const MAX_BACKUPS: usize = 5;
@@ -470,6 +470,53 @@ BEFORE DELETE ON journal
 BEGIN
     SELECT RAISE(ABORT, 'журнал доступен только для добавления');
 END;
+"#,
+        },
+        Migration {
+            version: 10,
+            sql: r#"
+-- Граф знаний (фаза 4): сущности, связи и упоминания. Связь хранит вес и
+-- уровень добычи: «видно в данных» и «выведено догадкой» — разные знания, и
+-- сливать их в одну уверенность значит терять разницу.
+CREATE TABLE IF NOT EXISTS knowledge_entities (
+    id            TEXT PRIMARY KEY,
+    kind          TEXT NOT NULL,
+    name          TEXT NOT NULL,
+    aliases       TEXT NOT NULL DEFAULT '[]',
+    mentions      INTEGER NOT NULL DEFAULT 0,
+    first_seen_ms INTEGER NOT NULL,
+    last_seen_ms  INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS knowledge_entities_kind
+    ON knowledge_entities(kind, mentions DESC);
+
+CREATE TABLE IF NOT EXISTS knowledge_relations (
+    from_id      TEXT NOT NULL,
+    to_id        TEXT NOT NULL,
+    kind         TEXT NOT NULL,
+    weight       INTEGER NOT NULL DEFAULT 1,
+    tier         TEXT NOT NULL,
+    last_seen_ms INTEGER NOT NULL,
+    PRIMARY KEY (from_id, to_id, kind)
+);
+
+CREATE INDEX IF NOT EXISTS knowledge_relations_to
+    ON knowledge_relations(to_id);
+
+-- Упоминание — не связь: оно говорит, где сущность встретилась. Одна
+-- сущность в одном источнике считается один раз, иначе повторное чтение
+-- одного и того же раздувало бы вес.
+CREATE TABLE IF NOT EXISTS knowledge_mentions (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    entity_id TEXT NOT NULL,
+    source    TEXT NOT NULL,
+    at_ms     INTEGER NOT NULL,
+    UNIQUE(entity_id, source)
+);
+
+CREATE INDEX IF NOT EXISTS knowledge_mentions_entity
+    ON knowledge_mentions(entity_id, at_ms);
 "#,
         },
     ]

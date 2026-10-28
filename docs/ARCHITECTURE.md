@@ -64,7 +64,7 @@
 ### Хранилище
 | Путь | Содержимое | Безопасность |
 |---|---|---|
-| %LOCALAPPDATA%\IXI\memory.sqlite | Память, навыки, опыт, граф, источники (схема v8→v9) | цель — SQLCipher + DPAPI |
+| %LOCALAPPDATA%\IXI\memory.sqlite | Память, навыки, опыт, граф, источники (схема v8→v10) | цель — SQLCipher + DPAPI |
 | %LOCALAPPDATA%\IXI\config\ | ixi.toml, ui-state, профили | секреты — отдельный secrets.toml (ADR-0007) |
 | %LOCALAPPDATA%\IXI\runtime\ | Модели, TTS, Vosk, Tesseract (~19,5 ГБ) | вне репозитория, качаются отдельно |
 | %LOCALAPPDATA%\IXI\secure\db.key | DPAPI-обёрнутый ключ БД | CryptProtectData, привязка к учётке |

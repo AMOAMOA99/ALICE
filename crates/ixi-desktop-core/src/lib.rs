@@ -2263,6 +2263,77 @@ fn learning_experience(
     }))
 }
 
+/// Граф знаний: сущности и связи между ними.
+///
+/// Отдаётся только то, что лежит в хранилище: узлы-инструменты из
+/// выполненных действий и связи «одно шло следом за другим». Догадок здесь
+/// нет — уровень добычи (`tier`) у каждой связи говорит, откуда она взялась.
+fn knowledge_graph(
+    desktop: &Arc<Desktop>,
+    limit: Option<usize>,
+) -> Result<serde_json::Value, String> {
+    let db = ixi_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let limit = limit.unwrap_or(50).clamp(1, 200);
+    let entities = db.knowledge_entities(limit).map_err(|e| e.to_string())?;
+    // Связей читается больше, чем узлов: у одного инструмента их несколько, и
+    // при равном лимите граф выглядел бы обрубленным.
+    let relations = db
+        .knowledge_relations(limit.saturating_mul(4))
+        .map_err(|e| e.to_string())?;
+    Ok(serde_json::json!({
+        "entities": entities
+            .iter()
+            .map(|entity| serde_json::json!({
+                "id": entity.id,
+                "kind": entity.kind.prefix(),
+                "name": entity.name,
+                "mentions": entity.mentions,
+                "lastSeenMs": entity.last_seen_ms,
+            }))
+            .collect::<Vec<_>>(),
+        "relations": relations
+            .iter()
+            .map(|relation| serde_json::json!({
+                "from": relation.from,
+                "to": relation.to,
+                "kind": relation.kind.as_str(),
+                "weight": relation.weight,
+                "tier": relation.tier.as_str(),
+            }))
+            .collect::<Vec<_>>(),
+    }))
+}
+
+/// Как связаны две сущности: кратчайший путь и отказ, если его нет.
+///
+/// Отказ честный: «не нашлось за столько шагов» — это не «не связано
+/// вовсе», поэтому глубина входит в ответ, а не остаётся тайной вызывающего.
+fn knowledge_path(
+    desktop: &Arc<Desktop>,
+    from: String,
+    to: String,
+    depth: Option<usize>,
+) -> Result<serde_json::Value, String> {
+    let db = ixi_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let depth = depth.unwrap_or(3).clamp(1, 6);
+    let graph = db.knowledge_graph(2000, 20000).map_err(|e| e.to_string())?;
+    let path = graph.path(&from, &to, depth);
+    Ok(serde_json::json!({
+        "from": from,
+        "to": to,
+        "depth": depth,
+        "found": path.is_some(),
+        "path": path.unwrap_or_default(),
+        // Соседи начала — чтобы отказ был полезен: видно, куда вообще можно
+        // дойти, а не только «нет».
+        "neighbours": graph
+            .multi_hop(&from, 1)
+            .into_iter()
+            .map(|hop| serde_json::json!({"entity": hop.entity, "kind": hop.kind.as_str()}))
+            .collect::<Vec<_>>(),
+    }))
+}
+
 /// Планировщик простоя: перенести повторяющиеся задачи из истории в опыт.
 ///
 /// Запускается вручную или по таймеру в простое; возвращает число записанных
@@ -3499,6 +3570,13 @@ fn record_experience_for_actions(
         let _ = db.record_experience(kind, key, summary);
     }
     if !chain_id.is_empty() {
+        // Граф знаний: узлы-инструменты и связи «следом за». Имена берутся из
+        // действий как есть — это идентификаторы реестра, а не догадка, —
+        // поэтому уровень `exact`. Упоминание привязано к цепочке: по нему
+        // видно, из какой просьбы вырос узел.
+        let at_ms = ixi_memory::now_millis();
+        let (entities, relations) = ixi_learning::knowledge::from_actions(actions, at_ms);
+        let _ = db.ingest_knowledge(&entities, &relations, &format!("chain:{chain_id}"));
         let _ = db.journal_record(
             chain_id,
             &ixi_memory::JournalNote::new(

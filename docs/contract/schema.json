@@ -57,6 +57,8 @@
         "learning_search",
         "learning_experience",
         "learning_idle_maintenance",
+        "knowledge_graph",
+        "knowledge_path",
         "media_now_playing",
         "weather",
         "update_check",
@@ -974,6 +976,50 @@
       "group": "learning",
       "mutating": true,
       "name": "learning_idle_maintenance"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "description": "Сколько сущностей вернуть.",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "doc": "Граф знаний: сущности и связи между ними.",
+      "group": "learning",
+      "mutating": false,
+      "name": "knowledge_graph"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "depth": {
+            "description": "Сколько шагов разрешено.",
+            "type": "integer"
+          },
+          "from": {
+            "description": "Откуда идти (идентификатор сущности).",
+            "type": "string"
+          },
+          "to": {
+            "description": "Куда идти (идентификатор сущности).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "to"
+        ],
+        "type": "object"
+      },
+      "doc": "Как связаны две сущности графа знаний.",
+      "group": "learning",
+      "mutating": false,
+      "name": "knowledge_path"
     },
     {
       "args": {

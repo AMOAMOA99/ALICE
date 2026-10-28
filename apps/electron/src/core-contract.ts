@@ -11,7 +11,7 @@
 /// Версия схемы контракта (совпадает с `ixi_contract::SCHEMA_VERSION`).
 export const SCHEMA_VERSION = 1;
 
-/// Имена команд, разрешённых к вызову из renderer (55 команд).
+/// Имена команд, разрешённых к вызову из renderer (57 команд).
 export const COMMANDS: ReadonlySet<string> = new Set([
   "system_state",
   "telemetry",
@@ -64,6 +64,8 @@ export const COMMANDS: ReadonlySet<string> = new Set([
   "learning_search",
   "learning_experience",
   "learning_idle_maintenance",
+  "knowledge_graph",
+  "knowledge_path",
   "media_now_playing",
   "weather",
   "update_check",
@@ -186,6 +188,14 @@ export const COMMAND_ARG_TYPES: CommandArgTypes = {
   learning_experience: {
     limit: "number",
   },
+  knowledge_graph: {
+    limit: "number",
+  },
+  knowledge_path: {
+    from: "string",
+    to: "string",
+    depth: "number",
+  },
   update_install: {
     version: "string",
   },
@@ -216,6 +226,7 @@ export const REQUIRED_ARGS: Readonly<Record<string, readonly string[]>> = {
   learning_source_set_status: ["id", "status"],
   learning_index_source: ["id"],
   learning_search: ["query"],
+  knowledge_path: ["from", "to"],
 };
 
 /// Команды, которые меняют состояние и потому требуют подтверждения.

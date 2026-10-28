@@ -62,7 +62,7 @@ Workspace: 23 крейт + `apps/core-daemon` (воспроизводимое я
 | `apps/electron` | Electron-оболочка: main, sandbox-preload, IPC-контракт; ядро отдельным процессом |
 | `apps/core-daemon` | Процесс ядра: JSON-RPC 2.0 по stdio, общий `dispatch` |
 | `ixi-contract` | Реестр команд ядра: имена, аргументы, типы; генерация TS-контракта и JSON Schema (Фаза 1) |
-| `ixi-desktop-core` | Состояние оболочки и 55 команды без Electron (этап 13 + 18) |
+| `ixi-desktop-core` | Состояние оболочки и 57 команды без Electron (этап 13 + 18) |
 
 Правило зависимостей: только вниз по слоям, без циклов. `ui → runtime → {ai,
 autonomy, memory, resources, tools, core}`; обратных зависимостей нет.
@@ -74,7 +74,7 @@ autonomy, memory, resources, tools, core}`; обратных зависимос�
 `null`; ошибка — `{ "ok": false, "error": "..." }`.
 
 Единый `dispatch` из `ixi-desktop-core` используется обоими процессами:
-`apps/core-daemon` (JSON-RPC по stdio) и Electron IPC. Набор (55 команды) —
+`apps/core-daemon` (JSON-RPC по stdio) и Electron IPC. Набор (57 команды) —
 реестр `ixi-contract::COMMANDS`; из него генерируется белый список IPC в
 `apps/electron/src/core-contract.ts`, поэтому renderer не может вызвать ничего
 вне него, а расхождение списков ломает сборку, а не работу у пользователя.
@@ -116,7 +116,7 @@ TypeScript-контракте, в тесте паритета и текстом 
 | Голос | `synthesize_speech`, `transcribe_audio`, `voice_stream`, `stop_speech`, `warm_voice`, `voice_settings`, `set_voice_setting` |
 | Память | `memory_entries`, `memory_similar`, `memory_remember`, `memory_forget`, `memory_set_entry_disabled`, `memory_set_domain`, `memory_import_json`, `memory_prune`, `memory_export_json`, `memory_duplicates` |
 | Sentinel | `sentinel_history`, `sentinel_integrity`, `sentinel_defender`, `sentinel_policy` |
-| Обучение | `learning_skills`, `learning_experiments`, `learning_candidates`, `evolution_snapshot`, `learning_dataset`, `learning_skill_transition`, `learning_skill_rollback`, `learning_rules`, `learning_evaluate_rule`, `learning_record_experiment`, `learning_sources`, `learning_source_add`, `learning_source_remove`, `learning_source_set_status`, `learning_index_source`, `learning_search`, `learning_experience`, `learning_idle_maintenance` |
+| Обучение | `learning_skills`, `learning_experiments`, `learning_candidates`, `evolution_snapshot`, `learning_dataset`, `learning_skill_transition`, `learning_skill_rollback`, `learning_rules`, `learning_evaluate_rule`, `learning_record_experiment`, `learning_sources`, `learning_source_add`, `learning_source_remove`, `learning_source_set_status`, `learning_index_source`, `learning_search`, `learning_experience`, `learning_idle_maintenance`, `knowledge_graph`, `knowledge_path` |
 | Метрики | `performance_metrics` |
 | Обновления | `update_check`, `update_install` |
 | Медиа/погода | `media_now_playing`, `weather` |
@@ -148,7 +148,7 @@ TypeScript-контракте, в тесте паритета и текстом 
 `ixi-core-daemon`; Electron не запускает Rust внутри себя.
 
 - `crates/ixi-desktop-core` — состояние `Desktop`, снимки, голос, память,
-  Sentinel, обучение, медиа и погода; 55 команды, аргументы `camelCase`.
+  Sentinel, обучение, медиа и погода; 57 команды, аргументы `camelCase`.
 - `apps/core-daemon` — JSON-RPC 2.0 поверх stdio: одна строка — запрос, одна
   строка — ответ; в stdout только протокол, диагностика в stderr. Запросы
   выполняются параллельно; при закрытии stdin ядро дожидается ответов и
@@ -161,7 +161,7 @@ TypeScript-контракте, в тесте паритета и текстом 
   `nodeIntegration=false`, `webviewTag=false`, меню убрано;
 - `ui/dist` раздаётся по схеме `ixi://app/`; CSP ставится заголовком на каждый
   ответ, `file://` не используется;
-- IPC: `ixi:invoke` проверяет имя команды по белому списку (55) и отклоняет
+- IPC: `ixi:invoke` проверяет имя команды по белому списку (57) и отклоняет
   неизвестную; ответ — `{ok:true,value}` / `{ok:false,error}`, поэтому renderer
   получает чистый текст ошибки;
 - навигация и новые окна запрещены, браузерные разрешения (микрофон, камера,
@@ -187,7 +187,7 @@ TypeScript-контракте, в тесте паритета и текстом 
   падает, если страница пуста или показала `.notice--error`. В отчёт входит
   `shell: {tray, shortcut, notifications}` и `walk: {pages, failures}`.
 - `apps/core-daemon/tests/parity.rs` — паритет команд: поднимает настоящий
-  daemon с изолированным `LOCALAPPDATA`, проверяет все 55 команды по JSON-RPC
+  daemon с изолированным `LOCALAPPDATA`, проверяет все 57 команды по JSON-RPC
   (формы ответов, память round-trip, импорт с подтверждением, обучение, голос,
   отказ неизвестной команде и неверным аргументам). Живые `send_command` и
   `synthesize_speech` в тесте не вызываются: им нужны модель и Qwen-TTS.
@@ -203,7 +203,7 @@ TypeScript-контракте, в тесте паритета и текстом 
 | `events` — Журнал | `events` |
 | `memory` — Память | `memory_entries`, `memory_similar`, `memory_remember`, `memory_forget`, `memory_set_entry_disabled`, `memory_set_domain`, `memory_export_json`, `memory_import_json`, `memory_prune`, `memory_duplicates` |
 | `voice` — Голос | `voice_settings`, `set_voice_setting`, `synthesize_speech`, `stop_speech` |
-| `learning` — Обучение | `learning_skills`, `learning_experiments`, `learning_candidates`, `learning_rules`, `learning_dataset`, `learning_skill_transition`, `learning_skill_rollback`, `learning_evaluate_rule`, `learning_sources`, `learning_source_add`, `learning_source_remove`, `learning_source_set_status`, `learning_index_source`, `learning_search`, `learning_experience` |
+| `learning` — Обучение | `learning_skills`, `learning_experiments`, `learning_candidates`, `learning_rules`, `learning_dataset`, `learning_skill_transition`, `learning_skill_rollback`, `learning_evaluate_rule`, `learning_sources`, `learning_source_add`, `learning_source_remove`, `learning_source_set_status`, `learning_index_source`, `learning_search`, `learning_experience`, `knowledge_graph`, `knowledge_path` |
 | `vision` — Зрение | `system_state.vision` |
 | `models` — Модели | `system_state.ai`, `system_state.vram` |
 | `integrations` — Интеграции | `system_state.integrations` |
@@ -643,7 +643,7 @@ OBSERVE → INTERPRET → PLAN → VALIDATE → EXECUTE → VERIFY → (RECOVER)
 ### 7.1. Хранилище
 
 - SQLite, `bundled`, WAL, `synchronous=NORMAL`, `busy_timeout` 5 с.
-- Миграции версионируются; текущая схема — v9.
+- Миграции версионируются; текущая схема — v10.
 - `PRAGMA integrity_check` при открытии.
 - Бэкапы `VACUUM INTO`, `MAX_BACKUPS=5`.
 
@@ -828,6 +828,39 @@ OBSERVE → INTERPRET → PLAN → VALIDATE → EXECUTE → VERIFY → (RECOVER)
 - **Счёт очков тоже здесь** (`XpModel::tally`): опыт, очки исследования и
   развития, уровень. Оболочка больше не повторяет числа наград у себя —
   иначе начисление и итог разошлись бы молча.
+
+### 7.7. Граф знаний
+
+- **Таблицы (схема v10).** `knowledge_entities` (идентификатор, вид, имя,
+  алиасы, число упоминаний, первое и последнее появление),
+  `knowledge_relations` (откуда, куда, вид, вес, уровень добычи, когда),
+  `knowledge_mentions` (сущность, источник, время; уникально по паре
+  «сущность + источник»).
+- **Идентификатор вместо строки.** `tool:ui.type` — одна сущность, как бы её
+  ни записали: регистр и лишние пробелы нормализуются, а точки и
+  подчёркивания — нет, потому что `ui.type` и `uitype` разные инструменты.
+- **Уровень добычи** (`Tier`): `exact` — имя из реестра, `normalized` — по
+  алиасу, `inferred` — догадка. Порядок `exact < normalized < inferred`, и
+  при слиянии побеждает лучший: ранг считается числом, потому что по
+  алфавиту `inferred` раньше `normalized` и сравнение строк понизило бы
+  точное знание до догадки.
+- **Упоминание — не связь.** Оно говорит, где сущность встретилась
+  (`chain:<id>`), и из одного источника считается один раз: иначе повторное
+  чтение той же цепочки делало бы сущность «важнее» без нового знания.
+- **Кто производит.** `knowledge::from_actions` — Tier 1: имена инструментов
+  из выполненных действий, порядок сохранён (связь «одно шло следом» без
+  порядка потеряла бы смысл), повтор подряд связи не даёт. Прозаические
+  записи вроде «заголовок окна изменился» узлом не становятся: идентификатор
+  инструмента — первое слово вида `слово.слово`.
+- **Ответ на отношения.** `KnowledgeGraph::multi_hop(start, depth)` — обход в
+  ширину: ближние раньше дальних, без зацикливания (циклы в графе — норма,
+  он растёт из повторов); `path(from, to, depth)` возвращает сам путь, а не
+  «да/нет». Хранилище обход не делает: правила обхода живут в домене, SQL
+  только отдаёт узлы и связи.
+- **Команды.** `knowledge_graph` (узлы и связи), `knowledge_path` (путь,
+  глубина по умолчанию 3, в ответе — соседи начала, чтобы отказ был полезен).
+  Панель «Граф знаний» в «Обучении» показывает вес и уровень рядом со связью:
+  догадка не должна выглядеть как факт.
 
 ## 8. Sentinel
 

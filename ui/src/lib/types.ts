@@ -557,6 +557,46 @@ export interface ExperienceSummary {
   stats: ExperienceStats;
 }
 
+/** Узел графа знаний: инструмент, навык, приложение или тема. */
+export interface KnowledgeEntity {
+  id: string;
+  kind: string;
+  name: string;
+  mentions: number;
+  lastSeenMs: number;
+}
+
+/**
+ * Связь графа знаний.
+ *
+ * `tier` — чем добыта: `exact` видно в данных, `normalized` — по алиасу,
+ * `inferred` — догадка. Интерфейс показывает это, иначе догадка выглядела бы
+ * как факт.
+ */
+export interface KnowledgeRelation {
+  from: string;
+  to: string;
+  kind: string;
+  weight: number;
+  tier: string;
+}
+
+/** Ответ команды `knowledge_graph`. */
+export interface KnowledgeGraphView {
+  entities: KnowledgeEntity[];
+  relations: KnowledgeRelation[];
+}
+
+/** Ответ команды `knowledge_path`: как связаны две сущности. */
+export interface KnowledgePath {
+  from: string;
+  to: string;
+  depth: number;
+  found: boolean;
+  path: string[];
+  neighbours: Array<{ entity: string; kind: string }>;
+}
+
 export interface Telemetry {
   cpuRatio: number;
   cpuCores: number;

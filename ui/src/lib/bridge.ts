@@ -24,6 +24,8 @@ import type {
   VoiceSettings,
   SentinelEvent,
   LearningSkill,
+  KnowledgeGraphView,
+  KnowledgePath,
   LearningExperiment,
   TrainingCandidate,
   TrainingSample,
@@ -223,6 +225,10 @@ export const bridge = {
     writtenPatterns: number;
     stats: ExperienceStats;
   }> => call("learning_idle_maintenance"),
+  knowledgeGraph: (limit?: number): Promise<KnowledgeGraphView> =>
+    call<KnowledgeGraphView>("knowledge_graph", limit ? { limit } : {}),
+  knowledgePath: (from: string, to: string, depth?: number): Promise<KnowledgePath> =>
+    call<KnowledgePath>("knowledge_path", depth ? { from, to, depth } : { from, to }),
   memoryExportJson: (): Promise<string> => call<string>("memory_export_json"),
   mediaNowPlaying: (): Promise<MediaNowPlaying | null> =>
     call<MediaNowPlaying | null>("media_now_playing"),

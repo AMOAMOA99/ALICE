@@ -13,6 +13,7 @@ import {
   Mail,
   Mic,
   MousePointer2,
+  Network,
   NotebookPen,
   Play,
   Plug,
@@ -56,6 +57,8 @@ import type {
   GuardMetrics,
   LearningSource,
   EvolutionSnapshot,
+  KnowledgeGraphView,
+  KnowledgePath,
   UpdateCheck,
   UpdateInstall,
   LearningChunk,
@@ -2102,6 +2105,7 @@ export function LearningPage({ state }: { state: SystemState | null }) {
       <div className="page-grid">
         <SourcesPanel onChanged={loadLearning} />
         <ExperiencePanel />
+        <KnowledgePanel />
 
         <Panel
           title="Кандидаты в данные"
@@ -2840,6 +2844,118 @@ function ExperiencePanel() {
         </>
       ) : !error ? (
         <p className="note">Читаю опыт…</p>
+      ) : null}
+    </Panel>
+  );
+}
+
+/**
+ * Граф знаний: узлы из выполненных действий и связи «одно шло следом».
+ *
+ * Уровень добычи показывается рядом с весом: связь, выведенная догадкой, не
+ * должна выглядеть так же, как увиденная в данных.
+ */
+function KnowledgePanel() {
+  const [graph, setGraph] = useState<KnowledgeGraphView | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [path, setPath] = useState<KnowledgePath | null>(null);
+  const [pathBusy, setPathBusy] = useState(false);
+
+  useEffect(() => {
+    if (!hasCore()) {
+      setError("Оболочка Electron не запущена: граф знаний недоступен.");
+      return;
+    }
+    bridge
+      .knowledgeGraph(30)
+      .then(setGraph)
+      .catch((cause) => setError(messageOf(cause)));
+  }, []);
+
+  const trace = async (from: string, to: string) => {
+    setPathBusy(true);
+    setPath(null);
+    try {
+      setPath(await bridge.knowledgePath(from, to, 3));
+    } catch (cause) {
+      setError(messageOf(cause));
+    } finally {
+      setPathBusy(false);
+    }
+  };
+
+  const nameOf = (id: string) =>
+    graph?.entities.find((entity) => entity.id === id)?.name ?? id;
+
+  return (
+    <Panel title="Граф знаний" icon={<Network size={16} />} className="span-2">
+      {error ? <p className="note">{error}</p> : null}
+      {graph ? (
+        <>
+          <ul className="facts">
+            <li>
+              <span>Сущностей</span>
+              <strong>{graph.entities.length}</strong>
+            </li>
+            <li>
+              <span>Связей</span>
+              <strong>{graph.relations.length}</strong>
+            </li>
+          </ul>
+          {graph.entities.length === 0 ? (
+            <p className="note">
+              Граф пуст: узлы появляются из выполненных действий, а действий
+              ещё не было.
+            </p>
+          ) : (
+            <>
+              <ul className="chunk-results">
+                {graph.entities.slice(0, 8).map((entity) => (
+                  <li key={entity.id}>
+                    <span className="mono muted">
+                      {entity.kind} · упомянут {entity.mentions}×
+                    </span>
+                    <p>{entity.name}</p>
+                  </li>
+                ))}
+              </ul>
+              {graph.relations.length > 0 ? (
+                <ul className="learning-skills">
+                  {graph.relations.slice(0, 8).map((relation) => (
+                    <li key={`${relation.from}-${relation.to}-${relation.kind}`}>
+                      <span className="mono">
+                        {nameOf(relation.from)} → {nameOf(relation.to)}
+                      </span>
+                      <span className="learning-skills__state">
+                        ×{relation.weight} · {relation.tier}
+                      </span>
+                      <button
+                        type="button"
+                        className="button button--tiny"
+                        disabled={pathBusy}
+                        onClick={() => void trace(relation.from, relation.to)}
+                        title="Показать путь между этими сущностями"
+                      >
+                        Путь
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+            </>
+          )}
+          {path ? (
+            <p className="note">
+              {path.found
+                ? `Путь (до ${path.depth} шагов): ${path.path.map(nameOf).join(" → ")}`
+                : `За ${path.depth} шага не связано; соседи начала: ${
+                    path.neighbours.map((hop) => nameOf(hop.entity)).join(", ") || "нет"
+                  }`}
+            </p>
+          ) : null}
+        </>
+      ) : !error ? (
+        <p className="note">Читаю граф…</p>
       ) : null}
     </Panel>
   );

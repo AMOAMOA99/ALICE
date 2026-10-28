@@ -210,6 +210,13 @@ pub async fn dispatch(desktop: &Arc<Desktop>, command: &str, args: Value) -> Res
         )?),
         "learning_experience" => to_json(learning_experience(desktop, opt(&args, "limit")?)?),
         "learning_idle_maintenance" => to_json(learning_idle_maintenance(desktop)?),
+        "knowledge_graph" => to_json(knowledge_graph(desktop, opt(&args, "limit")?)?),
+        "knowledge_path" => to_json(knowledge_path(
+            desktop,
+            arg(&args, "from")?,
+            arg(&args, "to")?,
+            opt(&args, "depth")?,
+        )?),
         "media_now_playing" => to_json(media_now_playing()),
         "weather" => to_json(weather()),
         "update_check" => {

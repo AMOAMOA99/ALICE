@@ -24,6 +24,8 @@ const mocks = vi.hoisted(() => ({
   learningSearch: vi.fn(),
   learningExperience: vi.fn(),
   learningIdleMaintenance: vi.fn(),
+  knowledgeGraph: vi.fn(),
+  knowledgePath: vi.fn(),
   learningSourceAdd: vi.fn(),
   learningSourceRemove: vi.fn(),
   learningSourceSetStatus: vi.fn(),
@@ -65,6 +67,7 @@ beforeEach(() => {
     writtenPatterns: 0,
     stats: { totalObservations: 0, totalPatterns: 0, byKind: [] },
   });
+  mocks.knowledgeGraph.mockResolvedValue({ entities: [], relations: [] });
 });
 
 const state = {
@@ -149,6 +152,48 @@ describe("LearningPage — поиск по источникам", () => {
       fireEvent.click(button);
       await new Promise((resolve) => setTimeout(resolve, 50));
       expect(mocks.learningSearch).not.toHaveBeenCalled();
+    },
+    TEST_TIMEOUT,
+  );
+});
+
+describe("LearningPage — граф знаний", () => {
+  it(
+    "показывает узлы и связи, а по кнопке — путь между ними",
+    async () => {
+      mocks.knowledgeGraph.mockResolvedValue({
+        entities: [
+          { id: "tool:window.focus", kind: "tool", name: "window.focus", mentions: 2, lastSeenMs: 1 },
+          { id: "tool:ui.type", kind: "tool", name: "ui.type", mentions: 2, lastSeenMs: 2 },
+        ],
+        relations: [
+          { from: "tool:window.focus", to: "tool:ui.type", kind: "followed_by", weight: 3, tier: "exact" },
+        ],
+      });
+      mocks.knowledgePath.mockResolvedValue({
+        from: "tool:window.focus",
+        to: "tool:ui.type",
+        depth: 3,
+        found: true,
+        path: ["tool:window.focus", "tool:ui.type"],
+        neighbours: [],
+      });
+
+      render(<LearningPage state={state} />);
+      await waitFor(() => {
+        expect(screen.getByText("Граф знаний")).toBeTruthy();
+      });
+      // Вес и уровень видны рядом со связью: догадка не должна выглядеть как
+      // факт.
+      expect(screen.getByText(/×3 · exact/)).toBeTruthy();
+
+      fireEvent.click(screen.getByRole("button", { name: "Путь" }));
+      await waitFor(() => {
+        expect(mocks.knowledgePath).toHaveBeenCalledWith("tool:window.focus", "tool:ui.type", 3);
+      });
+      await waitFor(() => {
+        expect(screen.getByText(/Путь \(до 3 шагов\): window\.focus → ui\.type/)).toBeTruthy();
+      });
     },
     TEST_TIMEOUT,
   );
