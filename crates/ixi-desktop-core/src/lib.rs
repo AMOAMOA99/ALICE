@@ -2287,6 +2287,9 @@ fn learning_skill_transition(
 ) -> Result<serde_json::Value, String> {
     let db = ixi_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
     let skill = db.skill(&id).map_err(|e| e.to_string())?;
+    // Состояние до перевода нужно журналу: после сохранения в базе останется
+    // только новое, и «из чего перевели» пропадёт.
+    let before = skill.clone();
     let updated = match action.as_str() {
         "test" => skill.mark_tested(),
         "approve" => skill.approve()?,
@@ -2294,8 +2297,67 @@ fn learning_skill_transition(
         other => return Err(format!("неизвестное действие: {other}")),
     };
     db.save_skill(&updated).map_err(|e| e.to_string())?;
+    // Шаг пишется после сохранения: журнал свидетельствует о том, что уже
+    // произошло, а не о том, что собирались сделать.
+    let _ = record_skill_transition(&db, &before, &updated, &action);
     let has_history = db.skill_history_count(&updated.id).unwrap_or(0) > 0;
     Ok(skill_json(&updated, has_history))
+}
+
+/// Записать перевод навыка отдельной цепочкой журнала.
+///
+/// Перевод — команда пользователя, а не продолжение диалога: `correlation_id`
+/// из запроса сюда не доходит, поэтому цепочка заводится здесь. Без неё
+/// событие «навык одобрен» не оставило бы следа, и на вопрос «когда и из
+/// какого состояния навык стал публикуемым» ответить было бы нечем: в
+/// `learning_skills` видно только текущее состояние, а предыдущее стирается.
+///
+/// Цепочка короткая и честная: `request` — что попросили (`test`/`approve`/
+/// `disable`/`rollback` и состояние до), `skill` — что получилось (состояние
+/// после, версия, публикуемость). Придумывать промежуточные шаги (план,
+/// решение) не нужно: их не было — проверку навыка человек запускает кнопкой,
+/// а не агент планирует.
+///
+/// Возвращает идентификатор цепочки; `None`, если записать не удалось —
+/// журнал не должен мешать переводу навыка.
+fn record_skill_transition(
+    db: &ixi_memory::MemoryDb,
+    before: &ixi_learning::Skill,
+    after: &ixi_learning::Skill,
+    action: &str,
+) -> Option<String> {
+    let chain_id = ixi_memory::new_correlation_id();
+    let request = ixi_memory::JournalNote::new(
+        ixi_memory::JournalKind::Request,
+        "user",
+        &after.id,
+        "ok",
+        "trusted",
+    )
+    .with_payload(serde_json::json!({
+        "action": action,
+        "status": before.status.as_str(),
+        "version": before.version,
+    }));
+    db.journal_record(&chain_id, &request).ok()?;
+    let outcome = ixi_memory::JournalNote::new(
+        ixi_memory::JournalKind::Skill,
+        "system",
+        &after.id,
+        "ok",
+        "trusted",
+    )
+    .with_payload(serde_json::json!({
+        "action": action,
+        "from": before.status.as_str(),
+        "to": after.status.as_str(),
+        "version": after.version,
+        // Публикуемость — не то же, что статус: `tested` у неполного навыка
+        // остаётся `tested`, но одобрить его всё равно нельзя.
+        "publishable": after.can_publish(),
+    }));
+    db.journal_record(&chain_id, &outcome).ok()?;
+    Some(chain_id)
 }
 
 /// Откатить навык к предыдущей версии (текущая уходит в историю).
@@ -2304,7 +2366,9 @@ fn learning_skill_rollback(
     id: String,
 ) -> Result<serde_json::Value, String> {
     let db = ixi_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let before = db.skill(&id).map_err(|e| e.to_string())?;
     let restored = db.rollback_skill(&id).map_err(|e| e.to_string())?;
+    let _ = record_skill_transition(&db, &before, &restored, "rollback");
     let has_history = db.skill_history_count(&restored.id).unwrap_or(0) > 0;
     Ok(skill_json(&restored, has_history))
 }
@@ -3633,6 +3697,100 @@ mod tests {
         assert!(patterns
             .iter()
             .any(|(kind, key, _)| kind == "tool" && key == "window.focus"));
+    }
+
+    /// Полный навык, который можно довести до публикуемого состояния.
+    fn publishable_skill() -> ixi_learning::Skill {
+        let mut skill = ixi_learning::Skill::draft("open-app", "открыть приложение");
+        skill.steps = vec!["window.focus".to_string(), "ui.type".to_string()];
+        skill.permissions = vec!["input.keyboard".to_string()];
+        skill.verification = "окно приложения на переднем плане".to_string();
+        skill
+    }
+
+    /// Перевод навыка оставляет цепочку из двух шагов: что попросили и что
+    /// стало.
+    ///
+    /// Проверяется именно пара: одного шага `skill` мало — без `request` он
+    /// висел бы без повода, и по журналу нельзя было бы отличить «навык
+    /// одобрен пользователем» от «навык одобрен самим собой».
+    #[test]
+    fn a_skill_transition_leaves_a_request_and_a_skill_step() {
+        let db = ixi_memory::MemoryDb::open_in_memory().expect("база");
+        let draft = publishable_skill();
+        db.save_skill(&draft).expect("черновик сохранён");
+        let tested = draft.clone().mark_tested();
+
+        let chain_id =
+            record_skill_transition(&db, &draft, &tested, "test").expect("цепочка записана");
+        let chain = db.journal_chain(&chain_id).expect("цепочка читается");
+
+        assert_eq!(chain.of_kind(ixi_memory::JournalKind::Request).len(), 1);
+        let skill_steps = chain.of_kind(ixi_memory::JournalKind::Skill);
+        assert_eq!(skill_steps.len(), 1);
+        assert_eq!(skill_steps[0].subject, "open-app");
+        assert_eq!(skill_steps[0].payload["from"], "draft");
+        assert_eq!(skill_steps[0].payload["to"], "tested");
+        assert_eq!(skill_steps[0].payload["action"], "test");
+        assert_eq!(
+            skill_steps[0].payload["publishable"], true,
+            "полный навык после тестов публикуем"
+        );
+        // Порядок шагов задаёт база: запрос раньше исхода.
+        assert!(chain.entries[0].kind == ixi_memory::JournalKind::Request);
+    }
+
+    /// Неполный навык после тестов остаётся непубликуемым — и журнал это
+    /// фиксирует, а не выдаёт `tested` за готовность.
+    ///
+    /// Разница существенная: `approve` такого навыка откажет, и по журналу
+    /// должно быть видно, почему одобрение не состоялось.
+    #[test]
+    fn an_incomplete_skill_is_recorded_as_not_publishable() {
+        let db = ixi_memory::MemoryDb::open_in_memory().expect("база");
+        let mut draft = publishable_skill();
+        draft.verification.clear();
+        db.save_skill(&draft).expect("черновик сохранён");
+        let tested = draft.clone().mark_tested();
+
+        let chain_id =
+            record_skill_transition(&db, &draft, &tested, "test").expect("цепочка записана");
+        let chain = db.journal_chain(&chain_id).expect("цепочка читается");
+
+        let step = chain.of_kind(ixi_memory::JournalKind::Skill)[0];
+        assert_eq!(step.payload["to"], "tested");
+        assert_eq!(
+            step.payload["publishable"], false,
+            "без проверки результата навык непубликуем"
+        );
+    }
+
+    /// Откат виден в журнале как движение назад: версия и состояние до и
+    /// после.
+    ///
+    /// Без этого «навык откатили» и «навык никогда не менялся» выглядели бы
+    /// одинаково: в `learning_skills` остаётся только текущая версия.
+    #[test]
+    fn a_rollback_is_recorded_as_a_move_backwards() {
+        let db = ixi_memory::MemoryDb::open_in_memory().expect("база");
+        let tested = publishable_skill().mark_tested();
+        db.save_skill(&tested).expect("версия 1 сохранена");
+
+        let mut approved = tested.clone().approve().expect("одобрен");
+        approved.version = 2;
+        db.save_skill(&approved).expect("версия 2 сохранена");
+
+        let restored = db.rollback_skill("open-app").expect("откат выполнен");
+        assert_eq!(restored.version, 1);
+        let chain_id = record_skill_transition(&db, &approved, &restored, "rollback")
+            .expect("цепочка записана");
+        let chain = db.journal_chain(&chain_id).expect("цепочка читается");
+
+        let step = chain.of_kind(ixi_memory::JournalKind::Skill)[0];
+        assert_eq!(step.payload["from"], "approved");
+        assert_eq!(step.payload["to"], "tested");
+        assert_eq!(step.payload["version"], 1);
+        assert_eq!(step.payload["action"], "rollback");
     }
 
     fn wav(samples: &[i16]) -> Vec<u8> {
