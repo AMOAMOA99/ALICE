@@ -1,0 +1,14 @@
+[package]
+name = "ixi-learning"
+description = "IXI: домен обучения — навыки, опыт, XP, эволюция и квесты (Фаза 4)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+serde.workspace = true
+
+[lints]
+workspace = true

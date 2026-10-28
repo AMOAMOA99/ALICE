@@ -1884,7 +1884,7 @@ fn sentinel_integrity(desktop: &Arc<Desktop>) -> Vec<serde_json::Value> {
 }
 
 /// JSON одного навыка (для списка и после изменения статуса).
-fn skill_json(skill: &ixi_memory::Skill, has_history: bool) -> serde_json::Value {
+fn skill_json(skill: &ixi_learning::Skill, has_history: bool) -> serde_json::Value {
     serde_json::json!({
         "id": skill.id,
         "purpose": skill.purpose,
@@ -1899,7 +1899,7 @@ fn skill_json(skill: &ixi_memory::Skill, has_history: bool) -> serde_json::Value
 }
 
 /// JSON одного эксперимента.
-fn experiment_json(experiment: &ixi_memory::Experiment) -> serde_json::Value {
+fn experiment_json(experiment: &ixi_learning::Experiment) -> serde_json::Value {
     serde_json::json!({
         "id": experiment.id,
         "hypothesis": experiment.hypothesis,
@@ -2006,7 +2006,7 @@ fn evolution_snapshot(desktop: &Arc<Desktop>) -> Result<serde_json::Value, Strin
     let experiments = db.list_experiments().map_err(|e| e.to_string())?;
     let accepted_experiments = experiments
         .iter()
-        .filter(|e| e.decision == ixi_memory::ExperimentDecision::Accepted)
+        .filter(|e| e.decision == ixi_learning::ExperimentDecision::Accepted)
         .count();
     let observations = db
         .experience_stats()
@@ -2041,10 +2041,10 @@ fn evolution_snapshot(desktop: &Arc<Desktop>) -> Result<serde_json::Value, Strin
         "skills": snap.skills.iter().map(|s| serde_json::json!({
             "id": s.id,
             "mastery": match s.mastery {
-                ixi_memory::evolution::Mastery::Unseen => "unseen",
-                ixi_memory::evolution::Mastery::Novice => "novice",
-                ixi_memory::evolution::Mastery::Practiced => "practiced",
-                ixi_memory::evolution::Mastery::Proficient => "proficient",
+                ixi_learning::evolution::Mastery::Unseen => "unseen",
+                ixi_learning::evolution::Mastery::Novice => "novice",
+                ixi_learning::evolution::Mastery::Practiced => "practiced",
+                ixi_learning::evolution::Mastery::Proficient => "proficient",
             },
             "successfulTrials": s.successful_trials,
             "totalTrials": s.total_trials,
@@ -2073,9 +2073,9 @@ fn learning_candidates(desktop: &Arc<Desktop>) -> Result<Vec<serde_json::Value>,
                 "key": candidate.key,
                 "source": candidate.source,
                 "trust": match candidate.trust {
-                    ixi_memory::Trust::Fact => "fact",
-                    ixi_memory::Trust::Hypothesis => "hypothesis",
-                    ixi_memory::Trust::Inference => "inference",
+                    ixi_learning::Trust::Fact => "fact",
+                    ixi_learning::Trust::Hypothesis => "hypothesis",
+                    ixi_learning::Trust::Inference => "inference",
                 },
                 "sensitive": candidate.sensitive,
                 "ready": verdict.is_none(),
@@ -2109,7 +2109,7 @@ fn learning_dataset(
 }
 
 /// Сводка источника автономного обучения: происхождение и статус обработки.
-fn source_json(source: &ixi_memory::LearningSource) -> serde_json::Value {
+fn source_json(source: &ixi_learning::LearningSource) -> serde_json::Value {
     serde_json::json!({
         "id": source.id,
         "uri": source.uri,
@@ -2143,9 +2143,9 @@ fn learning_source_add(
 ) -> Result<serde_json::Value, String> {
     let db = ixi_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
     let trust = match trust.as_str() {
-        "fact" => ixi_memory::Trust::Fact,
-        "hypothesis" => ixi_memory::Trust::Hypothesis,
-        "inference" => ixi_memory::Trust::Inference,
+        "fact" => ixi_learning::Trust::Fact,
+        "hypothesis" => ixi_learning::Trust::Hypothesis,
+        "inference" => ixi_learning::Trust::Inference,
         other => return Err(format!("неизвестный уровень доверия: {other}")),
     };
     let source = db
@@ -2321,7 +2321,7 @@ fn learning_record_experiment(
     }
     let db = ixi_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
     let id = format!("exp-{}", ixi_memory::now_millis());
-    let mut experiment = ixi_memory::Experiment::new(
+    let mut experiment = ixi_learning::Experiment::new(
         id,
         hypothesis,
         metric,

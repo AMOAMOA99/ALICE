@@ -13,6 +13,7 @@ ixi-runtime = { path = "../ixi-runtime" }
 ixi-telemetry = { path = "../ixi-telemetry" }
 ixi-tasks = { path = "../ixi-tasks" }
 ixi-memory = { path = "../ixi-memory" }
+ixi-learning = { path = "../ixi-learning" }
 ixi-platform = { path = "../ixi-platform" }
 ixi-voice = { path = "../ixi-voice" }
 ixi-resources = { path = "../ixi-resources" }

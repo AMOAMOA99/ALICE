@@ -1,4 +1,13 @@
-//! # ixi-memory — память и адаптивное обучение (Этап 8)
+//! # ixi-memory — хранилище памяти и обучения (Этап 8)
+//!
+//! Крейт отвечает на вопрос «где это лежит», а не «что это значит». Домен
+//! обучения — навыки, опыт, правила публикации, нарезка текста — живёт в
+//! `ixi-learning`; здесь SQLite и только он.
+//!
+//! Граница проходит по SQL: всё, что требует запроса к базе, — здесь; всё,
+//! что решается без базы (пригоден ли навык к публикации, засчитан ли
+//! эксперимент, как режется текст), — там. Иначе правило проверялось бы
+//! только вместе с файлом базы, а смена хранилища тянула бы за собой логику.
 //!
 //! Крейт реализует раздел XI спецификации IXI:
 //!
@@ -29,25 +38,17 @@
 // утверждение «здесь ошибки быть не может», а не обработка сбоя.
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
-pub mod adaptive;
-pub mod composition;
 pub mod corrections;
 pub mod db;
-pub mod economy;
 pub mod evaluation;
-pub mod evolution;
-pub mod evolution_lab;
 pub mod evolution_query;
 pub mod experience;
 pub mod journal;
 pub mod learning;
 pub mod long_term;
 pub mod management;
-pub mod orchestrator;
-pub mod quest_engine;
 pub mod search;
 pub mod short_term;
-pub mod specializations;
 pub mod stats;
 pub mod vector;
 
@@ -55,15 +56,9 @@ pub use corrections::{
     AdaptiveRule, Correction, CorrectionStatus, RuleConflict, RuleTestOutcome, CLARIFY_MARKER,
 };
 pub use db::{now_millis, DbError, Domain, MemoryDb, MAX_BACKUPS, SCHEMA_VERSION};
-pub use evaluation::{ControlCase, Evaluation, RollbackOutcome, VersionComparison};
-pub use experience::{ExperienceRecord, ExperienceStats, KindCount};
 pub use journal::{
     new_correlation_id, JournalChain, JournalEntry, JournalError, JournalKind, JournalNote,
     JournalSink,
-};
-pub use learning::{
-    Experiment, ExperimentDecision, LearningChunk, LearningSource, QualityRecord, Skill,
-    SkillStatus, SourceIndexReport, TrainingCandidate, Trust,
 };
 pub use long_term::{
     EntryChange, MemoryEntry, CATEGORIES, CATEGORY_ABBREVIATIONS, CATEGORY_APPS,

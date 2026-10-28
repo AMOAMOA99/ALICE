@@ -797,7 +797,7 @@ mod tests {
         let uri = note_path.to_string_lossy().to_string();
         let db = ixi_memory::MemoryDb::open(&db_path).expect("память");
         let source = db
-            .add_source(&uri, "local_file", "Заметки", "", ixi_memory::Trust::Fact)
+            .add_source(&uri, "local_file", "Заметки", "", ixi_learning::Trust::Fact)
             .expect("источник");
         db.index_source(source.id, 64 * 1024).expect("индексация");
         let _ = std::fs::remove_file(&note_path);

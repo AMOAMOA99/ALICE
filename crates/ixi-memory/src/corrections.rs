@@ -16,8 +16,11 @@ use rusqlite::{OptionalExtension, Row};
 
 use crate::db::{now_millis, DbError, Domain, MemoryDb};
 
-/// Маркер «требуется уточнение» в контрольных примерах и выводах правил.
-pub const CLARIFY_MARKER: &str = "<уточнить>";
+/// Маркер «требуется уточнение» — из домена оценки правил.
+///
+/// Один на оба крейта: две копии строки разошлись бы молча, и оценка
+/// перестала бы узнавать уточнение.
+pub use ixi_learning::evaluation::CLARIFY_MARKER;
 
 /// Состояние исправления.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -1,90 +1,12 @@
-//! Оценка улучшений правил (Шаг 8.6 спеки).
+//! Хранилище оценок правил (Фаза 4).
 //!
-//! Для каждой новой версии адаптивного правила прогоняются контрольные
-//! примеры: измеряется точность, число ложных срабатываний и ненужных
-//! уточнений, результат сравнивается с предыдущей версией. Если качество
-//! ухудшилось, предыдущая версия возвращается автоматически.
+//! SQL остаётся в `ixi-memory`: база — его дело. Домен оценки — в
+//! `ixi-learning`, и хранилище считает метрики его правилами.
 
 use rusqlite::OptionalExtension;
 
-use crate::corrections::CLARIFY_MARKER;
 use crate::db::{now_millis, DbError, MemoryDb};
-
-/// Контрольный пример: вход и ожидаемый результат.
-///
-/// Ожидание [`CLARIFY_MARKER`] означает, что правильным поведением
-/// считается уточняющий вопрос.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ControlCase {
-    /// Входная строка.
-    pub input: String,
-    /// Ожидаемый результат.
-    pub expected: String,
-}
-
-impl ControlCase {
-    /// Создать контрольный пример.
-    pub fn new(input: impl Into<String>, expected: impl Into<String>) -> Self {
-        Self {
-            input: input.into(),
-            expected: expected.into(),
-        }
-    }
-}
-
-/// Метрики версии правила на контрольных примерах.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct Evaluation {
-    /// Имя правила.
-    pub rule_name: String,
-    /// Версия.
-    pub version: i64,
-    /// Всего примеров.
-    pub total: i64,
-    /// Совпало с ожиданием.
-    pub correct: i64,
-    /// Ложные срабатывания (правило изменило то, что менять не следовало).
-    pub false_positives: i64,
-    /// Ненужные уточнения (уточнение там, где ожидался конкретный ответ).
-    pub needless_clarifications: i64,
-    /// Точность (0.0..1.0).
-    pub accuracy: f64,
-}
-
-impl Evaluation {
-    /// Суммарная «цена» ошибок (меньше — лучше).
-    pub fn error_cost(&self) -> i64 {
-        self.false_positives + self.needless_clarifications
-    }
-}
-
-/// Сравнение двух версий правила.
-#[derive(Debug, Clone, PartialEq)]
-pub struct VersionComparison {
-    /// Имя правила.
-    pub rule_name: String,
-    /// Новая версия.
-    pub new_version: i64,
-    /// Предыдущая версия (если есть).
-    pub previous_version: Option<i64>,
-    /// Метрики новой версии.
-    pub new: Evaluation,
-    /// Метрики предыдущей версии.
-    pub previous: Option<Evaluation>,
-    /// Ухудшилось ли качество относительно предыдущей версии.
-    pub worse: bool,
-}
-
-/// Итог оценки активной версии с возможным откатом.
-#[derive(Debug, Clone, PartialEq)]
-pub struct RollbackOutcome {
-    /// Был ли выполнен откат.
-    pub rolled_back: bool,
-    /// Активная версия после оценки.
-    pub active_version: i64,
-    /// Сравнение версий.
-    pub comparison: VersionComparison,
-}
+use ixi_learning::evaluation::{ControlCase, Evaluation, RollbackOutcome, VersionComparison};
 
 fn rule_pattern(db: &MemoryDb, name: &str, version: i64) -> Result<(String, String), DbError> {
     let conn = db.lock();
@@ -95,14 +17,6 @@ fn rule_pattern(db: &MemoryDb, name: &str, version: i64) -> Result<(String, Stri
     )
     .optional()?
     .ok_or_else(|| DbError::Logic(format!("версия {version} правила '{name}' не найдена")))
-}
-
-fn apply(pattern: &str, replacement: &str, input: &str) -> String {
-    if pattern.is_empty() {
-        input.to_string()
-    } else {
-        input.replace(pattern, replacement)
-    }
 }
 
 impl MemoryDb {
@@ -118,39 +32,8 @@ impl MemoryDb {
         cases: &[ControlCase],
     ) -> Result<Evaluation, DbError> {
         let (pattern, replacement) = rule_pattern(self, name, version)?;
-        let mut correct = 0i64;
-        let mut false_positives = 0i64;
-        let mut needless_clarifications = 0i64;
-        for case in cases {
-            let actual = apply(&pattern, &replacement, &case.input);
-            if actual == case.expected {
-                correct += 1;
-            }
-            // Ложное срабатывание: правило изменило вход, хотя менять не следовало.
-            if actual != case.input && case.expected == case.input {
-                false_positives += 1;
-            }
-            // Ненужное уточнение: правило/система попросила уточнить,
-            // а ожидался конкретный результат.
-            if actual == CLARIFY_MARKER && case.expected != CLARIFY_MARKER {
-                needless_clarifications += 1;
-            }
-        }
-        let total = cases.len() as i64;
-        let accuracy = if total == 0 {
-            0.0
-        } else {
-            correct as f64 / total as f64
-        };
-        let evaluation = Evaluation {
-            rule_name: name.to_string(),
-            version,
-            total,
-            correct,
-            false_positives,
-            needless_clarifications,
-            accuracy,
-        };
+        // Считает домен: метрика — это правило оценки, а не форма запроса.
+        let evaluation = Evaluation::measure(name, version, &pattern, &replacement, cases);
         {
             let conn = self.lock();
             conn.execute(
@@ -187,16 +70,9 @@ impl MemoryDb {
     ) -> Result<VersionComparison, DbError> {
         let new = self.evaluate_rule_version(name, new_version, cases)?;
         let previous = self.evaluate_rule_version(name, previous_version, cases)?;
-        let worse = new.accuracy < previous.accuracy
-            || (new.accuracy == previous.accuracy && new.error_cost() > previous.error_cost());
-        Ok(VersionComparison {
-            rule_name: name.to_string(),
-            new_version,
-            previous_version: Some(previous_version),
-            new,
-            previous: Some(previous),
-            worse,
-        })
+        // «Хуже» решает домен: равная точность при большем числе ложных
+        // срабатываний — ухудшение, которого по одной точности не видно.
+        Ok(VersionComparison::compare(new, Some(previous)))
     }
 
     /// Оценить активную версию правила и при ухудшении качества вернуть
@@ -288,6 +164,7 @@ impl MemoryDb {
 mod tests {
     #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
     use super::*;
+    use ixi_learning::evaluation::CLARIFY_MARKER;
 
     fn cases() -> Vec<ControlCase> {
         vec![

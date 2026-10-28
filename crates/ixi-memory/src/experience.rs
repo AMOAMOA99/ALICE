@@ -1,64 +1,10 @@
-//! Обучение на опыте: фиксация повторяющихся наблюдений.
+//! Хранилище опыта (Фаза 4).
 //!
-//! Модуль отвечает на вопрос «что IXI делает часто и с каким результатом»:
-//! он накапливает нормализованные записи о повторяющихся задачах,
-//! последовательностях инструментов, ошибках и стратегиях. Это не просто
-//! журнал: записи дедуплицируются по ключу `(kind, key)`, а счётчик
-//! повторений растёт — так позже можно увидеть устойчивые паттерны, а не
-//! единичные события.
-//!
-//! Ключ `key` — детерминированный нормализованный отпечаток паттерна (например,
-//! отсортированные имена инструментов, нормализованный текст ошибки). Он
-//! вычисляется вызывающим кодом: модуль не знает, что именно «повторяется», он
-//! только накапливает и считает.
-
-use serde::Serialize;
+//! SQL остаётся в `ixi-memory`: база — его дело. Домен опыта — в
+//! `ixi-learning`, и хранилище только считает повторы.
 
 use crate::db::MemoryDb;
-
-/// Запись опыта: один устойчивый паттерн и число его повторений.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ExperienceRecord {
-    /// Идентификатор записи.
-    pub id: i64,
-    /// Класс: `task`, `task_sequence`, `error`, `strategy`.
-    pub kind: String,
-    /// Нормализованный ключ паттерна.
-    pub key: String,
-    /// Человекочитаемое описание.
-    pub summary: String,
-    /// Сколько раз паттерн повторён.
-    pub count: i64,
-    /// Первое наблюдение.
-    pub first_seen_ms: i64,
-    /// Последнее наблюдение.
-    pub last_seen_ms: i64,
-}
-
-/// Сводка по опыту: итого и разбивка по классам.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ExperienceStats {
-    /// Всего наблюдений (сумма счётчиков).
-    pub total_observations: i64,
-    /// Всего уникальных паттернов.
-    pub total_patterns: i64,
-    /// Разбивка по классам.
-    pub by_kind: Vec<KindCount>,
-}
-
-/// Число паттернов и наблюдений одного класса.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct KindCount {
-    /// Класс.
-    pub kind: String,
-    /// Число уникальных паттернов класса.
-    pub patterns: i64,
-    /// Суммарное число наблюдений класса.
-    pub observations: i64,
-}
+use ixi_learning::experience::{ExperienceRecord, ExperienceStats, KindCount};
 
 fn record_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ExperienceRecord> {
     Ok(ExperienceRecord {

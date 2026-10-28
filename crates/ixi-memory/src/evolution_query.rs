@@ -3,7 +3,7 @@
 //! логики принятия решений здесь нет — только честный снимок для панели.
 
 use crate::db::{DbError, MemoryDb};
-use crate::evolution::{Dimension, Mastery, SkillGraph, SkillNode};
+use ixi_learning::evolution::{Dimension, Mastery, SkillGraph, SkillNode};
 
 /// Текущее значение направления.
 #[derive(Debug, Clone)]

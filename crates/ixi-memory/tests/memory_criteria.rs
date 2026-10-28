@@ -10,8 +10,8 @@
 
 use std::time::Duration;
 
+use ixi_learning::evaluation::ControlCase;
 use ixi_memory::corrections::CLARIFY_MARKER;
-use ixi_memory::evaluation::ControlCase;
 use ixi_memory::long_term::CATEGORY_PREFERENCES;
 use ixi_memory::management::ImportMode;
 use ixi_memory::stats::SCOPE_TOOL;

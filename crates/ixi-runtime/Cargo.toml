@@ -13,6 +13,7 @@ ixi-autonomy = { path = "../ixi-autonomy" }
 ixi-core = { path = "../ixi-core" }
 ixi-matcher = { path = "../ixi-matcher" }
 ixi-memory = { path = "../ixi-memory" }
+ixi-learning = { path = "../ixi-learning" }
 ixi-platform = { path = "../ixi-platform" }
 ixi-resources = { path = "../ixi-resources" }
 ixi-security = { path = "../ixi-security" }
