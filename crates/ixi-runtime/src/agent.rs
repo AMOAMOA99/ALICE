@@ -5,6 +5,7 @@
 //! интерфейса: его можно проверить тестами и живой пробой.
 
 use ixi_ai::{ChatRequest, Message};
+use ixi_core::journal::Chain;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -272,20 +273,27 @@ pub fn voice_request(text: &str, time: Option<&str>, date: Option<&str>) -> Chat
 /// Возвращает текст ответа и список выполненных действий. Требует
 /// многопоточный runtime tokio — создаётся здесь, потому что провайдер
 /// блокирующий.
+///
+/// Цепочки нет: шаги запроса негде писать. Пишущий путь —
+/// [`run_agent_with`].
 pub fn run_agent(
     provider: &dyn ixi_ai::AiProvider,
     text: &str,
 ) -> Result<(String, Vec<String>), String> {
-    run_agent_with(provider, text, None)
+    run_agent_with(provider, text, None, &Chain::detached())
 }
 
 /// То же, но с подтверждением рискованных действий у пользователя.
+///
+/// `chain` — цепочка журнала: план, решения, действия и проверки пишутся в
+/// неё. Без приёмника цепочка ничего не пишет и не мешает.
 pub fn run_agent_with(
     provider: &dyn ixi_ai::AiProvider,
     text: &str,
     confirmer: Option<Arc<dyn ixi_ai::tools::Confirmer>>,
+    chain: &Chain,
 ) -> Result<(String, Vec<String>), String> {
-    run_request(provider, agent_request(text), confirmer)
+    run_request(provider, agent_request(text), confirmer, chain)
 }
 
 /// Выполнить просьбу в голосовом режиме: короткий ответ и реальные часы.
@@ -293,6 +301,7 @@ pub fn run_agent_voice(
     provider: &dyn ixi_ai::AiProvider,
     text: &str,
     confirmer: Option<Arc<dyn ixi_ai::tools::Confirmer>>,
+    chain: &Chain,
 ) -> Result<(String, Vec<String>), String> {
     let time = ixi_platform::local_time_label();
     // Дату подставляем только на вопрос о ней: иначе модель читает её вслух
@@ -304,6 +313,7 @@ pub fn run_agent_voice(
         provider,
         voice_request(text, time.as_deref(), date.as_deref()),
         confirmer,
+        chain,
     )
 }
 
@@ -320,6 +330,7 @@ fn run_request(
     provider: &dyn ixi_ai::AiProvider,
     request: ChatRequest,
     confirmer: Option<Arc<dyn ixi_ai::tools::Confirmer>>,
+    chain: &Chain,
 ) -> Result<(String, Vec<String>), String> {
     // Просьбу пользователя запоминаем до отправки: она нужна, чтобы отличить
     // «ответ на вопрос» от «действия, которое не произошло».
@@ -354,6 +365,7 @@ fn run_request(
                 &runtime,
                 "url.open",
                 serde_json::json!({ "url": target }),
+                chain,
             ) {
                 return Ok((
                     format!("Открыла {target}."),
@@ -361,14 +373,14 @@ fn run_request(
                 ));
             }
         } else if !local_app_word(&target) {
-            if let Some(actions) = open_via_search(&bridge, &runtime, &target) {
+            if let Some(actions) = open_via_search(&bridge, &runtime, &target, chain) {
                 return Ok((format!("Открыла «{target}» через поиск."), actions));
             }
         }
     }
     let outcome = runtime
         .block_on(ixi_ai::tools::run_tool_loop(
-            provider, &bridge, request, &cancel, MAX_ROUNDS,
+            provider, &bridge, request, &cancel, MAX_ROUNDS, chain,
         ))
         .map_err(|error| format!("модель: {error}"))?;
 
@@ -411,6 +423,7 @@ fn exec(
     runtime: &tokio::runtime::Runtime,
     name: &str,
     args: serde_json::Value,
+    chain: &Chain,
 ) -> Option<String> {
     exec_in_context(
         bridge,
@@ -418,6 +431,7 @@ fn exec(
         name,
         args,
         ixi_security::Provenance::Trusted,
+        chain,
     )
 }
 
@@ -432,12 +446,14 @@ fn exec_in_context(
     name: &str,
     args: serde_json::Value,
     context: ixi_security::Provenance,
+    chain: &Chain,
 ) -> Option<String> {
     let call = ixi_ai::message::ToolCall::new("ixi", name.to_string(), args);
-    let outcome = runtime.block_on(bridge.execute_in_context(
+    let outcome = runtime.block_on(bridge.execute_in_chain(
         &call,
         &tokio_util::sync::CancellationToken::new(),
         context,
+        chain,
     ));
     let status = format!("{:?}", outcome.status);
     if matches!(status.as_str(), "Ok" | "Partial") {
@@ -472,8 +488,9 @@ fn local_app_word(text: &str) -> bool {
 fn window_titles(
     bridge: &ixi_ai::tools::ToolBridge,
     runtime: &tokio::runtime::Runtime,
+    chain: &Chain,
 ) -> Vec<String> {
-    exec(bridge, runtime, "window.list", serde_json::json!({}))
+    exec(bridge, runtime, "window.list", serde_json::json!({}), chain)
         .map(|text| {
             text.lines()
                 .filter_map(|line| line.split('|').nth(1))
@@ -546,9 +563,10 @@ fn open_via_search(
     bridge: &ixi_ai::tools::ToolBridge,
     runtime: &tokio::runtime::Runtime,
     query: &str,
+    chain: &Chain,
 ) -> Option<Vec<String>> {
     let mut actions: Vec<String> = Vec::new();
-    let before = window_titles(bridge, runtime);
+    let before = window_titles(bridge, runtime, chain);
     let search_url = format!("https://ya.ru/search/?text={}", url_encode(query));
 
     if let Some(text) = exec(
@@ -556,6 +574,7 @@ fn open_via_search(
         runtime,
         "url.open",
         serde_json::json!({ "url": search_url }),
+        chain,
     ) {
         actions.push(format!("url.open (поиск): {text}"));
     }
@@ -564,7 +583,8 @@ fn open_via_search(
     let mut ready = false;
     for _ in 0..20 {
         std::thread::sleep(std::time::Duration::from_millis(500));
-        let shot = exec(bridge, runtime, "screen.see", serde_json::json!({})).unwrap_or_default();
+        let shot =
+            exec(bridge, runtime, "screen.see", serde_json::json!({}), chain).unwrap_or_default();
         if shot.to_lowercase().contains(&query.to_lowercase()[..2]) {
             ready = true;
             break;
@@ -580,6 +600,7 @@ fn open_via_search(
         runtime,
         "ui.find",
         serde_json::json!({ "text": query }),
+        chain,
     )?;
     actions.push("ui.find: цель найдена зрением".to_string());
     let (x, y) = parse_centre(&found)?;
@@ -592,13 +613,14 @@ fn open_via_search(
         runtime,
         "ui.click",
         serde_json::json!({ "x": x, "y": y }),
+        chain,
     )?;
     actions.push(format!("ui.click по ({x}, {y})"));
 
     // Подтверждение: заголовок окна изменился или экран показывает новый текст.
     for _ in 0..20 {
         std::thread::sleep(std::time::Duration::from_millis(500));
-        let titles = window_titles(bridge, runtime);
+        let titles = window_titles(bridge, runtime, chain);
         if titles != before {
             actions.push("заголовок окна изменился — переход подтверждён".to_string());
             return Some(actions);

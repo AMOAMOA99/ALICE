@@ -11,6 +11,7 @@
 // Тест — это и есть проверка: паника с внятным сообщением здесь допустима.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use ixi_core::journal::Chain;
 use ixi_matcher::{Hit, RuleSet};
 use ixi_runtime::fastpath;
 
@@ -27,7 +28,8 @@ fn a_safe_tool_rule_answers_without_a_model() {
         r#"{"id": "probe", "patterns": ["проверка"], "tool": "sys.info",
                      "reply": "Система: {result}.", "risk": "safe", "reversible": true}"#,
     );
-    let (text, actions) = fastpath::run_tool(&hit, None).expect("безопасный инструмент выполнен");
+    let (text, actions) =
+        fastpath::run_tool(&hit, None, &Chain::detached()).expect("безопасный инструмент выполнен");
     assert!(
         text.starts_with("Система: "),
         "ответ должен быть собран по шаблону: {text}"
@@ -55,7 +57,7 @@ fn a_significant_rule_is_left_to_the_model() {
                      "reply": "Открыто.", "risk": "significant", "reversible": true}"#,
     );
     assert!(
-        fastpath::run_tool(&hit, None).is_none(),
+        fastpath::run_tool(&hit, None, &Chain::detached()).is_none(),
         "значимое действие не выполняется без модели: объяснить его некому"
     );
 }
@@ -69,7 +71,7 @@ fn a_rule_cannot_declare_a_risky_tool_safe() {
                      "reply": "Открыто.", "risk": "safe", "reversible": true}"#,
     );
     assert!(
-        fastpath::run_tool(&hit, None).is_none(),
+        fastpath::run_tool(&hit, None, &Chain::detached()).is_none(),
         "ложь в словаре не должна открывать значимое действие"
     );
 }
@@ -81,7 +83,7 @@ fn an_unknown_tool_is_left_to_the_model() {
                      "reply": "Готово.", "risk": "safe", "reversible": true}"#,
     );
     assert!(
-        fastpath::run_tool(&hit, None).is_none(),
+        fastpath::run_tool(&hit, None, &Chain::detached()).is_none(),
         "правило на несуществующий инструмент не выполняется"
     );
 }
@@ -90,7 +92,7 @@ fn an_unknown_tool_is_left_to_the_model() {
 fn a_rule_without_a_tool_has_no_action_to_run() {
     let hit = hit(r#"{"id": "probe", "patterns": ["проверка"], "reply": "Есть."}"#);
     assert!(
-        fastpath::run_tool(&hit, None).is_none(),
+        fastpath::run_tool(&hit, None, &Chain::detached()).is_none(),
         "нечего выполнять — ответ собирается вызывающим"
     );
 }

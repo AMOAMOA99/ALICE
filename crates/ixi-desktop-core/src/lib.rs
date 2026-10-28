@@ -1526,7 +1526,7 @@ async fn send_command(
             // Обучение на опыте: выполненные действия становятся паттернами.
             // Best-effort — ошибка записи не роняет ответ пользователю.
             if !answer.actions.is_empty() {
-                let _ = record_experience_for_actions(&desktop, &answer.actions);
+                let _ = record_experience_for_actions(&desktop, &answer.actions, &answer.chain_id);
             }
             Ok(CommandResult {
                 ok: true,
@@ -3416,10 +3416,33 @@ pub fn version() -> &'static str {
 /// а каждое отдельное действие — как `tool` (ключ — имя инструмента).
 /// Это best-effort: ошибка открытия памяти или записи игнорируется, чтобы
 /// не влиять на ответ диалога.
-fn record_experience_for_actions(desktop: &Desktop, actions: &[String]) -> Result<(), String> {
+/// Записать опыт по выполненным действиям и закрыть цепочку запроса.
+///
+/// Шаг «опыт» в цепочке — последний: по нему видно, во что выросли действия
+/// запроса. Без цепочки (пустой идентификатор) шаг не пишется: событие без
+/// привязки к запросу — это шум, а не история.
+fn record_experience_for_actions(
+    desktop: &Desktop,
+    actions: &[String],
+    chain_id: &str,
+) -> Result<(), String> {
     let db = ixi_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
-    for (kind, key, summary) in experience_patterns_from_actions(actions) {
-        let _ = db.record_experience(&kind, &key, &summary);
+    let patterns = experience_patterns_from_actions(actions);
+    for (kind, key, summary) in &patterns {
+        let _ = db.record_experience(kind, key, summary);
+    }
+    if !chain_id.is_empty() {
+        let _ = db.journal_record(
+            chain_id,
+            &ixi_memory::JournalNote::new(
+                ixi_memory::JournalKind::Experience,
+                "agent",
+                "опыт",
+                "ok",
+                "trusted",
+            )
+            .with_payload(serde_json::json!({"patterns": patterns})),
+        );
     }
     Ok(())
 }
@@ -3687,8 +3710,9 @@ mod tests {
         // Схема памяти добавляет служебную запись в settings, поэтому
         // проверяем реальные домены, а не хрупкое общее число.
         assert!(snapshot.entries.unwrap_or(0) >= 2);
-        assert_eq!(snapshot.domains, Some(7));
-        assert_eq!(snapshot.breakdown.len(), 7);
+        // Доменов восемь: к семи прежним добавился журнал запроса (фаза 4).
+        assert_eq!(snapshot.domains, Some(8));
+        assert_eq!(snapshot.breakdown.len(), 8);
         assert!(snapshot.size_bytes.unwrap_or(0) > 0);
 
         let Some(preferences) = snapshot

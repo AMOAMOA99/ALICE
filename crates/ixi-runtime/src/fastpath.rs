@@ -27,6 +27,7 @@
 use std::sync::{Arc, OnceLock};
 
 use ixi_ai::tools::Confirmer;
+use ixi_core::journal::Chain;
 use ixi_matcher::{Hit, Matcher};
 use ixi_security::{Provenance, RiskClass};
 use tracing::{debug, warn};
@@ -53,7 +54,14 @@ fn matcher() -> &'static Matcher {
 /// Ответ без модели, если правило совпало.
 ///
 /// `None` — правило не совпало или выполнить его нельзя: решает модель.
-pub fn answer(text: &str, confirmer: Option<Arc<dyn Confirmer>>) -> Option<(String, Vec<String>)> {
+///
+/// `chain` — цепочка журнала: действие правила в ней тоже остаётся, иначе
+/// быстрый путь был бы «невидимым» действием без следа.
+pub fn answer(
+    text: &str,
+    confirmer: Option<Arc<dyn Confirmer>>,
+    chain: &Chain,
+) -> Option<(String, Vec<String>)> {
     let hit = matcher().recognize(text)?;
     debug!(rule = %hit.rule, "правило совпало");
     match hit.tool {
@@ -61,7 +69,7 @@ pub fn answer(text: &str, confirmer: Option<Arc<dyn Confirmer>>) -> Option<(Stri
             let reply = hit.say(None)?;
             Some((reply, Vec::new()))
         }
-        Some(_) => run_tool(&hit, confirmer),
+        Some(_) => run_tool(&hit, confirmer, chain),
     }
 }
 
@@ -78,7 +86,11 @@ pub fn spoken_answer(text: &str) -> Option<String> {
 ///
 /// Отдельно от [`answer`], чтобы проверять выполнение без поднятия словаря:
 /// тест подаёт свой мост с подставным инструментом.
-pub fn run_tool(hit: &Hit, confirmer: Option<Arc<dyn Confirmer>>) -> Option<(String, Vec<String>)> {
+pub fn run_tool(
+    hit: &Hit,
+    confirmer: Option<Arc<dyn Confirmer>>,
+    chain: &Chain,
+) -> Option<(String, Vec<String>)> {
     let tool = hit.tool.as_deref()?;
     // Правило, объявившее значимое действие, быстрым путём не идёт: у матчера
     // нет рассуждения, которым он объяснил бы человеку, что собирается делать.
@@ -112,12 +124,13 @@ pub fn run_tool(hit: &Hit, confirmer: Option<Arc<dyn Confirmer>>) -> Option<(Str
         .build()
         .ok()?;
     let call = ixi_ai::message::ToolCall::new("ixi-matcher", tool.to_string(), hit.args.clone());
-    let outcome = runtime.block_on(bridge.execute_in_context(
+    let outcome = runtime.block_on(bridge.execute_in_chain(
         &call,
         &tokio_util::sync::CancellationToken::new(),
         // Голос пользователя — доверенный источник: он говорит сам за себя, а
         // не пересказывает содержимое страницы.
         Provenance::Trusted,
+        chain,
     ));
     if !outcome.is_success() {
         debug!(
@@ -167,7 +180,7 @@ mod tests {
 
     #[test]
     fn a_phrase_outside_the_dictionary_is_left_to_the_model() {
-        assert!(answer("открой блокнот и напиши письмо", None).is_none());
+        assert!(answer("открой блокнот и напиши письмо", None, &Chain::detached()).is_none());
     }
 
     #[test]

@@ -15,6 +15,7 @@ use std::sync::Arc;
 use tracing::{info, warn};
 
 use ixi_ai::tools::{Confirmer, ToolBridge};
+use ixi_core::journal::{Chain, JournalKind, JournalNote};
 use ixi_core::CoreRuntime;
 use ixi_resources::{Profile, SystemSnapshot};
 
@@ -38,6 +39,9 @@ pub struct Answer {
     pub text: String,
     /// Выполненные действия в виде «инструмент: результат».
     pub actions: Vec<String>,
+    /// Идентификатор цепочки журнала: по нему находится история запроса —
+    /// что решили, что сделали и чем кончилось.
+    pub chain_id: String,
 }
 
 /// Что должно обслуживать запрос.
@@ -138,12 +142,28 @@ impl RemoteSettings {
     }
 }
 
+/// Обрезать текст до длины, не обрывая символ посередине.
+///
+/// Обрезка по границе символа: рваный UTF-8 в журнале читается как поломка.
+fn truncate(text: &str, limit: usize) -> &str {
+    if text.len() <= limit {
+        return text;
+    }
+    let mut cut = limit;
+    while cut > 0 && !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    &text[..cut]
+}
+
 /// Собранные части IXI.
 pub struct Runtime {
     core: CoreRuntime,
     guard: Option<tracing_appender::non_blocking::WorkerGuard>,
     bridge: ToolBridge,
-    memory: ixi_memory::MemoryDb,
+    /// Память в общем владении: ею же пишется журнал запроса, а две
+    /// отдельные выгрузки одного файла расходились бы во времени.
+    memory: Arc<ixi_memory::MemoryDb>,
     profile: String,
     memory_path: PathBuf,
     /// Удалённый провайдер, если секция `[modules.remote]` заполнена.
@@ -216,8 +236,10 @@ impl Runtime {
                 }
             }
         });
-        let memory = ixi_memory::MemoryDb::open(&memory_path)
-            .map_err(|error| format!("память {}: {error}", memory_path.display()))?;
+        let memory = Arc::new(
+            ixi_memory::MemoryDb::open(&memory_path)
+                .map_err(|error| format!("память {}: {error}", memory_path.display()))?,
+        );
         let bridge = agent::build_tool_bridge()?;
         Ok(Self {
             core,
@@ -244,6 +266,23 @@ impl Runtime {
     /// Память: история, правки, долговременные записи.
     pub fn memory(&self) -> &ixi_memory::MemoryDb {
         &self.memory
+    }
+
+    /// Новая цепочка журнала для запроса.
+    ///
+    /// Цепочка одна на просьбу: в неё пишутся план, решения, действия и
+    /// проверки, и по её идентификатору находится вся история запроса. Откат
+    /// с облака на локальную модель цепочку не меняет — иначе одна просьба
+    /// выглядела бы в журнале как две.
+    fn new_chain(&self, text: &str) -> Chain {
+        let chain = Chain::new(ixi_memory::new_correlation_id(), self.memory.clone());
+        // Запрос — первый шаг цепочки: без него в истории не видно, о чём
+        // вообще была речь.
+        let _ = chain.record(
+            &JournalNote::new(JournalKind::Request, "user", "запрос", "ok", "trusted")
+                .with_payload(serde_json::json!({"text": truncate(text, 500)})),
+        );
+        chain
     }
 
     /// Мост к инструментам (для диагностики и проб).
@@ -323,8 +362,11 @@ impl Runtime {
         text: &str,
         confirmer: Arc<dyn Confirmer>,
     ) -> Result<Answer, String> {
+        // Цепочка одна на просьбу: откат с облака на локальную модель не должен
+        // выглядеть как два разных запроса.
+        let chain = self.new_chain(text);
         if let Some(remote) = &self.remote {
-            match self.ask_with_confirmer(remote, text, Some(confirmer.clone())) {
+            match self.ask_in_chain(remote, text, Some(confirmer.clone()), &chain) {
                 Ok(answer) => return Ok(answer),
                 Err(error) => {
                     warn!("удалённый провайдер не ответил ({error}); откат на локальную модель");
@@ -336,7 +378,8 @@ impl Runtime {
             .as_ref()
             .ok_or_else(|| "модель не подготовлена".to_string())?;
         resident.ai.server.mark_serving();
-        let outcome = self.ask_with_confirmer(resident.ai.server.provider(), text, Some(confirmer));
+        let outcome =
+            self.ask_in_chain(resident.ai.server.provider(), text, Some(confirmer), &chain);
         resident.ai.server.mark_idle();
         outcome
     }
@@ -503,22 +546,32 @@ impl Runtime {
         text: &str,
         confirmer: Option<Arc<dyn Confirmer>>,
     ) -> Result<Answer, String> {
+        let chain = self.new_chain(text);
         // Быстрый путь — до всего, что трогает модель. «Который час» не должен
         // стоить загрузки 3 ГиБ с диска и места в VRAM рядом с синтезом речи.
         // Матчер отвечает только на уверенное совпадение и только безопасным
         // действием; любой отказ возвращает `None`, и дальше всё как раньше.
-        if let Some((text, actions)) = crate::fastpath::answer(text, confirmer.clone()) {
-            return Ok(Answer { text, actions });
+        if let Some((text, actions)) = crate::fastpath::answer(text, confirmer.clone(), &chain) {
+            return Ok(Answer {
+                text,
+                actions,
+                chain_id: chain.correlation_id().to_string(),
+            });
         }
         let model = self.resident_model_for(Target::Exact(ixi_ai::VOICE_MODEL_ID))?;
         let resident = model
             .as_ref()
             .ok_or_else(|| "модель не подготовлена".to_string())?;
         resident.ai.server.mark_serving();
-        let outcome = agent::run_agent_voice(resident.ai.server.provider(), text, confirmer);
+        let outcome =
+            agent::run_agent_voice(resident.ai.server.provider(), text, confirmer, &chain);
         resident.ai.server.mark_idle();
         let (text, actions) = outcome?;
-        Ok(Answer { text, actions })
+        Ok(Answer {
+            text,
+            actions,
+            chain_id: chain.correlation_id().to_string(),
+        })
     }
 
     /// Ответить на просьбу на готовом провайдере.
@@ -540,8 +593,25 @@ impl Runtime {
         text: &str,
         confirmer: Option<Arc<dyn Confirmer>>,
     ) -> Result<Answer, String> {
-        let (text, actions) = agent::run_agent_with(provider, text, confirmer)?;
-        Ok(Answer { text, actions })
+        let chain = self.new_chain(text);
+        self.ask_in_chain(provider, text, confirmer, &chain)
+    }
+
+    /// То же, но в заданной цепочке: откат с облака на локальную модель не
+    /// должен плодить цепочки.
+    fn ask_in_chain(
+        &self,
+        provider: &dyn ixi_ai::AiProvider,
+        text: &str,
+        confirmer: Option<Arc<dyn Confirmer>>,
+        chain: &Chain,
+    ) -> Result<Answer, String> {
+        let (text, actions) = agent::run_agent_with(provider, text, confirmer, chain)?;
+        Ok(Answer {
+            text,
+            actions,
+            chain_id: chain.correlation_id().to_string(),
+        })
     }
 
     /// Корректно завершить runtime.
@@ -697,6 +767,66 @@ mod tests {
         assert!(answer.text.is_empty());
         assert!(answer.actions.is_empty());
         assert!(started.elapsed() < LIMIT);
+    }
+
+    #[test]
+    fn a_request_leaves_a_chain_in_the_journal() {
+        // Цепочка сквозная: идентификатор из ответа находится в базе, и первым
+        // шагом в ней — сам запрос. Без этого «что произошло» не начинается
+        // ни с чего.
+        let started = Instant::now();
+        let dir = tempfile::tempdir().expect("каталог");
+        let runtime = Runtime::start_with_memory(
+            &dir.path().join("ixi.toml"),
+            "Eco",
+            dir.path().join("memory.sqlite"),
+        )
+        .expect("runtime");
+        let answer = runtime.ask_with(&FixedProvider, "привет").expect("ответ");
+        assert!(!answer.chain_id.is_empty(), "у ответа есть цепочка");
+
+        let chain = runtime
+            .memory()
+            .journal_chain(&answer.chain_id)
+            .expect("цепочка прочитана");
+        assert_eq!(chain.entries.len(), 1, "{chain:?}");
+        assert_eq!(chain.entries[0].kind, JournalKind::Request);
+        assert_eq!(chain.entries[0].payload["text"], "привет");
+        assert!(started.elapsed() < LIMIT);
+    }
+
+    #[test]
+    fn two_requests_get_two_chains() {
+        // Цепочки не должны смешиваться: иначе в истории нельзя отделить
+        // один запрос от другого.
+        let dir = tempfile::tempdir().expect("каталог");
+        let runtime = Runtime::start_with_memory(
+            &dir.path().join("ixi.toml"),
+            "Eco",
+            dir.path().join("memory.sqlite"),
+        )
+        .expect("runtime");
+        let first = runtime.ask_with(&FixedProvider, "первый").expect("ответ");
+        let second = runtime.ask_with(&FixedProvider, "второй").expect("ответ");
+        assert_ne!(first.chain_id, second.chain_id);
+        assert_eq!(
+            runtime
+                .memory()
+                .journal_chain(&first.chain_id)
+                .expect("цепочка")
+                .entries
+                .len(),
+            1
+        );
+        assert_eq!(
+            runtime
+                .memory()
+                .journal_chain(&second.chain_id)
+                .expect("цепочка")
+                .entries
+                .len(),
+            1
+        );
     }
 
     #[test]

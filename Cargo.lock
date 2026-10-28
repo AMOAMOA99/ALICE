@@ -535,6 +535,7 @@ name = "ixi-core"
 version = "0.12.0"
 dependencies = [
  "serde",
+ "serde_json",
  "tempfile",
  "thiserror 1.0.69",
  "tokio",

@@ -58,6 +58,7 @@ fn main() {
         request,
         &CancelScope::new(),
         3,
+        &ixi_core::journal::Chain::detached(),
     ));
     println!("цикл: {:?}", loop_started.elapsed());
     match outcome {

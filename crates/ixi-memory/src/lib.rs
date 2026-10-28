@@ -57,7 +57,10 @@ pub use corrections::{
 pub use db::{now_millis, DbError, Domain, MemoryDb, MAX_BACKUPS, SCHEMA_VERSION};
 pub use evaluation::{ControlCase, Evaluation, RollbackOutcome, VersionComparison};
 pub use experience::{ExperienceRecord, ExperienceStats, KindCount};
-pub use journal::{new_correlation_id, JournalChain, JournalEntry, JournalKind};
+pub use journal::{
+    new_correlation_id, JournalChain, JournalEntry, JournalError, JournalKind, JournalNote,
+    JournalSink,
+};
 pub use learning::{
     Experiment, ExperimentDecision, LearningChunk, LearningSource, QualityRecord, Skill,
     SkillStatus, SourceIndexReport, TrainingCandidate, Trust,

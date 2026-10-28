@@ -34,70 +34,10 @@ use serde_json::Value;
 
 use crate::db::{now_millis, DbError, MemoryDb};
 
-/// Шаг цепочки запроса.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum JournalKind {
-    /// Запрос: что попросили (и откуда — из доверенного канала или нет).
-    Request,
-    /// План: во что запрос разложен.
-    Plan,
-    /// Решение: что выбрано и почему (включая отказ по разрешениям).
-    Decision,
-    /// Действие: вызов инструмента.
-    Action,
-    /// Проверка: чем закончилось и совпало ли с ожиданием.
-    Verify,
-    /// Опыт: что стоит запомнить на будущее.
-    Experience,
-    /// Навык: во что опыт превратился.
-    Skill,
-}
-
-impl JournalKind {
-    /// Имя шага (как оно лежит в базе).
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Request => "request",
-            Self::Plan => "plan",
-            Self::Decision => "decision",
-            Self::Action => "action",
-            Self::Verify => "verify",
-            Self::Experience => "experience",
-            Self::Skill => "skill",
-        }
-    }
-
-    /// Разбор имени шага.
-    ///
-    /// # Errors
-    /// `DbError::Logic`, если имя неизвестно: неизвестный шаг в журнале —
-    /// это не «пусто», а данные, которые нельзя прочитать правильно.
-    pub fn parse(value: &str) -> Result<Self, DbError> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "request" => Ok(Self::Request),
-            "plan" => Ok(Self::Plan),
-            "decision" => Ok(Self::Decision),
-            "action" => Ok(Self::Action),
-            "verify" => Ok(Self::Verify),
-            "experience" => Ok(Self::Experience),
-            "skill" => Ok(Self::Skill),
-            other => Err(DbError::Logic(format!("неизвестный шаг журнала '{other}'"))),
-        }
-    }
-
-    /// Все шаги в порядке цепочки.
-    pub fn all() -> [Self; 7] {
-        [
-            Self::Request,
-            Self::Plan,
-            Self::Decision,
-            Self::Action,
-            Self::Verify,
-            Self::Experience,
-            Self::Skill,
-        ]
-    }
-}
+/// Словарь и порт журнала объявлены в слое 0 (`ixi-core`): ими пользуются
+/// слои, которые не должны знать, где именно лежит база. Здесь — реализация
+/// порта: запись в SQLite.
+pub use ixi_core::journal::{JournalError, JournalKind, JournalNote, JournalSink};
 
 /// Событие журнала.
 #[derive(Debug, Clone, PartialEq)]
@@ -118,30 +58,6 @@ pub struct JournalEntry {
     pub status: String,
     /// Происхождение данных: `trusted`, `untrusted`, `user_confirmed`.
     pub provenance: String,
-    /// Детали шага (JSON).
-    pub payload: Value,
-}
-
-/// Черновик события: что знает вызывающий.
-///
-/// Время и порядок в черновике не задаются — их ставит база
-/// ([`MemoryDb::journal_record`]). У события в одну миллисекунду время
-/// одинаковое, поэтому порядок обязан приходить от `seq`, а не от часов
-/// вызывающего.
-#[derive(Debug, Clone)]
-pub struct JournalNote<'a> {
-    /// Идентификатор цепочки: связывает все события одного запроса.
-    pub correlation_id: &'a str,
-    /// Шаг цепочки.
-    pub kind: JournalKind,
-    /// Кто: `user`, `agent`, `tool`, канал.
-    pub actor: &'a str,
-    /// О чём: имя инструмента, команда, файл.
-    pub subject: &'a str,
-    /// Чем кончилось: `ok`, `denied`, `failed`, `skipped`.
-    pub status: &'a str,
-    /// Происхождение данных: `trusted`, `untrusted`, `user_confirmed`.
-    pub provenance: &'a str,
     /// Детали шага (JSON).
     pub payload: Value,
 }
@@ -221,20 +137,25 @@ impl MemoryDb {
 
     /// Добавить событие, поставив текущее время. Возвращает его `seq`.
     ///
+    /// `chain` — идентификатор цепочки запроса: он связывает события одного
+    /// запроса. Время и порядок ставит база ([`JournalEntry::seq`]): у событий
+    /// в одну миллисекунду время одинаковое, поэтому порядок обязан приходить
+    /// от `seq`, а не от часов вызывающего.
+    ///
     /// # Errors
     /// `DbError::Logic`, если домен `journal` отключён пользователем, и
     /// ошибки SQLite.
-    pub fn journal_record(&self, note: JournalNote<'_>) -> Result<i64, DbError> {
+    pub fn journal_record(&self, chain: &str, note: &JournalNote<'_>) -> Result<i64, DbError> {
         self.journal_append(&JournalEntry {
             seq: 0,
-            correlation_id: note.correlation_id.to_string(),
+            correlation_id: chain.to_string(),
             kind: note.kind,
             at_ms: now_millis(),
             actor: note.actor.to_string(),
             subject: note.subject.to_string(),
             status: note.status.to_string(),
             provenance: note.provenance.to_string(),
-            payload: note.payload,
+            payload: note.payload.clone(),
         })
     }
 
@@ -311,6 +232,21 @@ impl MemoryDb {
     }
 }
 
+/// Реализация порта журнала: запись в SQLite.
+///
+/// Ошибки хранилища не подменяются успехом: вызывающий решает, что с ними
+/// делать. Но домен, отключённый пользователем, отличается от сбоя базы —
+/// это отдельная ошибка, а не «не повезло».
+impl JournalSink for MemoryDb {
+    fn record(&self, chain: &str, note: &JournalNote<'_>) -> Result<(), JournalError> {
+        self.ensure_domain_enabled(crate::db::Domain::Journal)
+            .map_err(|_| JournalError::Disabled)?;
+        self.journal_record(chain, note)
+            .map(|_| ())
+            .map_err(|error| JournalError::Storage(error.to_string()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -331,18 +267,10 @@ mod tests {
         }
     }
 
-    /// Черновик события для теста: цепочка, шаг и статус меняются, остальное
+    /// Черновик события для теста: шаг и статус меняются, остальное
     /// одинаково, чтобы тест говорил о порядке, а не о данных.
-    fn note<'a>(correlation: &'a str, kind: JournalKind, status: &'a str) -> JournalNote<'a> {
-        JournalNote {
-            correlation_id: correlation,
-            kind,
-            actor: "agent",
-            subject: "screen.see",
-            status,
-            provenance: "trusted",
-            payload: json!({}),
-        }
+    fn note<'a>(kind: JournalKind, status: &'a str) -> JournalNote<'a> {
+        JournalNote::new(kind, "agent", "screen.see", status, "trusted").with_payload(json!({}))
     }
 
     #[test]
@@ -350,7 +278,7 @@ mod tests {
         let db = MemoryDb::open_in_memory().unwrap();
         let id = new_correlation_id();
         for kind in JournalKind::all() {
-            db.journal_record(note(&id, kind, "ok")).unwrap();
+            db.journal_record(&id, &note(kind, "ok")).unwrap();
         }
         let chain = db.journal_chain(&id).unwrap();
         let kinds: Vec<JournalKind> = chain.entries.iter().map(|entry| entry.kind).collect();
@@ -365,9 +293,9 @@ mod tests {
         let db = MemoryDb::open_in_memory().unwrap();
         let first = new_correlation_id();
         let second = new_correlation_id();
-        db.journal_record(note(&first, JournalKind::Request, "ok"))
+        db.journal_record(&first, &note(JournalKind::Request, "ok"))
             .unwrap();
-        db.journal_record(note(&second, JournalKind::Request, "ok"))
+        db.journal_record(&second, &note(JournalKind::Request, "ok"))
             .unwrap();
         assert_eq!(db.journal_chain(&first).unwrap().entries.len(), 1);
         assert_eq!(db.journal_chain(&second).unwrap().entries.len(), 1);
@@ -380,7 +308,7 @@ mod tests {
         // «что произошло» стало бы тем, что кому-то удобнее.
         let db = MemoryDb::open_in_memory().unwrap();
         let id = new_correlation_id();
-        db.journal_record(note(&id, JournalKind::Action, "ok"))
+        db.journal_record(&id, &note(JournalKind::Action, "ok"))
             .unwrap();
 
         let conn = db.lock();
@@ -396,11 +324,11 @@ mod tests {
     fn a_projection_answers_what_the_chain_came_to() {
         let db = MemoryDb::open_in_memory().unwrap();
         let id = new_correlation_id();
-        db.journal_record(note(&id, JournalKind::Request, "ok"))
+        db.journal_record(&id, &note(JournalKind::Request, "ok"))
             .unwrap();
-        db.journal_record(note(&id, JournalKind::Action, "denied"))
+        db.journal_record(&id, &note(JournalKind::Action, "denied"))
             .unwrap();
-        db.journal_record(note(&id, JournalKind::Verify, "failed"))
+        db.journal_record(&id, &note(JournalKind::Verify, "failed"))
             .unwrap();
 
         let chain = db.journal_chain(&id).unwrap();
@@ -415,15 +343,11 @@ mod tests {
     fn a_payload_survives_the_roundtrip() {
         let db = MemoryDb::open_in_memory().unwrap();
         let id = new_correlation_id();
-        db.journal_record(JournalNote {
-            correlation_id: &id,
-            kind: JournalKind::Decision,
-            actor: "agent",
-            subject: "plan",
-            status: "ok",
-            provenance: "trusted",
-            payload: json!({"steps": 3, "note": "по правилу"}),
-        })
+        db.journal_record(
+            &id,
+            &JournalNote::new(JournalKind::Decision, "agent", "plan", "ok", "trusted")
+                .with_payload(json!({"steps": 3, "note": "по правилу"})),
+        )
         .unwrap();
         let chain = db.journal_chain(&id).unwrap();
         assert_eq!(chain.entries[0].payload["steps"], 3);
@@ -453,13 +377,13 @@ mod tests {
         db.disable_domain(crate::db::Domain::Journal).unwrap();
         let id = new_correlation_id();
         let error = db
-            .journal_record(note(&id, JournalKind::Request, "ok"))
+            .journal_record(&id, &note(JournalKind::Request, "ok"))
             .unwrap_err();
         assert!(matches!(error, DbError::Logic(_)), "{error:?}");
         assert_eq!(db.journal_len().unwrap(), 0);
 
         db.enable_domain(crate::db::Domain::Journal).unwrap();
-        db.journal_record(note(&id, JournalKind::Request, "ok"))
+        db.journal_record(&id, &note(JournalKind::Request, "ok"))
             .unwrap();
         assert_eq!(db.journal_len().unwrap(), 1);
     }
@@ -468,19 +392,40 @@ mod tests {
     fn recent_returns_the_newest_first() {
         let db = MemoryDb::open_in_memory().unwrap();
         for index in 0..5 {
-            db.journal_record(JournalNote {
-                correlation_id: &new_correlation_id(),
-                kind: JournalKind::Request,
-                actor: "user",
-                subject: "ask",
-                status: "ok",
-                provenance: "trusted",
-                payload: json!({"index": index}),
-            })
+            db.journal_record(
+                &new_correlation_id(),
+                &JournalNote::new(JournalKind::Request, "user", "ask", "ok", "trusted")
+                    .with_payload(json!({"index": index})),
+            )
             .unwrap();
         }
         let recent = db.journal_recent(3).unwrap();
         assert_eq!(recent.len(), 3);
         assert!(recent.windows(2).all(|pair| pair[0].seq > pair[1].seq));
+    }
+
+    #[test]
+    fn the_sink_writes_into_the_named_chain() {
+        // Порт — это то, чем пользуются верхние слои: им не нужен доступ к
+        // базе, нужен приёмник.
+        let db = MemoryDb::open_in_memory().unwrap();
+        let id = new_correlation_id();
+        JournalSink::record(&db, &id, &note(JournalKind::Request, "ok")).unwrap();
+        assert_eq!(db.journal_chain(&id).unwrap().entries.len(), 1);
+    }
+
+    #[test]
+    fn a_disabled_journal_is_reported_as_disabled() {
+        // Отключённый домен отличается от сбоя базы: пользовательский
+        // переключатель и поломка хранилища — разные вещи.
+        let db = MemoryDb::open_in_memory().unwrap();
+        db.disable_domain(crate::db::Domain::Journal).unwrap();
+        let error = JournalSink::record(
+            &db,
+            &new_correlation_id(),
+            &note(JournalKind::Request, "ok"),
+        )
+        .unwrap_err();
+        assert_eq!(error, JournalError::Disabled);
     }
 }

@@ -343,7 +343,14 @@ async fn step_12_1_tool_call_goes_through_core_and_back_to_model() {
 
     let outcome = tokio::time::timeout(
         LIMIT,
-        ixi_ai::tools::run_tool_loop(provider, &bridge, request, &CancelScope::new(), 3),
+        ixi_ai::tools::run_tool_loop(
+            provider,
+            &bridge,
+            request,
+            &CancelScope::new(),
+            3,
+            &ixi_core::journal::Chain::detached(),
+        ),
     )
     .await
     .expect("верхняя граница времени")

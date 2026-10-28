@@ -11,6 +11,7 @@ use crate::error::{AiError, Result};
 use crate::message::{ChatRequest, ChatResponse, Message, ToolCall, ToolSpec};
 use crate::provider::AiProvider;
 use ixi_core::cancel::CancelScope;
+use ixi_core::journal::{Chain, JournalKind, JournalNote};
 use ixi_core::result::OperationStatus;
 use ixi_security::{
     Decision, PermissionLedger, PermissionPolicy, PermissionRequest, Provenance, RiskClass,
@@ -223,11 +224,31 @@ impl ToolBridge {
     /// данные, прочитанные снаружи (`Untrusted`). Это ключевой параметр
     /// защиты: инструкция, найденная на веб-странице, приходит сюда как
     /// `Untrusted` и не может ни запустить опасное действие, ни пройти тихо.
+    ///
+    /// Шаги вызова в журнал не пишутся: цепочки у этого пути нет. Пишущий
+    /// путь — [`ToolBridge::execute_in_chain`].
     pub async fn execute_in_context(
         &self,
         call: &ToolCall,
         cancel: &CancellationToken,
         context: Provenance,
+    ) -> ToolOutcome {
+        self.execute_in_chain(call, cancel, context, &Chain::detached())
+            .await
+    }
+
+    /// Выполнить вызов модели, оставив его шаги в цепочке журнала.
+    ///
+    /// Каждый вызов оставляет в цепочке три шага: решение (что решила
+    /// политика), действие (что вызвали) и проверку (чем кончилось). Отказ
+    /// оставляет все три: иначе в истории не хватает шага, и разбор инцидента
+    /// решит, что действия не было вовсе.
+    pub async fn execute_in_chain(
+        &self,
+        call: &ToolCall,
+        cancel: &CancellationToken,
+        context: Provenance,
+        chain: &Chain,
     ) -> ToolOutcome {
         let fail = |status: OperationStatus, content: String, provenance: Provenance| ToolOutcome {
             call_id: call.id.clone(),
@@ -238,11 +259,22 @@ impl ToolBridge {
         };
 
         let Some(tool) = self.tools.get(&call.name) else {
-            return fail(
+            record_decision(
+                chain,
+                call,
+                "agent",
+                "skipped",
+                context.as_str(),
+                "инструмент не зарегистрирован",
+                None,
+            );
+            let outcome = fail(
                 OperationStatus::Fail,
                 format!("инструмент '{}' не зарегистрирован", call.name),
                 Provenance::Trusted,
             );
+            record_outcome(chain, call, &outcome, "failed", "failed", "");
+            return outcome;
         };
 
         let contract = tool.contract();
@@ -270,9 +302,31 @@ impl ToolBridge {
                     "ai",
                     context,
                 );
-                return fail(OperationStatus::Fail, reason, Provenance::Trusted);
+                record_decision(
+                    chain,
+                    call,
+                    "policy",
+                    "denied",
+                    context.as_str(),
+                    &reason,
+                    Some(request.risk),
+                );
+                let outcome = fail(OperationStatus::Fail, reason, Provenance::Trusted);
+                record_outcome(chain, call, &outcome, "skipped", "denied", "");
+                return outcome;
             }
-            Decision::Allow => None,
+            Decision::Allow => {
+                record_decision(
+                    chain,
+                    call,
+                    "policy",
+                    "ok",
+                    context.as_str(),
+                    "разрешено политикой",
+                    Some(request.risk),
+                );
+                None
+            }
             Decision::Confirm { reason } => {
                 // «Запомнить разрешение на сеанс»: уже подтверждённое за этот
                 // сеанс действие не переспрашивается.
@@ -289,6 +343,15 @@ impl ToolBridge {
                         .map(|set| set.contains(&(call.name.clone(), risk_class)))
                         .unwrap_or(false);
                 if remembered {
+                    record_decision(
+                        chain,
+                        call,
+                        "policy",
+                        "ok",
+                        context.as_str(),
+                        "подтверждено ранее на сеансе",
+                        Some(request.risk),
+                    );
                     None
                 } else {
                     Some(reason)
@@ -296,19 +359,30 @@ impl ToolBridge {
             }
         };
 
+        // Негодные аргументы — это не второе решение, а несостоявшееся
+        // действие: решение политики уже принято, и решение о нём в цепочке
+        // одно. Причина уходит в детали действия.
         let Some(arguments) = call.arguments.as_object() else {
-            return fail(
+            let outcome = fail(
                 OperationStatus::Fail,
                 "аргументы инструмента должны быть JSON-объектом".into(),
                 Provenance::Trusted,
             );
+            record_outcome(
+                chain,
+                call,
+                &outcome,
+                "failed",
+                "failed",
+                "аргументы должны быть JSON-объектом",
+            );
+            return outcome;
         };
         if let Err(violations) = check_schema(arguments, &contract) {
-            return fail(
-                OperationStatus::Fail,
-                violations.join("; "),
-                Provenance::Trusted,
-            );
+            let reason = violations.join("; ");
+            let outcome = fail(OperationStatus::Fail, reason.clone(), Provenance::Trusted);
+            record_outcome(chain, call, &outcome, "failed", "failed", &reason);
+            return outcome;
         }
 
         // Происхождение самого действия. Подтверждение человека делает
@@ -332,11 +406,22 @@ impl ToolBridge {
                         "ai",
                         context,
                     );
-                    return fail(
+                    record_decision(
+                        chain,
+                        call,
+                        "policy",
+                        "skipped",
+                        context.as_str(),
+                        &reason,
+                        Some(request.risk),
+                    );
+                    let outcome = fail(
                         OperationStatus::ConfirmRequired,
                         format!("{reason}. {description}"),
                         Provenance::Trusted,
                     );
+                    record_outcome(chain, call, &outcome, "skipped", "skipped", "");
+                    return outcome;
                 }
             };
             if !allowed {
@@ -349,13 +434,33 @@ impl ToolBridge {
                     "ai",
                     context,
                 );
-                return fail(
+                record_decision(
+                    chain,
+                    call,
+                    "user",
+                    "denied",
+                    context.as_str(),
+                    "пользователь не подтвердил действие",
+                    Some(request.risk),
+                );
+                let outcome = fail(
                     OperationStatus::Cancelled,
                     format!("пользователь не подтвердил: {description}"),
                     Provenance::Trusted,
                 );
+                record_outcome(chain, call, &outcome, "skipped", "denied", "");
+                return outcome;
             }
             // Пользователь разрешил действие: оно становится подтверждённым.
+            record_decision(
+                chain,
+                call,
+                "user",
+                "ok",
+                context.as_str(),
+                "подтверждено пользователем",
+                Some(request.risk),
+            );
             action_provenance = Provenance::confirmed_by_user();
             // Запоминаем разрешение на сеанс только для доверенного контекста:
             // согласие на конкретное действие из чужого текста не должно
@@ -384,7 +489,7 @@ impl ToolBridge {
         } else {
             Provenance::Trusted
         };
-        ToolOutcome {
+        let outcome = ToolOutcome {
             call_id: call.id.clone(),
             name: call.name.clone(),
             status: result.status,
@@ -394,8 +499,77 @@ impl ToolBridge {
                 .or(result.user_message)
                 .unwrap_or_else(|| "инструмент не вернул данных".into()),
             provenance,
-        }
+        };
+        // Действие состоялось, и его чем кончилось — тоже в цепочке: по
+        // журналу видно не только что нажали, но и что получилось.
+        record_outcome(
+            chain,
+            call,
+            &outcome,
+            "ok",
+            if outcome.is_success() { "ok" } else { "failed" },
+            "",
+        );
+        outcome
     }
+}
+
+/// Записать решение о действии: кто решил, чем и почему.
+///
+/// Решение — это отдельный шаг цепочки, а не часть действия: по нему видно,
+/// что действие было разрешено (или запрещено) политикой, а не «потерялось».
+fn record_decision(
+    chain: &Chain,
+    call: &ToolCall,
+    actor: &str,
+    status: &str,
+    provenance: &str,
+    reason: &str,
+    risk: Option<RiskClass>,
+) {
+    let _ = chain.record(
+        &JournalNote::new(JournalKind::Decision, actor, &call.name, status, provenance)
+            .with_payload(json!({"reason": reason, "risk": risk.map(|risk| risk.as_str())})),
+    );
+}
+
+/// Записать действие и его проверку: что вызвали и чем кончилось.
+///
+/// Оба шага пишутся всегда, даже когда действие не состоялось: отсутствие
+/// шага в истории читается как «этого не было», а не как «не дошли».
+fn record_outcome(
+    chain: &Chain,
+    call: &ToolCall,
+    outcome: &ToolOutcome,
+    action: &str,
+    verify: &str,
+    reason: &str,
+) {
+    let details = json!({
+        "call_id": call.id,
+        "status": outcome.status.to_string(),
+        "reason": reason,
+    });
+    let _ = chain.record(
+        &JournalNote::new(
+            JournalKind::Action,
+            "tool",
+            &call.name,
+            action,
+            outcome.provenance.as_str(),
+        )
+        .with_payload(details.clone()),
+    );
+    let _ = chain.record(
+        &JournalNote::new(
+            JournalKind::Verify,
+            "tool",
+            &call.name,
+            verify,
+            outcome.provenance.as_str(),
+        )
+        .with_payload(details),
+    );
 }
 
 /// Итог цикла «модель ↔ инструменты».
@@ -419,6 +593,10 @@ pub struct ToolLoopOutcome {
 /// Требует многопоточного runtime tokio: блокирующий вызов провайдера
 /// выполняется через `block_in_place`, чтобы не останавливать остальные задачи.
 ///
+/// `chain` — цепочка журнала: в неё пишутся план, решения, действия и
+/// проверки. Цепочка без приёмника (`Chain::detached`) ничего не пишет и не
+/// мешает: журнал — свидетельство, а не условие работы.
+///
 /// # Errors
 /// Ошибка провайдера, отмена.
 ///
@@ -431,6 +609,7 @@ pub async fn run_tool_loop(
     request: ChatRequest,
     cancel: &CancelScope,
     max_rounds: u8,
+    chain: &Chain,
 ) -> Result<ToolLoopOutcome> {
     request.validate()?;
     if max_rounds == 0 {
@@ -468,9 +647,27 @@ pub async fn run_tool_loop(
             });
         }
 
+        // План: во что запрос разложился. Отдельный шаг цепочки — именно он
+        // потом объясняет действия: «почему она нажала то, что нажала».
+        let steps: Vec<&str> = response
+            .tool_calls
+            .iter()
+            .map(|call| call.name.as_str())
+            .collect();
+        let _ = chain.record(
+            &JournalNote::new(
+                JournalKind::Plan,
+                "agent",
+                &steps.join(", "),
+                "ok",
+                context.as_str(),
+            )
+            .with_payload(json!({"round": round, "steps": steps})),
+        );
+
         messages.push(Message::assistant_tool_calls(response.tool_calls.clone()));
         for call in &response.tool_calls {
-            let outcome = bridge.execute_in_context(call, &token, context).await;
+            let outcome = bridge.execute_in_chain(call, &token, context, chain).await;
             // Результат чтения внешнего мира окрашивает дальнейший контекст.
             context = context.combine(outcome.provenance);
             messages.push(outcome.to_message());
@@ -1186,9 +1383,16 @@ mod tests {
             let provider = ToolThenTextProvider {
                 calls: Arc::new(AtomicUsize::new(0)),
             };
-            let outcome = run_tool_loop(&provider, &bridge, request(), &CancelScope::new(), 3)
-                .await
-                .expect("цикл");
+            let outcome = run_tool_loop(
+                &provider,
+                &bridge,
+                request(),
+                &CancelScope::new(),
+                3,
+                &Chain::detached(),
+            )
+            .await
+            .expect("цикл");
             assert_eq!(outcome.response.text, "готово");
             assert_eq!(outcome.rounds, 2);
             assert_eq!(outcome.tool_results.len(), 1);
@@ -1206,9 +1410,16 @@ mod tests {
             let provider = AlwaysToolProvider {
                 calls: Arc::new(AtomicUsize::new(0)),
             };
-            let outcome = run_tool_loop(&provider, &bridge, request(), &CancelScope::new(), 2)
-                .await
-                .expect("цикл ограничен, а не падает");
+            let outcome = run_tool_loop(
+                &provider,
+                &bridge,
+                request(),
+                &CancelScope::new(),
+                2,
+                &Chain::detached(),
+            )
+            .await
+            .expect("цикл ограничен, а не падает");
             assert!(outcome.exhausted, "предел раундов должен быть виден");
             assert_eq!(outcome.rounds, 2);
             assert_eq!(outcome.tool_results.len(), 2);
@@ -1227,11 +1438,150 @@ mod tests {
             };
             let cancel = CancelScope::new();
             cancel.cancel();
-            let error = run_tool_loop(&provider, &bridge, request(), &cancel, 3)
-                .await
-                .expect_err("отмена");
+            let error = run_tool_loop(
+                &provider,
+                &bridge,
+                request(),
+                &cancel,
+                3,
+                &Chain::detached(),
+            )
+            .await
+            .expect_err("отмена");
             assert!(matches!(error, AiError::Cancelled));
             assert_eq!(tool_calls.load(Ordering::SeqCst), 0);
+        })
+        .await;
+        result.expect("верхняя граница времени");
+    }
+
+    // ── Цепочка журнала ────────────────────────────────────────────────────
+
+    /// Приёмник журнала, который помнит всё записанное.
+    #[derive(Default)]
+    struct Recorder {
+        events: Mutex<Vec<(String, JournalKind, String)>>,
+    }
+
+    impl ixi_core::journal::JournalSink for Recorder {
+        fn record(
+            &self,
+            chain: &str,
+            note: &ixi_core::journal::JournalNote<'_>,
+        ) -> std::result::Result<(), ixi_core::journal::JournalError> {
+            let mut events = self.events.lock().expect("замок");
+            events.push((chain.to_string(), note.kind, note.status.to_string()));
+            Ok(())
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_tool_call_leaves_its_steps_in_the_chain() {
+        // Каждый вызов оставляет в цепочке решение, действие и проверку: по
+        // журналу видно не только что сделали, но и что решили и чем кончилось.
+        let result = tokio::time::timeout(LIMIT, async {
+            let recorder = Arc::new(Recorder::default());
+            let chain = Chain::new("chain-1", recorder.clone());
+            let (bridge, _calls) = bridge(&["filesystem.read"]);
+            let outcome = bridge
+                .execute_in_chain(
+                    &call("привет"),
+                    &CancellationToken::new(),
+                    Provenance::Trusted,
+                    &chain,
+                )
+                .await;
+            assert!(outcome.is_success(), "{outcome:?}");
+
+            let events = recorder.events.lock().expect("замок");
+            let kinds: Vec<JournalKind> = events.iter().map(|event| event.1).collect();
+            assert_eq!(
+                kinds,
+                vec![
+                    JournalKind::Decision,
+                    JournalKind::Action,
+                    JournalKind::Verify
+                ]
+            );
+            assert!(
+                events.iter().all(|event| event.0 == "chain-1"),
+                "все шаги — в одной цепочке"
+            );
+        })
+        .await;
+        result.expect("верхняя граница времени");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_denied_action_still_leaves_its_steps() {
+        // Отказ — тоже шаги цепочки: без них в истории зияет дыра, и разбор
+        // инцидента решит, что действия не было вовсе.
+        let result = tokio::time::timeout(LIMIT, async {
+            let recorder = Arc::new(Recorder::default());
+            let chain = Chain::new("chain-1", recorder.clone());
+            let (bridge, calls) = bridge(&[]);
+            let outcome = bridge
+                .execute_in_chain(
+                    &call("привет"),
+                    &CancellationToken::new(),
+                    Provenance::Trusted,
+                    &chain,
+                )
+                .await;
+            assert_eq!(outcome.status, OperationStatus::Fail, "{outcome:?}");
+            assert_eq!(calls.load(Ordering::SeqCst), 0, "действие не выполнено");
+
+            let events = recorder.events.lock().expect("замок");
+            let kinds: Vec<JournalKind> = events.iter().map(|event| event.1).collect();
+            assert_eq!(
+                kinds,
+                vec![
+                    JournalKind::Decision,
+                    JournalKind::Action,
+                    JournalKind::Verify
+                ]
+            );
+            assert_eq!(events[0].2, "denied", "решение — отказ");
+            assert_eq!(events[2].2, "denied", "проверка — тоже отказ");
+        })
+        .await;
+        result.expect("верхняя граница времени");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_loop_writes_the_plan_before_the_actions() {
+        // План идёт первым: он объясняет дальнейшие шаги, и без него цепочка
+        // начинается с действия, которое ничем не мотивировано.
+        let result = tokio::time::timeout(LIMIT, async {
+            let recorder = Arc::new(Recorder::default());
+            let chain = Chain::new("chain-1", recorder.clone());
+            let (bridge, _calls) = bridge(&["filesystem.read"]);
+            let provider = ToolThenTextProvider {
+                calls: Arc::new(AtomicUsize::new(0)),
+            };
+            run_tool_loop(
+                &provider,
+                &bridge,
+                request(),
+                &CancelScope::new(),
+                3,
+                &chain,
+            )
+            .await
+            .expect("цикл");
+
+            let events = recorder.events.lock().expect("замок");
+            let kinds: Vec<JournalKind> = events.iter().map(|event| event.1).collect();
+            assert_eq!(kinds.first(), Some(&JournalKind::Plan));
+            assert_eq!(
+                kinds,
+                vec![
+                    JournalKind::Plan,
+                    JournalKind::Decision,
+                    JournalKind::Action,
+                    JournalKind::Verify,
+                ]
+            );
         })
         .await;
         result.expect("верхняя граница времени");
