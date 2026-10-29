@@ -45,6 +45,8 @@ pub enum JournalKind {
     Experience,
     /// Навык: во что опыт превратился.
     Skill,
+    /// Отзыв: как человек оценил ответ (явное «так» или «не так»).
+    Feedback,
 }
 
 impl JournalKind {
@@ -58,6 +60,7 @@ impl JournalKind {
             Self::Verify => "verify",
             Self::Experience => "experience",
             Self::Skill => "skill",
+            Self::Feedback => "feedback",
         }
     }
 
@@ -75,6 +78,7 @@ impl JournalKind {
             "verify" => Ok(Self::Verify),
             "experience" => Ok(Self::Experience),
             "skill" => Ok(Self::Skill),
+            "feedback" => Ok(Self::Feedback),
             other => Err(JournalError::UnknownKind(other.to_string())),
         }
     }

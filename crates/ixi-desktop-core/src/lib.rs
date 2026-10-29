@@ -365,6 +365,9 @@ struct CommandResult {
     ok: bool,
     text: String,
     actions: Vec<String>,
+    /// Цепочка журнала: по ней интерфейс оценивает ответ и открывает историю
+    /// просьбы. Без неё отзыв было бы не к чему привязать.
+    chain_id: String,
     error: Option<String>,
     duration_ms: u64,
 }
@@ -1599,6 +1602,7 @@ async fn send_command(
                 ok: true,
                 text: answer.text,
                 actions: answer.actions,
+                chain_id: answer.chain_id,
                 error: None,
                 duration_ms,
             })
@@ -1614,6 +1618,10 @@ async fn send_command(
                 ok: false,
                 text: String::new(),
                 actions: Vec::new(),
+                // Runtime не отдаёт идентификатор цепочки вместе с ошибкой,
+                // а выдумывать его нельзя: отзыв привязался бы к просьбе,
+                // которой не было.
+                chain_id: String::new(),
                 error: Some(message),
                 duration_ms,
             })
@@ -2502,6 +2510,91 @@ fn derive_skills(db: &ixi_memory::MemoryDb) -> Result<Vec<String>, ixi_memory::D
         created.push(skill.id);
     }
     Ok(created)
+}
+
+/// Оценить ответ: явный отзыв человека на цепочку запроса.
+///
+/// Отзыв пишется дважды и это не дублирование: в хранилище — чтобы его можно
+/// было посчитать и отобрать, в цепочку — чтобы рядом с оценкой лежало то,
+/// что оценили (решение, действия, проверку). Одна таблица без истории не
+/// отвечает на вопрос «за что», одна история без оценки не отвечает «верно ли».
+///
+/// Цепочка обязана существовать: отзыв без истории повис бы в таблице, и
+/// понять, что именно человек счёл неверным, стало бы нельзя.
+fn feedback_record(
+    desktop: &Arc<Desktop>,
+    chain_id: String,
+    verdict: String,
+    comment: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let verdict = ixi_learning::Verdict::parse(&verdict)
+        .ok_or_else(|| format!("неизвестная оценка «{verdict}»: ожидается up или down"))?;
+    let db = ixi_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let saved = store_feedback(&db, &chain_id, verdict, comment.as_deref().unwrap_or(""))?;
+    Ok(feedback_json(&saved))
+}
+
+/// Записать отзыв в хранилище и шагом в саму цепочку.
+///
+/// Обе записи нужны вместе: в таблице отзыв считается и отбирается, в цепочке
+/// он лежит рядом с тем, что оценили. Ни одна из двух не заменяет другую.
+fn store_feedback(
+    db: &ixi_memory::MemoryDb,
+    chain_id: &str,
+    verdict: ixi_learning::Verdict,
+    comment: &str,
+) -> Result<ixi_learning::Feedback, String> {
+    if db
+        .journal_chain(chain_id)
+        .map_err(|e| e.to_string())?
+        .entries
+        .is_empty()
+    {
+        return Err(format!("цепочки нет: {chain_id}"));
+    }
+    let saved = db
+        .record_feedback(chain_id, verdict, comment)
+        .map_err(|e| e.to_string())?;
+    let _ = db.journal_record(
+        chain_id,
+        &ixi_memory::JournalNote::new(
+            ixi_memory::JournalKind::Feedback,
+            "user",
+            "отзыв",
+            "ok",
+            "trusted",
+        )
+        .with_payload(serde_json::json!({
+            "verdict": verdict.as_str(),
+            "comment": saved.comment,
+            // «Не так» — не подтверждение: по этому полю видно, можно ли
+            // считать ответ образцом, не сверяясь со словарём оценок.
+            "confirms": verdict.confirms(),
+        })),
+    );
+    Ok(saved)
+}
+
+/// Последние отзывы, свежие сверху.
+fn feedback_recent(
+    desktop: &Arc<Desktop>,
+    limit: Option<usize>,
+) -> Result<Vec<serde_json::Value>, String> {
+    let db = ixi_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let items = db
+        .feedback_recent(limit.unwrap_or(20))
+        .map_err(|e| e.to_string())?;
+    Ok(items.iter().map(feedback_json).collect())
+}
+
+/// JSON одного отзыва.
+fn feedback_json(feedback: &ixi_learning::Feedback) -> serde_json::Value {
+    serde_json::json!({
+        "chainId": feedback.chain_id,
+        "verdict": feedback.verdict.as_str(),
+        "comment": feedback.comment,
+        "atMs": feedback.at_ms,
+    })
 }
 
 /// Перевести навык: `test` → Tested, `approve` → Approved, `disable` → Disabled.
@@ -4001,6 +4094,54 @@ mod tests {
         assert!(derive_skills(&db).unwrap().is_empty());
         let stored = db.skill("seq:ui.find>ui.click").unwrap();
         assert_eq!(stored.status, ixi_learning::SkillStatus::Approved);
+    }
+
+    /// Отзыв ложится в цепочку шагом и в таблицу строкой.
+    ///
+    /// Одно без другого бесполезно: по таблице считают, по цепочке понимают
+    /// «за что». Поэтому проверяются обе записи сразу.
+    #[test]
+    fn a_verdict_is_written_into_the_chain_it_judges() {
+        let db = ixi_memory::MemoryDb::open_in_memory().unwrap();
+        let chain_id = ixi_memory::new_correlation_id();
+        db.journal_record(
+            &chain_id,
+            &ixi_memory::JournalNote::new(
+                ixi_memory::JournalKind::Request,
+                "user",
+                "открой браузер",
+                "ok",
+                "trusted",
+            ),
+        )
+        .unwrap();
+
+        let saved =
+            store_feedback(&db, &chain_id, ixi_learning::Verdict::Down, "не то окно").unwrap();
+        assert_eq!(saved.chain_id, chain_id);
+
+        let chain = db.journal_chain(&chain_id).unwrap();
+        let kinds: Vec<ixi_memory::JournalKind> = chain.entries.iter().map(|e| e.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                ixi_memory::JournalKind::Request,
+                ixi_memory::JournalKind::Feedback
+            ],
+            "отзыв — шаг той же просьбы, а не отдельная запись"
+        );
+        assert_eq!(
+            db.feedback_for(&chain_id).unwrap().unwrap().verdict,
+            ixi_learning::Verdict::Down
+        );
+    }
+
+    /// Оценивать нечего — значит и записывать нечего.
+    #[test]
+    fn a_verdict_without_a_chain_is_refused() {
+        let db = ixi_memory::MemoryDb::open_in_memory().unwrap();
+        assert!(store_feedback(&db, "нет такой", ixi_learning::Verdict::Up, "").is_err());
+        assert_eq!(db.feedback_counts().unwrap(), (0, 0));
     }
 
     /// Полный навык, который можно довести до публикуемого состояния.

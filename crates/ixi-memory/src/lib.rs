@@ -43,6 +43,7 @@ pub mod db;
 pub mod evaluation;
 pub mod evolution_query;
 pub mod experience;
+pub mod feedback;
 pub mod journal;
 pub mod knowledge;
 pub mod learning;

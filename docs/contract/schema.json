@@ -47,6 +47,8 @@
         "learning_dataset",
         "learning_skill_transition",
         "learning_skill_rollback",
+        "feedback_record",
+        "feedback_recent",
         "learning_rules",
         "learning_evaluate_rule",
         "performance_metrics",
@@ -767,6 +769,50 @@
       "group": "learning",
       "mutating": true,
       "name": "learning_skill_rollback"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "chainId": {
+            "description": "Цепочка запроса из ответа.",
+            "type": "string"
+          },
+          "comment": {
+            "description": "Пояснение человека.",
+            "type": "string"
+          },
+          "verdict": {
+            "description": "Оценка: up или down.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "chainId",
+          "verdict"
+        ],
+        "type": "object"
+      },
+      "doc": "Оценить ответ: up (верно) или down (неверно).",
+      "group": "learning",
+      "mutating": true,
+      "name": "feedback_record"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "description": "Сколько отзывов вернуть.",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "doc": "Последние отзывы на ответы.",
+      "group": "learning",
+      "mutating": false,
+      "name": "feedback_recent"
     },
     {
       "args": {

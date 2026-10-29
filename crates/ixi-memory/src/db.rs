@@ -16,7 +16,7 @@ use std::time::Duration;
 use rusqlite::{Connection, OptionalExtension};
 
 /// Текущая версия схемы (последняя применённая миграция).
-pub const SCHEMA_VERSION: i64 = 10;
+pub const SCHEMA_VERSION: i64 = 11;
 
 /// Сколько резервных копий хранится (старые вытесняются).
 pub const MAX_BACKUPS: usize = 5;
@@ -517,6 +517,23 @@ CREATE TABLE IF NOT EXISTS knowledge_mentions (
 
 CREATE INDEX IF NOT EXISTS knowledge_mentions_entity
     ON knowledge_mentions(entity_id, at_ms);
+"#,
+        },
+        Migration {
+            version: 11,
+            sql: r#"
+-- Отзыв человека на ответ (фаза 6). Одна оценка на цепочку: мнение может
+-- измениться, и текущим считается последнее — поэтому первичный ключ по
+-- цепочке, а не накопительный счётчик оценок.
+CREATE TABLE IF NOT EXISTS feedback (
+    chain_id TEXT PRIMARY KEY,
+    verdict  TEXT NOT NULL,
+    comment  TEXT NOT NULL DEFAULT '',
+    at_ms    INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS feedback_verdict
+    ON feedback(verdict, at_ms DESC);
 "#,
         },
     ]

@@ -6,6 +6,8 @@
 //!   с подтверждённым выигрышем, навык, который публикуется только после
 //!   тестов;
 //! - **опыт** ([`experience`]): повторяющиеся наблюдения и их счётчики;
+//! - **отзыв** ([`feedback`]): явная оценка человека — единственный источник
+//!   достоверности `Fact`;
 //! - **источники и чанки** ([`source`]): откуда берутся знания и как текст
 //!   режется на части;
 //! - **оценка правил** ([`evaluation`]): метрики на контрольных примерах и
@@ -38,6 +40,7 @@ pub mod evaluation;
 pub mod evolution;
 pub mod evolution_lab;
 pub mod experience;
+pub mod feedback;
 pub mod knowledge;
 pub mod orchestrator;
 pub mod quest_engine;
@@ -48,6 +51,7 @@ pub mod xp;
 
 pub use evaluation::{ControlCase, Evaluation, RollbackOutcome, VersionComparison};
 pub use experience::{ExperienceRecord, ExperienceStats, KindCount};
+pub use feedback::{Feedback, Verdict};
 pub use knowledge::{
     entity_id, extract, Entity, EntityKind, Hop, KnowledgeGraph, Mention, Relation, RelationKind,
     Tier,

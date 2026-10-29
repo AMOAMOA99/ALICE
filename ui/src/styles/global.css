@@ -4253,3 +4253,42 @@ html[data-motion="off"] *::after {
   white-space: pre-wrap;
   word-break: break-word;
 }
+
+.message__rate {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 7px;
+}
+
+.message__rate button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--faint);
+  cursor: pointer;
+}
+
+.message__rate button:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--accent-line);
+}
+
+/* Нажатая кнопка показывает, что оценка уже записана: иначе человек жмёт
+   второй раз, не понимая, дошло ли. */
+.message__rate button[aria-pressed="true"] {
+  color: var(--text);
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+
+.message__rate button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}

@@ -601,7 +601,8 @@ export interface KnowledgePath {
  * Шаг цепочки журнала запросов.
  *
  * `kind` — шаг контура: запрос → план → решение → действие → проверка →
- * опыт → навык. Детали (`payload`) приходят только при разборе одной цепочки.
+ * опыт → навык → отзыв. Детали (`payload`) приходят только при разборе одной
+ * цепочки.
  */
 export interface JournalStep {
   seq: number;
@@ -612,6 +613,17 @@ export interface JournalStep {
   status: string;
   provenance: string;
   payload?: unknown;
+}
+
+/** Оценка ответа человеком: `up` — верно, `down` — нет. */
+export type FeedbackVerdict = "up" | "down";
+
+/** Сохранённый отзыв на цепочку запроса. */
+export interface Feedback {
+  chainId: string;
+  verdict: FeedbackVerdict;
+  comment: string;
+  atMs: number;
 }
 
 /** Цепочка журнала: одна просьба и всё, что из неё вышло. */
@@ -671,6 +683,12 @@ export interface CommandResult {
   ok: boolean;
   text: string;
   actions: string[];
+  /**
+   * Цепочка журнала. Пустая строка — у неудачной просьбы цепочки нет:
+   * runtime не отдаёт идентификатор вместе с ошибкой, а выдуманный привязал
+   * бы отзыв к просьбе, которой не было.
+   */
+  chainId: string;
   error: string | null;
   durationMs: number;
 }

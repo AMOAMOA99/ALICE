@@ -38,7 +38,13 @@ import {
   type FormEvent,
 } from "react";
 import { bridge, hasCore } from "../lib/bridge";
-import { clockTime, engineLabel, formatBytes, statusLabel } from "../lib/format";
+import {
+  clockTime,
+  engineLabel,
+  formatBytes,
+  messageOf,
+  statusLabel,
+} from "../lib/format";
 import type {
   SystemState,
   LeaseState,
@@ -95,10 +101,6 @@ function draftFrom(settings: VoiceSettings): VoiceDraft {
     cloneText: settings.cloneText,
     cloneXVector: settings.cloneXVector,
   };
-}
-
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 function numberOr(value: string, fallback: number): number {

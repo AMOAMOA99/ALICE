@@ -1,6 +1,7 @@
 import { ChevronRight, ScrollText, Workflow } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { bridge, hasCore } from "../lib/bridge";
+import { messageOf } from "../lib/format";
 import type {
   AppEvent,
   EventLevel,
@@ -26,11 +27,8 @@ const STEP_LABELS: Record<string, string> = {
   verify: "проверка",
   experience: "опыт",
   skill: "навык",
+  feedback: "отзыв",
 };
-
-function messageOf(cause: unknown): string {
-  return cause instanceof Error ? cause.message : String(cause);
-}
 
 export function EventsPage({ events }: { events: AppEvent[] }) {
   const [filter, setFilter] = useState<"all" | EventLevel>("all");

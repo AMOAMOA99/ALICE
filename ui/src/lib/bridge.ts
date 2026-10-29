@@ -24,6 +24,8 @@ import type {
   VoiceSettings,
   SentinelEvent,
   LearningSkill,
+  Feedback,
+  FeedbackVerdict,
   JournalChainView,
   KnowledgeGraphView,
   KnowledgePath,
@@ -236,6 +238,17 @@ export const bridge = {
     call<JournalChainView[]>("journal_recent", limit ? { limit } : {}),
   journalChain: (id: string): Promise<JournalChainView> =>
     call<JournalChainView>("journal_chain", { id }),
+  feedbackRecord: (
+    chainId: string,
+    verdict: FeedbackVerdict,
+    comment?: string,
+  ): Promise<Feedback> =>
+    call<Feedback>(
+      "feedback_record",
+      comment ? { chainId, verdict, comment } : { chainId, verdict },
+    ),
+  feedbackRecent: (limit?: number): Promise<Feedback[]> =>
+    call<Feedback[]>("feedback_recent", limit ? { limit } : {}),
   memoryExportJson: (): Promise<string> => call<string>("memory_export_json"),
   mediaNowPlaying: (): Promise<MediaNowPlaying | null> =>
     call<MediaNowPlaying | null>("media_now_playing"),

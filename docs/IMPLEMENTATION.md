@@ -62,7 +62,7 @@ Workspace: 23 крейт + `apps/core-daemon` (воспроизводимое я
 | `apps/electron` | Electron-оболочка: main, sandbox-preload, IPC-контракт; ядро отдельным процессом |
 | `apps/core-daemon` | Процесс ядра: JSON-RPC 2.0 по stdio, общий `dispatch` |
 | `ixi-contract` | Реестр команд ядра: имена, аргументы, типы; генерация TS-контракта и JSON Schema (Фаза 1) |
-| `ixi-desktop-core` | Состояние оболочки и 59 команды без Electron (этап 13 + 18) |
+| `ixi-desktop-core` | Состояние оболочки и 61 команды без Electron (этап 13 + 18) |
 
 Правило зависимостей: только вниз по слоям, без циклов. `ui → runtime → {ai,
 autonomy, memory, resources, tools, core}`; обратных зависимостей нет.
@@ -74,7 +74,7 @@ autonomy, memory, resources, tools, core}`; обратных зависимос�
 `null`; ошибка — `{ "ok": false, "error": "..." }`.
 
 Единый `dispatch` из `ixi-desktop-core` используется обоими процессами:
-`apps/core-daemon` (JSON-RPC по stdio) и Electron IPC. Набор (59 команды) —
+`apps/core-daemon` (JSON-RPC по stdio) и Electron IPC. Набор (61 команды) —
 реестр `ixi-contract::COMMANDS`; из него генерируется белый список IPC в
 `apps/electron/src/core-contract.ts`, поэтому renderer не может вызвать ничего
 вне него, а расхождение списков ломает сборку, а не работу у пользователя.
@@ -116,7 +116,7 @@ TypeScript-контракте, в тесте паритета и текстом 
 | Голос | `synthesize_speech`, `transcribe_audio`, `voice_stream`, `stop_speech`, `warm_voice`, `voice_settings`, `set_voice_setting` |
 | Память | `memory_entries`, `memory_similar`, `memory_remember`, `memory_forget`, `memory_set_entry_disabled`, `memory_set_domain`, `memory_import_json`, `memory_prune`, `memory_export_json`, `memory_duplicates` |
 | Sentinel | `sentinel_history`, `sentinel_integrity`, `sentinel_defender`, `sentinel_policy` |
-| Обучение | `learning_skills`, `learning_experiments`, `learning_candidates`, `evolution_snapshot`, `learning_dataset`, `learning_skill_transition`, `learning_skill_rollback`, `learning_rules`, `learning_evaluate_rule`, `learning_record_experiment`, `learning_sources`, `learning_source_add`, `learning_source_remove`, `learning_source_set_status`, `learning_index_source`, `learning_search`, `learning_experience`, `learning_idle_maintenance`, `knowledge_graph`, `knowledge_path` |
+| Обучение | `learning_skills`, `learning_experiments`, `learning_candidates`, `evolution_snapshot`, `learning_dataset`, `learning_skill_transition`, `learning_skill_rollback`, `learning_rules`, `learning_evaluate_rule`, `learning_record_experiment`, `learning_sources`, `learning_source_add`, `learning_source_remove`, `learning_source_set_status`, `learning_index_source`, `learning_search`, `learning_experience`, `learning_idle_maintenance`, `feedback_record`, `feedback_recent`, `knowledge_graph`, `knowledge_path` |
 | Метрики | `performance_metrics` |
 | Обновления | `update_check`, `update_install` |
 | Медиа/погода | `media_now_playing`, `weather` |
@@ -148,7 +148,7 @@ TypeScript-контракте, в тесте паритета и текстом 
 `ixi-core-daemon`; Electron не запускает Rust внутри себя.
 
 - `crates/ixi-desktop-core` — состояние `Desktop`, снимки, голос, память,
-  Sentinel, обучение, медиа и погода; 59 команды, аргументы `camelCase`.
+  Sentinel, обучение, медиа и погода; 61 команды, аргументы `camelCase`.
 - `apps/core-daemon` — JSON-RPC 2.0 поверх stdio: одна строка — запрос, одна
   строка — ответ; в stdout только протокол, диагностика в stderr. Запросы
   выполняются параллельно; при закрытии stdin ядро дожидается ответов и
@@ -161,7 +161,7 @@ TypeScript-контракте, в тесте паритета и текстом 
   `nodeIntegration=false`, `webviewTag=false`, меню убрано;
 - `ui/dist` раздаётся по схеме `ixi://app/`; CSP ставится заголовком на каждый
   ответ, `file://` не используется;
-- IPC: `ixi:invoke` проверяет имя команды по белому списку (59) и отклоняет
+- IPC: `ixi:invoke` проверяет имя команды по белому списку (61) и отклоняет
   неизвестную; ответ — `{ok:true,value}` / `{ok:false,error}`, поэтому renderer
   получает чистый текст ошибки;
 - навигация и новые окна запрещены, браузерные разрешения (микрофон, камера,
@@ -187,7 +187,7 @@ TypeScript-контракте, в тесте паритета и текстом 
   падает, если страница пуста или показала `.notice--error`. В отчёт входит
   `shell: {tray, shortcut, notifications}` и `walk: {pages, failures}`.
 - `apps/core-daemon/tests/parity.rs` — паритет команд: поднимает настоящий
-  daemon с изолированным `LOCALAPPDATA`, проверяет все 59 команды по JSON-RPC
+  daemon с изолированным `LOCALAPPDATA`, проверяет все 61 команды по JSON-RPC
   (формы ответов, память round-trip, импорт с подтверждением, обучение, голос,
   отказ неизвестной команде и неверным аргументам). Живые `send_command` и
   `synthesize_speech` в тесте не вызываются: им нужны модель и Qwen-TTS.
@@ -203,7 +203,7 @@ TypeScript-контракте, в тесте паритета и текстом 
 | `events` — Журнал | `events`, `journal_recent`, `journal_chain` |
 | `memory` — Память | `memory_entries`, `memory_similar`, `memory_remember`, `memory_forget`, `memory_set_entry_disabled`, `memory_set_domain`, `memory_export_json`, `memory_import_json`, `memory_prune`, `memory_duplicates` |
 | `voice` — Голос | `voice_settings`, `set_voice_setting`, `synthesize_speech`, `stop_speech` |
-| `learning` — Обучение | `learning_skills`, `learning_experiments`, `learning_candidates`, `learning_rules`, `learning_dataset`, `learning_skill_transition`, `learning_skill_rollback`, `learning_evaluate_rule`, `learning_sources`, `learning_source_add`, `learning_source_remove`, `learning_source_set_status`, `learning_index_source`, `learning_search`, `learning_experience`, `knowledge_graph`, `knowledge_path` |
+| `learning` — Обучение | `learning_skills`, `learning_experiments`, `learning_candidates`, `learning_rules`, `learning_dataset`, `learning_skill_transition`, `learning_skill_rollback`, `learning_evaluate_rule`, `learning_sources`, `learning_source_add`, `learning_source_remove`, `learning_source_set_status`, `learning_index_source`, `learning_search`, `learning_experience`, `feedback_record`, `feedback_recent`, `knowledge_graph`, `knowledge_path` |
 | `vision` — Зрение | `system_state.vision` |
 | `models` — Модели | `system_state.ai`, `system_state.vram` |
 | `integrations` — Интеграции | `system_state.integrations` |
@@ -643,7 +643,7 @@ OBSERVE → INTERPRET → PLAN → VALIDATE → EXECUTE → VERIFY → (RECOVER)
 ### 7.1. Хранилище
 
 - SQLite, `bundled`, WAL, `synchronous=NORMAL`, `busy_timeout` 5 с.
-- Миграции версионируются; текущая схема — v10.
+- Миграции версионируются; текущая схема — v11.
 - `PRAGMA integrity_check` при открытии.
 - Бэкапы `VACUUM INTO`, `MAX_BACKUPS=5`.
 
@@ -700,6 +700,12 @@ OBSERVE → INTERPRET → PLAN → VALIDATE → EXECUTE → VERIFY → (RECOVER)
   | `verify` | мост инструментов: чем закончилось |
   | `experience` | оболочка: из действий выросли паттерны опыта |
   | `skill` | оболочка: навык переведён (`test`/`approve`/`disable`) или откачен |
+  | `feedback` | оболочка: человек оценил ответ (`up`/`down`) — в той же цепочке |
+- **Отзыв — шаг той же цепочки, а не отдельная запись.** Оценка ответа
+  дописывается в цепочку просьбы (`feedback`) и одновременно ложится строкой
+  в таблицу `feedback`: по таблице считают, по цепочке понимают «за что».
+  Одна без другой бесполезна — счётчик без истории не отвечает на «что было
+  не так», история без счётчика не отвечает на «сколько раз».
 - **У команды пользователя своя цепочка.** Перевод навыка — не продолжение
   диалога: `correlation_id` из запроса туда не доходит, поэтому цепочка
   заводится на месте (`request` + `skill`). Приписать её к чужой цепочке
@@ -824,6 +830,18 @@ OBSERVE → INTERPRET → PLAN → VALIDATE → EXECUTE → VERIFY → (RECOVER)
   связи «навык требует инструмент» (Tier `exact` — имена из реестра). Связь
   идёт от навыка к инструменту: обратное читалось бы как «инструмент
   существует ради навыка».
+- **Отзыв человека (схема v11, таблица `feedback`).** Команды
+  `feedback_record` (`chainId`, `verdict` = `up`/`down`, необязательный
+  `comment`) и `feedback_recent`. Одна оценка на цепочку: человек может
+  передумать, и текущей становится последняя — поэтому первичный ключ по
+  `chain_id`, а не счётчик нажатий. Ответ без цепочки оценить нельзя: у
+  неудачной просьбы `chainId` пуст (runtime не отдаёт идентификатор вместе с
+  ошибкой), и отзыв не к чему было бы привязать.
+- **Что значит оценка.** `Verdict::confirms` (`ixi_learning::feedback`) —
+  единственное место, где сказано, что «так» подтверждает, а «не так» нет.
+  Обратное превратило бы отказ в пример «как надо» и закрепило бы ошибку.
+  В обучение пока идёт только счёт: связь «отзыв → правка поведения» требует
+  поштучной привязки к цепочке, которой у счётчиков опыта нет.
 
 ### 7.6. Методика XP и её версия
 

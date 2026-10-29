@@ -401,6 +401,16 @@ command_registry! {
     "learning_skill_rollback" => Learning, "Откатить навык к предыдущей версии.",
         [ArgSpec::required("id", ArgType::String, "Идентификатор навыка.")],
         true;
+    "feedback_record" => Learning, "Оценить ответ: up (верно) или down (неверно).",
+        [
+            ArgSpec::required("chainId", ArgType::String, "Цепочка запроса из ответа."),
+            ArgSpec::required("verdict", ArgType::String, "Оценка: up или down."),
+            ArgSpec::optional("comment", ArgType::String, "Пояснение человека."),
+        ],
+        true;
+    "feedback_recent" => Learning, "Последние отзывы на ответы.",
+        [ArgSpec::optional("limit", ArgType::Integer, "Сколько отзывов вернуть.")],
+        false;
     "learning_rules" => Learning, "Правила обучения.",
         [],
         false;

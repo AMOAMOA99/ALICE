@@ -11,7 +11,7 @@
 /// Версия схемы контракта (совпадает с `ixi_contract::SCHEMA_VERSION`).
 export const SCHEMA_VERSION = 1;
 
-/// Имена команд, разрешённых к вызову из renderer (59 команд).
+/// Имена команд, разрешённых к вызову из renderer (61 команд).
 export const COMMANDS: ReadonlySet<string> = new Set([
   "system_state",
   "telemetry",
@@ -54,6 +54,8 @@ export const COMMANDS: ReadonlySet<string> = new Set([
   "learning_dataset",
   "learning_skill_transition",
   "learning_skill_rollback",
+  "feedback_record",
+  "feedback_recent",
   "learning_rules",
   "learning_evaluate_rule",
   "performance_metrics",
@@ -160,6 +162,14 @@ export const COMMAND_ARG_TYPES: CommandArgTypes = {
   learning_skill_rollback: {
     id: "string",
   },
+  feedback_record: {
+    chainId: "string",
+    verdict: "string",
+    comment: "string",
+  },
+  feedback_recent: {
+    limit: "number",
+  },
   learning_evaluate_rule: {
     name: "string",
   },
@@ -228,6 +238,7 @@ export const REQUIRED_ARGS: Readonly<Record<string, readonly string[]>> = {
   guard_classify: ["verdict"],
   learning_skill_transition: ["id", "action"],
   learning_skill_rollback: ["id"],
+  feedback_record: ["chainId", "verdict"],
   learning_evaluate_rule: ["name"],
   learning_record_experiment: ["hypothesis", "metric", "baseline", "candidate"],
   learning_source_add: ["uri", "kind"],
@@ -252,6 +263,7 @@ export const MUTATING_COMMANDS: ReadonlySet<string> = new Set([
   "guard_classify",
   "learning_skill_transition",
   "learning_skill_rollback",
+  "feedback_record",
   "learning_record_experiment",
   "learning_source_add",
   "learning_source_remove",

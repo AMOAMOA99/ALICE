@@ -153,3 +153,13 @@ export function shortDate(timestampMs: number | null | undefined): string {
     minute: "2-digit",
   });
 }
+
+/**
+ * Текст ошибки для показа человеку.
+ *
+ * Одна копия на весь интерфейс: пока их было две, третья появилась бы вместе
+ * с первым новым экраном, и сообщения об одной и той же ошибке разошлись бы.
+ */
+export function messageOf(cause: unknown): string {
+  return cause instanceof Error ? cause.message : String(cause);
+}

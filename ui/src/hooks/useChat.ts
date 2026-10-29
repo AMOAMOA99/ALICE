@@ -7,6 +7,11 @@ export interface ChatMessage {
   role: "user" | "ixi" | "system";
   text: string;
   actions: string[];
+  /**
+   * Цепочка журнала, к которой относится ответ. По ней ставится отзыв:
+   * оценка без цепочки не привязана ни к чему и научить ничему не может.
+   */
+  chainId?: string;
   error: boolean;
   at: number;
 }
@@ -80,6 +85,8 @@ export function useChat(onAnswer?: (text: string) => void): ChatState {
           role: result.ok ? "ixi" : "system",
           text: result.ok ? result.text : (result.error ?? "Команда не выполнена"),
           actions: result.actions,
+          // Оценивать можно только удавшуюся просьбу: у неудачной цепочки нет.
+          chainId: result.ok ? result.chainId : undefined,
           error: !result.ok,
           at: Date.now(),
         });
@@ -94,6 +101,7 @@ export function useChat(onAnswer?: (text: string) => void): ChatState {
           ok: false,
           text: "",
           actions: [],
+          chainId: "",
           error: message,
           durationMs: Date.now() - began,
         });

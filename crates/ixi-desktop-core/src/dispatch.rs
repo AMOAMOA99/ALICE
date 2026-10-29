@@ -212,6 +212,13 @@ pub async fn dispatch(desktop: &Arc<Desktop>, command: &str, args: Value) -> Res
         )?),
         "learning_experience" => to_json(learning_experience(desktop, opt(&args, "limit")?)?),
         "learning_idle_maintenance" => to_json(learning_idle_maintenance(desktop)?),
+        "feedback_record" => to_json(feedback_record(
+            desktop,
+            arg(&args, "chainId")?,
+            arg(&args, "verdict")?,
+            opt(&args, "comment")?,
+        )?),
+        "feedback_recent" => to_json(feedback_recent(desktop, opt(&args, "limit")?)?),
         "knowledge_graph" => to_json(knowledge_graph(desktop, opt(&args, "limit")?)?),
         "knowledge_path" => to_json(knowledge_path(
             desktop,
