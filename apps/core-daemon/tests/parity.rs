@@ -1,4 +1,4 @@
-//! Паритет команд: каждая из 68 команд доступна через процесс ядра.
+//! Паритет команд: каждая из 70 команд доступна через процесс ядра.
 //!
 //! Тест поднимает настоящий `ixi-core-daemon` с изолированным `LOCALAPPDATA`
 //! и проверяет JSON-контракт: те же имена, те же аргументы `camelCase`, те же
@@ -130,10 +130,10 @@ fn array_len(value: &Value) -> usize {
 fn every_command_answers_over_json_rpc() {
     let mut daemon = Daemon::start();
 
-    // Служебный статус: ровно 68 команды.
+    // Служебный статус: ровно 70 команды.
     let status = daemon.ok("core_status", json!({}));
     assert_eq!(status["state"], "ready");
-    assert_eq!(array_len(&status["commands"]), 68);
+    assert_eq!(array_len(&status["commands"]), 70);
     assert_eq!(status["version"], env!("CARGO_PKG_VERSION"));
 
     // Снимки и журналы.
@@ -196,6 +196,11 @@ fn every_command_answers_over_json_rpc() {
     assert_eq!(turned_on["enabled"], true);
     let turned_off = daemon.ok("background_reading", json!({ "enabled": false }));
     assert_eq!(turned_off["enabled"], false);
+    // Ошибки: пустой список на чистой установке и честный отказ искать
+    // нечего — без единого запроса в сеть.
+    assert!(daemon.ok("errors_recent", json!({})).is_array());
+    let no_error = daemon.err("error_help", json!({}));
+    assert!(no_error.contains("нечего"), "ошибка: {no_error}");
     assert!(daemon
         .ok("sentinel_history", json!({ "limit": 5 }))
         .is_array());

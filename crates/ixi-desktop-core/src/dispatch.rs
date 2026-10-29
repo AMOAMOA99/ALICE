@@ -74,6 +74,8 @@ pub async fn dispatch(desktop: &Arc<Desktop>, command: &str, args: Value) -> Res
             Some(enabled) => set_reading(desktop, enabled)?,
             None => reading_state(desktop)?,
         }),
+        "errors_recent" => to_json(errors_recent(desktop, opt(&args, "limit")?)?),
+        "error_help" => to_json(error_help(desktop, opt(&args, "error")?)?),
         "send_command" => to_json(
             send_command(
                 desktop,

@@ -19,6 +19,8 @@
         "onboarding_models",
         "knowledge_feed",
         "background_reading",
+        "errors_recent",
+        "error_help",
         "send_command",
         "synthesize_speech",
         "transcribe_audio",
@@ -289,6 +291,38 @@
       "group": "system",
       "mutating": true,
       "name": "background_reading"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "description": "Сколько ошибок вернуть.",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "doc": "Ошибки запросов, которые запомнились: повторяемость и последний текст.",
+      "group": "system",
+      "mutating": false,
+      "name": "errors_recent"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "description": "Текст ошибки; по умолчанию — последняя запомненная.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "doc": "Поискать решение по ошибке: без аргумента — по последней; локальные пути в запрос не уходят.",
+      "group": "system",
+      "mutating": false,
+      "name": "error_help"
     },
     {
       "args": {

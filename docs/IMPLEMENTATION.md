@@ -62,7 +62,7 @@ Workspace: 23 крейт + `apps/core-daemon` (воспроизводимое я
 | `apps/electron` | Electron-оболочка: main, sandbox-preload, IPC-контракт; ядро отдельным процессом |
 | `apps/core-daemon` | Процесс ядра: JSON-RPC 2.0 по stdio, общий `dispatch` |
 | `ixi-contract` | Реестр команд ядра: имена, аргументы, типы; генерация TS-контракта и JSON Schema (Фаза 1) |
-| `ixi-desktop-core` | Состояние оболочки и 68 команд без Electron (этап 13 + 18) |
+| `ixi-desktop-core` | Состояние оболочки и 70 команд без Electron (этап 13 + 18) |
 
 Правило зависимостей: только вниз по слоям, без циклов. `ui → runtime → {ai,
 autonomy, memory, resources, tools, core}`; обратных зависимостей нет.
@@ -74,7 +74,7 @@ autonomy, memory, resources, tools, core}`; обратных зависимос�
 `null`; ошибка — `{ "ok": false, "error": "..." }`.
 
 Единый `dispatch` из `ixi-desktop-core` используется обоими процессами:
-`apps/core-daemon` (JSON-RPC по stdio) и Electron IPC. Набор (68 команд) —
+`apps/core-daemon` (JSON-RPC по stdio) и Electron IPC. Набор (70 команд) —
 реестр `ixi-contract::COMMANDS`; из него генерируется белый список IPC в
 `apps/electron/src/core-contract.ts`, поэтому renderer не может вызвать ничего
 вне него, а расхождение списков ломает сборку, а не работу у пользователя.
@@ -111,7 +111,7 @@ TypeScript-контракте, в тесте паритета и текстом 
 
 | Группа | Команды |
 |---|---|
-| Состояние | `system_state`, `telemetry`, `events`, `journal_recent`, `journal_chain`, `tasks`, `health`, `health_fix`, `onboarding`, `onboarding_profile`, `onboarding_models`, `knowledge_feed`, `background_reading` |
+| Состояние | `system_state`, `telemetry`, `events`, `journal_recent`, `journal_chain`, `tasks`, `health`, `health_fix`, `onboarding`, `onboarding_profile`, `onboarding_models`, `knowledge_feed`, `background_reading`, `errors_recent`, `error_help` |
 | Диалог | `send_command` |
 | Голос | `synthesize_speech`, `transcribe_audio`, `voice_stream`, `stop_speech`, `warm_voice`, `voice_settings`, `set_voice_setting` |
 | Память | `memory_entries`, `memory_similar`, `memory_remember`, `memory_forget`, `memory_set_entry_disabled`, `memory_set_domain`, `memory_import_json`, `memory_prune`, `memory_export_json`, `memory_duplicates` |
@@ -148,7 +148,7 @@ TypeScript-контракте, в тесте паритета и текстом 
 `ixi-core-daemon`; Electron не запускает Rust внутри себя.
 
 - `crates/ixi-desktop-core` — состояние `Desktop`, снимки, голос, память,
-  Sentinel, обучение, медиа и погода; 68 команд, аргументы `camelCase`.
+  Sentinel, обучение, медиа и погода; 70 команд, аргументы `camelCase`.
 - `apps/core-daemon` — JSON-RPC 2.0 поверх stdio: одна строка — запрос, одна
   строка — ответ; в stdout только протокол, диагностика в stderr. Запросы
   выполняются параллельно; при закрытии stdin ядро дожидается ответов и
@@ -161,7 +161,7 @@ TypeScript-контракте, в тесте паритета и текстом 
   `nodeIntegration=false`, `webviewTag=false`, меню убрано;
 - `ui/dist` раздаётся по схеме `ixi://app/`; CSP ставится заголовком на каждый
   ответ, `file://` не используется;
-- IPC: `ixi:invoke` проверяет имя команды по белому списку (68) и отклоняет
+- IPC: `ixi:invoke` проверяет имя команды по белому списку (70) и отклоняет
   неизвестную; ответ — `{ok:true,value}` / `{ok:false,error}`, поэтому renderer
   получает чистый текст ошибки;
 - навигация и новые окна запрещены, браузерные разрешения (микрофон, камера,
@@ -187,7 +187,7 @@ TypeScript-контракте, в тесте паритета и текстом 
   падает, если страница пуста или показала `.notice--error`. В отчёт входит
   `shell: {tray, shortcut, notifications}` и `walk: {pages, failures}`.
 - `apps/core-daemon/tests/parity.rs` — паритет команд: поднимает настоящий
-  daemon с изолированным `LOCALAPPDATA`, проверяет все 68 команд по JSON-RPC
+  daemon с изолированным `LOCALAPPDATA`, проверяет все 70 команд по JSON-RPC
   (формы ответов, память round-trip, импорт с подтверждением, обучение, голос,
   отказ неизвестной команде и неверным аргументам). Живые `send_command` и
   `synthesize_speech` в тесте не вызываются: им нужны модель и Qwen-TTS.
@@ -397,6 +397,15 @@ npm --prefix apps/electron run smoke
   `background_reading_last`/`_note` и событием `knowledge_feed`. Время из
   будущего считается «давно пора»: иначе перевод часов выключил бы фон
   навсегда.
+
+- Ошибки запросов (`ixi_desktop_core::errors`) — ветка отказа `send_command`
+  пишет опыт `request_error`: ключ нормализуется (нижний регистр, пробелы,
+  числа → `#`, локальные пути вырезаются), поэтому одна и та же ошибка с
+  другим файлом — одно наблюдение, а не два. `errors_recent` показывает
+  повторяемость. `error_help` ищет решение **только по явной просьбе** (без
+  аргумента — по последней ошибке) и вырезает пути из запроса по тому же
+  правилу: текст ошибки содержит имя пользователя и структуру диска, и
+  отправлять это в поисковик без спроса нельзя.
 
 ## 5. Голос
 

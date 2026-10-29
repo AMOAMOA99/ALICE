@@ -22,6 +22,7 @@ use serde::Serialize;
 
 mod confirm;
 mod dispatch;
+mod errors;
 mod feed;
 mod install;
 mod onboarding;
@@ -30,6 +31,7 @@ mod updates;
 
 pub use confirm::{ConfirmationAnswer, Confirmations, PendingConfirmation};
 pub use dispatch::{dispatch, COMMANDS};
+pub use errors::{error_help, errors_recent, ErrorHelp, HelpHit, RequestError};
 pub use feed::{knowledge_feed, FeedPage, FeedReport};
 pub use install::DownloadView;
 pub use onboarding::{
@@ -2085,6 +2087,9 @@ async fn send_command(
             })
         }
         Err(message) => {
+            // Ошибка запоминается как опыт: повторяемость видно, и по ней
+            // можно спросить решение (поиск — только по явной просьбе).
+            errors::record_request_error(&desktop, &message);
             desktop.event(
                 "command_failed",
                 "chat",
