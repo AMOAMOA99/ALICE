@@ -110,7 +110,8 @@ impl Tier {
 ///
 /// Видов ровно столько, сколько есть производителей: `followed_by` пишет
 /// [`from_actions`], `requires` — вывод навыка из повторённой
-/// последовательности. Объявленный вид без единого писателя — это словарь,
+/// последовательности, `mentioned_with` — чтение страницы в сети
+/// ([`from_reading`]). Объявленный вид без единого писателя — это словарь,
 /// который выглядит полным, но ничего не значит.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RelationKind {
@@ -118,6 +119,8 @@ pub enum RelationKind {
     FollowedBy,
     /// Навык требует инструмент: без него шаг не выполнить.
     Requires,
+    /// Две темы встретились в одном источнике (соупоминание на странице).
+    MentionedWith,
 }
 
 impl RelationKind {
@@ -126,6 +129,7 @@ impl RelationKind {
         match self {
             Self::FollowedBy => "followed_by",
             Self::Requires => "requires",
+            Self::MentionedWith => "mentioned_with",
         }
     }
 
@@ -134,6 +138,7 @@ impl RelationKind {
         match value {
             "followed_by" => Some(Self::FollowedBy),
             "requires" => Some(Self::Requires),
+            "mentioned_with" => Some(Self::MentionedWith),
             _ => None,
         }
     }
@@ -336,6 +341,59 @@ pub fn extract(text: &str, known: &[Entity]) -> Vec<Found> {
         .into_iter()
         .map(|(entity, tier)| Found { entity, tier })
         .collect()
+}
+
+/// Что даёт чтение одной страницы по теме.
+///
+/// Правило домена, а не оболочки: что именно считать знанием из прочитанного.
+/// Возвращает сущности и связи для [`crate::knowledge`]-хранилища; источник
+/// (`web:<адрес>`) и дату хранилище проставит само.
+///
+/// Три решения, которые здесь видны:
+///
+/// - **Тема создаётся всегда**, даже если на странице нет ни одного известного
+///   имени. Иначе граф никогда не завёлся бы: у первой страницы нет «известных»
+///   сущностей, и «ничего не нашли» навсегда осталось бы пустотой. Прочитанная
+///   страница — уже знание: тема существует, источник назван, дата есть.
+/// - **Связи только по соупоминанию** и только [`Tier::Inferred`]: страница
+///   говорит, что две темы встретились вместе, но не что между ними есть связь
+///   по смыслу. Выдавать соупоминание за факт — та самая ошибка, из-за которой
+///   догадка вытесняет наблюдение.
+/// - **Тема не связывается сама с собой**: упоминание своего имени на своей же
+///   странице ничего не сообщает о мире.
+pub fn from_reading(
+    topic: &str,
+    text: &str,
+    known: &[Entity],
+    at_ms: i64,
+) -> (Vec<Entity>, Vec<Relation>) {
+    let topic = topic.trim();
+    if topic.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let topic_entity = Entity::new(EntityKind::Topic, topic, at_ms);
+    let mut candidates: Vec<Entity> = known.to_vec();
+    candidates.push(topic_entity.clone());
+
+    let mut entities = vec![topic_entity.clone()];
+    let mut relations = Vec::new();
+    for hit in extract(text, &candidates) {
+        if hit.entity == topic_entity.id {
+            continue;
+        }
+        let Some(entity) = known.iter().find(|entity| entity.id == hit.entity) else {
+            continue;
+        };
+        relations.push(Relation::new(
+            topic_entity.id.clone(),
+            entity.id.clone(),
+            RelationKind::MentionedWith,
+            Tier::Inferred,
+            at_ms,
+        ));
+        entities.push(entity.clone());
+    }
+    (entities, relations)
 }
 
 /// Встречается ли фрагмент в тексте отдельным словом.
@@ -922,5 +980,64 @@ mod tests {
         // Имя шага — из реестра, а не догадка: поэтому `exact`.
         assert_eq!(relations[0].tier, Tier::Exact);
         assert_eq!(relations[1].to, "tool:ui.click");
+    }
+
+    /// Прочитанная страница заводит тему, даже если знакомых имён на ней нет.
+    ///
+    /// Без этого граф не завёлся бы никогда: у первой страницы ещё нет
+    /// «известных» сущностей, и «ничего не нашли» осталось бы пустотой.
+    #[test]
+    fn reading_a_page_creates_the_topic_it_was_about() {
+        let (entities, relations) =
+            from_reading("SQLCipher", "страница без знакомых имён", &[], NOW);
+        assert_eq!(entities.len(), 1);
+        assert_eq!(entities[0].id, "topic:sqlcipher");
+        assert_eq!(entities[0].kind, EntityKind::Topic);
+        assert!(relations.is_empty());
+    }
+
+    /// Соупоминание связывает тему со знакомой сущностью — и только как догадку.
+    #[test]
+    fn a_page_that_names_a_known_entity_links_it_to_the_topic() {
+        let known = vec![Entity::new(EntityKind::Tool, "ui.type", NOW)];
+        let (entities, relations) =
+            from_reading("автоматизация", "нажмите ui.type и подождите", &known, NOW);
+
+        assert_eq!(entities.len(), 2, "тема и найденная сущность");
+        assert_eq!(relations.len(), 1);
+        assert_eq!(relations[0].from, "topic:автоматизация");
+        assert_eq!(relations[0].to, "tool:ui.type");
+        assert_eq!(relations[0].kind, RelationKind::MentionedWith);
+        // Страница говорит «встретились вместе», а не «связаны по смыслу».
+        assert_eq!(relations[0].tier, Tier::Inferred);
+    }
+
+    /// Тема не связывается сама с собой: своё имя на своей странице — не факт.
+    #[test]
+    fn the_topic_is_not_linked_to_itself() {
+        let (_entities, relations) =
+            from_reading("SQLCipher", "SQLCipher — это шифрование SQLite", &[], NOW);
+        assert!(relations.is_empty(), "{relations:?}");
+    }
+
+    /// Пустая тема — не знание: запрос без темы ничего не сообщает.
+    #[test]
+    fn an_empty_topic_learns_nothing() {
+        let (entities, relations) = from_reading("   ", "текст", &[], NOW);
+        assert!(entities.is_empty());
+        assert!(relations.is_empty());
+    }
+
+    /// Одно написание — одна связь, даже если имя встретилось трижды.
+    #[test]
+    fn a_repeated_name_makes_one_relation() {
+        let known = vec![Entity::new(EntityKind::Tool, "ui.click", NOW)];
+        let (_entities, relations) = from_reading(
+            "клики",
+            "ui.click, ещё раз ui.click и снова ui.click",
+            &known,
+            NOW,
+        );
+        assert_eq!(relations.len(), 1, "{relations:?}");
     }
 }

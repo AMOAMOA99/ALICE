@@ -255,6 +255,11 @@ command_registry! {
         [ArgSpec::required("model", ArgType::String, "Идентификатор модели из каталога.")],
         true;
 
+    "knowledge_feed" => System, "Пополнить граф знаний по теме: поиск, чтение страниц, связи с источником и датой.",
+        [ArgSpec::required("topic", ArgType::String, "Тема, по которой читать."),
+         ArgSpec::optional("pages", ArgType::Integer, "Сколько страниц прочитать (1–3).")],
+        true;
+
     // ─── Голос и диалог ─────────────────────────────────────────────────────
     "send_command" => Voice, "Передать команду модели; вернуть ответ и выполненные действия.",
         [

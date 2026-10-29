@@ -65,6 +65,11 @@ pub async fn dispatch(desktop: &Arc<Desktop>, command: &str, args: Value) -> Res
         "onboarding" => to_json(onboarding(desktop)),
         "onboarding_profile" => to_json(onboarding_profile(desktop, arg(&args, "name")?)?),
         "onboarding_models" => to_json(onboarding_models(desktop, arg(&args, "model")?)?),
+        "knowledge_feed" => to_json(knowledge_feed(
+            desktop,
+            arg(&args, "topic")?,
+            opt(&args, "pages")?,
+        )?),
         "send_command" => to_json(
             send_command(
                 desktop,

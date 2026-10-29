@@ -563,6 +563,7 @@ version = "0.12.0"
 dependencies = [
  "base64",
  "ixi-ai",
+ "ixi-autonomy",
  "ixi-contract",
  "ixi-events",
  "ixi-fault",

@@ -22,12 +22,14 @@ use serde::Serialize;
 
 mod confirm;
 mod dispatch;
+mod feed;
 mod install;
 mod onboarding;
 mod updates;
 
 pub use confirm::{ConfirmationAnswer, Confirmations, PendingConfirmation};
 pub use dispatch::{dispatch, COMMANDS};
+pub use feed::{knowledge_feed, FeedPage, FeedReport};
 pub use install::DownloadView;
 pub use onboarding::{
     onboarding, onboarding_models, onboarding_profile, OnboardingResult, OnboardingState,

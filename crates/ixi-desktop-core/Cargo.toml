@@ -21,6 +21,8 @@ ixi-events = { path = "../ixi-events" }
 ixi-fault = { path = "../ixi-fault" }
 ixi-security = { path = "../ixi-security" }
 ixi-contract = { path = "../ixi-contract" }
+# Пополнение графа из сети: браузерный воркер (слой 4) собирается здесь.
+ixi-autonomy = { path = "../ixi-autonomy" }
 base64 = "0.22"
 serde.workspace = true
 serde_json.workspace = true

@@ -60,7 +60,10 @@ impl WebReadTool {
 }
 
 /// Браузер на процесс.
-fn shared_browser() -> &'static Arc<Browser> {
+///
+/// Публичен, потому что им пользуются и инструменты, и оболочка (пополнение
+/// графа из сети): второй экземпляр означал бы вторую копию Chromium.
+pub fn shared_browser() -> &'static Arc<Browser> {
     static BROWSER: OnceLock<Arc<Browser>> = OnceLock::new();
     BROWSER.get_or_init(|| Arc::new(Browser::new()))
 }

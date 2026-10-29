@@ -1,4 +1,4 @@
-//! Паритет команд: каждая из 66 команд доступна через процесс ядра.
+//! Паритет команд: каждая из 67 команд доступна через процесс ядра.
 //!
 //! Тест поднимает настоящий `ixi-core-daemon` с изолированным `LOCALAPPDATA`
 //! и проверяет JSON-контракт: те же имена, те же аргументы `camelCase`, те же
@@ -130,10 +130,10 @@ fn array_len(value: &Value) -> usize {
 fn every_command_answers_over_json_rpc() {
     let mut daemon = Daemon::start();
 
-    // Служебный статус: ровно 66 команды.
+    // Служебный статус: ровно 67 команды.
     let status = daemon.ok("core_status", json!({}));
     assert_eq!(status["state"], "ready");
-    assert_eq!(array_len(&status["commands"]), 66);
+    assert_eq!(array_len(&status["commands"]), 67);
     assert_eq!(status["version"], env!("CARGO_PKG_VERSION"));
 
     // Снимки и журналы.
@@ -186,6 +186,9 @@ fn every_command_answers_over_json_rpc() {
     );
     let bad_model = daemon.err("onboarding_models", json!({ "model": "qwen9-нет-такой" }));
     assert!(bad_model.contains("каталоге"), "ошибка: {bad_model}");
+    // Пополнение графа: пустая тема — ошибка до сети, без единого запроса.
+    let bad_topic = daemon.err("knowledge_feed", json!({ "topic": "  " }));
+    assert!(bad_topic.contains("не указана тема"), "ошибка: {bad_topic}");
     assert!(daemon
         .ok("sentinel_history", json!({ "limit": 5 }))
         .is_array());

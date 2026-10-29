@@ -48,4 +48,4 @@ pub use verify::{
     PromiseVerdict, RetriedVerification, Verification, VerifyRetryConfig,
 };
 pub use web::{search, Browser, DocumentPage, Documents, SearchHit, WebError};
-pub use web_tools::{WebReadTool, WebSearchTool};
+pub use web_tools::{shared_browser, WebReadTool, WebSearchTool};
