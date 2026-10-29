@@ -22,11 +22,13 @@ use serde::Serialize;
 
 mod confirm;
 mod dispatch;
+mod install;
 mod onboarding;
 mod updates;
 
 pub use confirm::{ConfirmationAnswer, Confirmations, PendingConfirmation};
 pub use dispatch::{dispatch, COMMANDS};
+pub use install::DownloadView;
 pub use onboarding::{
     onboarding, onboarding_models, onboarding_profile, OnboardingResult, OnboardingState,
 };
@@ -1807,8 +1809,11 @@ fn health_fix(desktop: &Arc<Desktop>, id: String) -> Result<HealthFixResult, Str
             start_ai_install(None, None)?;
             Ok(HealthFixResult {
                 id,
-                note: "Открылась загрузка компонентов ИИ (около 4 ГБ). Окно загрузки покажет \
-                       прогресс; после неё нажмите «Проверить»."
+                // Окна у загрузки нет — она идёт отдельным процессом без
+                // консоли. Обещать окно значило бы обещать то, чего человек
+                // не увидит.
+                note: "Загрузка компонентов ИИ началась (около 4 ГБ). Ход виден в мастере \
+                       первого запуска; обрыв связи не теряет скачанное."
                     .to_string(),
             })
         }

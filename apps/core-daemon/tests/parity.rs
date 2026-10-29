@@ -173,6 +173,12 @@ fn every_command_answers_over_json_rpc() {
     assert!(onboarding["profile"]["reason"].is_string());
     assert!(onboarding["models"]["dialogue"]["id"].is_string());
     assert!(onboarding["voice"]["present"].is_boolean());
+    // Загрузку никто не начинал: состояние не выдумывается, а отсутствует.
+    assert!(
+        onboarding["download"].is_null(),
+        "download: {}",
+        onboarding["download"]
+    );
     let bad_profile = daemon.err("onboarding_profile", json!({ "name": "Турбо" }));
     assert!(
         bad_profile.contains("Профиль не выбран"),

@@ -835,6 +835,24 @@ export interface VoiceView {
   present: boolean;
 }
 
+/** Что видно про загрузку компонентов. */
+export interface DownloadView {
+  /** `running` — идёт, `stalled` — оборвалась, `done` и `failed` — итог. */
+  state: "running" | "stalled" | "done" | "failed";
+  /** Этап установщика: «Модель qwen3.5-9b», «Vosk (распознавание речи)». */
+  stage: string;
+  /** Имя скачиваемого файла. */
+  file: string;
+  /** Сколько уже скачано, байт. */
+  downloaded: number;
+  /** Сколько всего, байт. `0` — размер неизвестен. */
+  total: number;
+  /** Доля скачанного, проценты. `null` — размер неизвестен. */
+  percent: number | null;
+  /** Что сказал установщик: причина ошибки или итог. */
+  message: string;
+}
+
 /**
  * Состояние мастера первого запуска.
  *
@@ -854,6 +872,8 @@ export interface OnboardingState {
   models: ModelsState;
   /** Референс голоса. */
   voice: VoiceView;
+  /** Идущая или недавняя загрузка. `null` — никто не качал. */
+  download: DownloadView | null;
 }
 
 /** Что сделало действие мастера. */

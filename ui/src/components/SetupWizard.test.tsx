@@ -86,6 +86,44 @@ const fresh: OnboardingState = {
     reference: "C:\\Users\\me\\reference.wav",
     present: false,
   },
+  download: null,
+};
+
+/** Установщик качает основную модель: двадцать пять процентов. */
+const downloading: OnboardingState = {
+  ...fresh,
+  download: {
+    state: "running",
+    stage: "Модель qwen3.5-9b",
+    file: "Qwen3.5-9B-Q4_K_M.gguf",
+    downloaded: 1024 * 1024 * 1024,
+    total: 4 * 1024 * 1024 * 1024,
+    percent: 25,
+    message: "",
+  },
+};
+
+/** Загрузка оборвалась на середине: скачанное осталось. */
+const stalled: OnboardingState = {
+  ...fresh,
+  download: {
+    ...downloading.download!,
+    state: "stalled",
+    downloaded: 2 * 1024 * 1024 * 1024,
+    percent: 50,
+  },
+};
+
+/** Установщик упал и сказал почему. */
+const failed: OnboardingState = {
+  ...fresh,
+  download: {
+    ...downloading.download!,
+    state: "failed",
+    downloaded: 512 * 1024 * 1024,
+    percent: 12,
+    message: "curl завершился с кодом 22",
+  },
 };
 
 const ready: OnboardingState = {
@@ -163,6 +201,62 @@ describe("SetupWizard — мастер первого запуска", () => {
       });
       await waitFor(() => {
         expect(screen.getByText(/Загрузка запущена/)).toBeTruthy();
+      });
+    },
+    TEST_TIMEOUT,
+  );
+
+  it(
+    "идущая загрузка показывает этап, сколько скачано и долю",
+    async () => {
+      mocks.onboarding.mockResolvedValue(downloading);
+      render(<SetupWizard />);
+
+      await waitFor(() => {
+        expect(screen.getByText(/Модель qwen3\.5-9b: 1\.0 ГиБ из 4\.0 ГиБ/)).toBeTruthy();
+      });
+      // Число и полоса говорят одно и то же: полоса без числа не отвечает
+      // на вопрос «сколько ещё ждать».
+      expect(screen.getByText("25 %")).toBeTruthy();
+      const bar = screen.getByRole("progressbar");
+      expect(bar.getAttribute("aria-valuenow")).toBe("25");
+      // Второй установщик поверх первого писал бы в тот же файл.
+      const button = screen.getByRole("button", {
+        name: "Скачать Qwen3.5 9B",
+      }) as HTMLButtonElement;
+      expect(button.disabled).toBe(true);
+    },
+    TEST_TIMEOUT,
+  );
+
+  it(
+    "оборвавшаяся загрузка называется обрывом, а не «идёт»",
+    async () => {
+      mocks.onboarding.mockResolvedValue(stalled);
+      render(<SetupWizard />);
+
+      await waitFor(() => {
+        expect(screen.getByText(/Загрузка прервалась на 2\.0 ГиБ из 4\.0 ГиБ/)).toBeTruthy();
+      });
+      // Скачанное не потеряно, и об этом сказано: иначе человек начнёт с нуля.
+      expect(screen.getByText(/скачанное останется/)).toBeTruthy();
+      // Повторить можно: обрыв — не повод запирать кнопку.
+      const button = screen.getByRole("button", {
+        name: "Скачать Qwen3.5 9B",
+      }) as HTMLButtonElement;
+      expect(button.disabled).toBe(false);
+    },
+    TEST_TIMEOUT,
+  );
+
+  it(
+    "ошибка установщика показывается его словами",
+    async () => {
+      mocks.onboarding.mockResolvedValue(failed);
+      render(<SetupWizard />);
+
+      await waitFor(() => {
+        expect(screen.getByText(/curl завершился с кодом 22/)).toBeTruthy();
       });
     },
     TEST_TIMEOUT,

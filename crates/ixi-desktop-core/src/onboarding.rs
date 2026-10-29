@@ -33,6 +33,9 @@ pub struct OnboardingState {
     pub models: ModelsState,
     /// Референс голоса.
     pub voice: VoiceView,
+    /// Идущая или недавняя загрузка компонентов. `None` — качать нечего и
+    /// никто не начинал.
+    pub download: Option<DownloadView>,
 }
 
 /// Машина: видеокарта, память, место на диске.
@@ -222,6 +225,7 @@ pub fn onboarding(desktop: &Arc<Desktop>) -> OnboardingState {
             disk_enough: disk_free_mib == 0 || disk_free_mib >= need_mib,
         },
         voice: voice_view,
+        download: crate::install::download(&runtime_root()),
     }
 }
 
@@ -317,7 +321,8 @@ pub fn onboarding_models(
     Ok(OnboardingResult {
         id: spec.id.to_string(),
         note: format!(
-            "Загрузка запущена: {} и модель голоса. Окно покажет прогресс; обрыв связи не теряет скачанное.",
+            "Загрузка запущена: {} и модель голоса. Ход виден здесь же, в шаге «Модели»; \
+             обрыв связи не теряет скачанное.",
             ixi_ai::human_name(spec.id)
         ),
     })

@@ -42,6 +42,15 @@ if (-not $Root) {
 }
 New-Item -ItemType Directory -Force -Path $Root | Out-Null
 
+# Файл состояния для оболочки. Скрипт запускается отдельным процессом без
+# окна, и без этого файла панель не знает, идёт ли загрузка, сколько уже
+# скачано и не оборвалась ли она.
+$statusFile = Join-Path $Root "install-status.json"
+$script:stage = "Подготовка"
+# До проверки окружения писать нечего: -Check ничего не качает, и «идёт
+# загрузка» на пустом месте — это ложь, которую видно в панели.
+$script:report = $false
+
 $python = "python"
 $models = @{
     "qwen3.5-9b"   = @{
@@ -99,35 +108,99 @@ $voskSpecs = @{
 }
 $voskSpec = $voskSpecs[$VoskModel]
 
+# Записать состояние загрузки для оболочки.
+#
+# Пишется атомарно — временный файл и переименование: ядро читает этот файл
+# в любой момент, а половина JSON выглядит как «загрузка сломалась», хотя
+# она идёт.
+function Write-Status($state, $file, $downloaded, $total, $message) {
+    if (-not $script:report) { return }
+    $payload = [ordered]@{
+        state      = $state
+        stage      = $script:stage
+        file       = $file
+        downloaded = [int64]$downloaded
+        total      = [int64]$total
+        updated    = [int64][DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+        message    = $message
+    } | ConvertTo-Json -Compress
+    $temp = "$statusFile.tmp"
+    try {
+        [System.IO.File]::WriteAllText($temp, $payload, (New-Object System.Text.UTF8Encoding($false)))
+        Move-Item -Force $temp $statusFile
+    } catch {
+        # Состояние — удобство, а не сама работа: не записалось, значит панель
+        # покажет меньше. Бросать из-за этого загрузку нельзя.
+    }
+}
+
 function Write-Step($text) {
     Write-Host ""
     Write-Host "== $text" -ForegroundColor Cyan
+    $script:stage = $text
+    Write-Status "running" "" 0 0 ""
 }
 
-function Get-Remote($url, $target, $expected) {
+function Get-Remote($url, $target, $expected, $label) {
+    # Этап уже назван Write-Step перед загрузкой, и он же — лучшая подпись:
+    # «Модель qwen3.5-9b» человеку понятнее, чем имя файла.
+    if (-not $label) { $label = $script:stage }
+    $leaf = Split-Path -Leaf $target
     if (-not $url) {
         Write-Host "  нет ссылки: положите файл вручную в $target" -ForegroundColor Yellow
         return $false
     }
     if ((Test-Path $target) -and $expected -gt 0) {
         if ((Get-Item $target).Length -eq $expected) {
-            Write-Host "  уже на месте: $(Split-Path -Leaf $target)"
+            Write-Host "  уже на месте: $leaf"
             return $true
         }
     } elseif (Test-Path $target) {
-        Write-Host "  уже на месте: $(Split-Path -Leaf $target)"
+        Write-Host "  уже на месте: $leaf"
         return $true
     }
-    Write-Host "  загрузка $(Split-Path -Leaf $target)…"
-    curl.exe -L --fail --retry 10 --retry-delay 3 --retry-all-errors --max-time 5400 -C - -o $target $url
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host "  ОШИБКА загрузки (код $LASTEXITCODE)" -ForegroundColor Red
+
+    # Докачка: curl дописывает в существующий файл, поэтому его размер и есть
+    # «сколько уже скачано».
+    $have = 0
+    if (Test-Path $target) { $have = (Get-Item $target).Length }
+    Write-Host "  загрузка $leaf…"
+    Write-Status "running" $leaf $have $expected "загрузка"
+
+    # Запуск через .NET, а не через Start-Process: у Start-Process есть ошибка
+    # с окружением, где заведены и HTTPS_PROXY, и https_proxy — переменные
+    # Windows регистронезависимы, а словарь cmdlet регистрозависим, и запуск
+    # падает на «элемент уже добавлен». curl тогда не стартует вовсе.
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = "curl.exe"
+    $psi.Arguments = "-L --fail --retry 10 --retry-delay 3 --retry-all-errors " +
+        "--max-time 5400 -C - -o `"$target`" `"$url`""
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $proc = [System.Diagnostics.Process]::Start($psi)
+
+    # Пока curl работает, раз в секунду пишем, сколько скачано. Чаще незачем,
+    # реже — прогресс выглядит замершим.
+    while (-not $proc.HasExited) {
+        Start-Sleep -Milliseconds 900
+        if (Test-Path $target) { $have = (Get-Item $target).Length }
+        Write-Status "running" $leaf $have $expected ""
+    }
+    $code = $proc.ExitCode
+    $proc.Dispose()
+
+    if ($code -ne 0) {
+        Write-Host "  ОШИБКА загрузки (код $code)" -ForegroundColor Red
+        Write-Status "failed" $leaf $have $expected "curl завершился с кодом $code"
         return $false
     }
-    if ($expected -gt 0 -and (Get-Item $target).Length -ne $expected) {
-        Write-Host "  размер не совпал: $((Get-Item $target).Length) вместо $expected" -ForegroundColor Red
+    if (Test-Path $target) { $have = (Get-Item $target).Length }
+    if ($expected -gt 0 -and $have -ne $expected) {
+        Write-Host "  размер не совпал: $have вместо $expected" -ForegroundColor Red
+        Write-Status "failed" $leaf $have $expected "размер не совпал"
         return $false
     }
+    Write-Status "running" $leaf $have $expected "скачано"
     return $true
 }
 
@@ -181,6 +254,10 @@ if ($Check) {
     Write-Host "Отсутствует: $($missing -join ', ')" -ForegroundColor Yellow
     exit 1
 }
+
+# Дальше скрипт действительно качает — с этого места панель может показывать
+# состояние загрузки.
+$script:report = $true
 
 # ---------------------------------------------------------------------------
 if (-not $checks["llama-server"]) {
@@ -330,7 +407,9 @@ if ($ok) {
     Write-Host "Готово. Модель: $($models[$Model].File)" -ForegroundColor Green
     Write-Host "Распознавание речи: $($voskSpec.Dir)"
     Write-Host "Каталог: $Root"
+    Write-Status "done" "" 0 0 "Модель: $($models[$Model].File)"
     exit 0
 }
 Write-Host "Установка неполная: см. сообщения выше." -ForegroundColor Red
+Write-Status "failed" "" 0 0 "Установка неполная: см. сообщения в окне загрузки"
 exit 1
