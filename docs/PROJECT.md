@@ -195,7 +195,8 @@ VAD (минимум речи 200 мс, тишина 400 мс, предыстор
 - Профили **Eco / Balanced / Performance / Adaptive**; Eco — по умолчанию для
   неопределённых машин.
 - `ResourceManager`: 7 шагов от оценки доступного до обновления статистики;
-  `PressureController` реагирует на нехватку RAM.
+  `pressure::is_pressure` реагирует на нехватку RAM, `WorkerSupervisor`
+  перезапускает упавший воркер с растущей паузой.
 - Admission control для LLM и TTS: бюджет компонента + свободная VRAM,
   `mark_running`/`mark_stopped`.
 - `MetricsLedger` хранит до 512 точек (startup/idle/voice/model/multi-task).

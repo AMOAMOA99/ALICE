@@ -43,7 +43,7 @@ Workspace: 23 крейт + `apps/core-daemon` (воспроизводимое я
 | `ixi-events` | Шина событий + Sentinel: `EventStore`, `Correlator`, `IntegrityMonitor`, `Guard`, нормализация |
 | `ixi-tasks` | Task Manager, `Plan`/`ActionStep`, планировщик, `ToolExecutor` |
 | `ixi-tools` | Реестр инструментов, манифест, dry-run, `allowed_permissions`, `preflight`, постусловия (`Postcondition`) |
-| `ixi-resources` | `SystemSnapshot`, бюджеты компонентов, профили, `ResourceManager`, `PressureController`, `MetricsLedger` |
+| `ixi-resources` | `SystemSnapshot`, бюджеты компонентов, профили, `ResourceManager`, `WorkerSupervisor`, `MetricsLedger` |
 | `ixi-telemetry` | Фоновый сэмплер CPU/RAM/диска/GPU для интерфейса |
 | `ixi-fault` | Health, `run_chain`, `CircuitBreaker`, восстановление |
 | `ixi-memory` | SQLite, миграции, домены, FTS5, hashing-поиск, хранилище навыков и опыта |
@@ -946,7 +946,21 @@ Defender: `sentinel_defender` вызывает PowerShell `Get-MpComputerStatus`
   фоновых 0/1/2/2.
 - `ResourceManager`: оценка → минимумы → выбор лёгкой модели → выгрузка →
   запуск → измерение → статистика.
-- `PressureController`: порог 15 % доступной RAM, 3 отказа → cooldown 60 с.
+- `pressure::is_pressure` — порог 15 % доступной RAM; `pressure::mitigation` —
+  состав мер деградации по снимку. Свободные функции, а не методы
+  `PressureController`: состояния у регулятора нет, а пустой тип с `new()`,
+  которого никто не создаёт, делал вид объекта.
+- `WorkerSupervisor` (`ixi-resources/src/supervisor.rs`, Фаза 6): пауза перед
+  повторным запуском воркера — `base * 2^(attempt-1)`, клампится на `max_delay`
+  (1 → 60 с), после `ATTEMPTS_BEFORE_CAP` пауза перестаёт расти. Жёсткого
+  предела попыток нет: сбой драйвера не должен отключать модель до перезапуска
+  приложения. Успех стирает историю, а не уменьшает её. Время передаётся
+  параметром (`Instant now`), поэтому проверки не спят. Считается по именам
+  воркеров: падение модели не блокирует распознавание.
+  Потребитель — `Runtime::resident_model_for`: пауза спрашивается перед каждым
+  запуском, имя — по цели (`worker_name`), чтобы откат на лёгкую модель не
+  упирался в паузу тяжёлой. Сдвиг считается через `checked_shl`/`checked_mul`:
+  молчаливое переполнение превратило бы политику в свою противоположность.
 - Admission control в `synthesize_speech`: лиза `Voice` (`ixi-voice`) с
   приоритетом, а не «бюджет TTS + свободная VRAM (общая − занятая)» и не
   `mark_running`/`mark_stopped`: удержание памяти — через лизу арбитра,

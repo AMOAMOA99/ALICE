@@ -4,14 +4,15 @@
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ixi_core::result::{OperationResult, OperationStatus};
 use ixi_resources::budget::{ComponentBudget, Precision};
 use ixi_resources::manager::{LaunchPlan, ResourceManager};
 use ixi_resources::metrics::{MeasurePointKind, MetricsLedger};
-use ixi_resources::pressure::PressureController;
+use ixi_resources::pressure;
 use ixi_resources::profile::Profile;
+use ixi_resources::supervisor::{Restart, WorkerSupervisor};
 use ixi_resources::system::SystemSnapshot;
 
 #[test]
@@ -60,7 +61,7 @@ fn pressure_mitigation_never_unloads_critical_or_stateful() {
     // Искусственно зажимаем доступную RAM до давления (<15%).
     snap.total_ram_bytes = 8 * 1024 * 1024 * 1024;
     snap.available_ram_bytes = 512 * 1024 * 1024;
-    assert!(PressureController::is_pressure(&snap));
+    assert!(pressure::is_pressure(&snap));
 
     let mut critical = ComponentBudget::light("task.storage");
     critical.executing_critical = true;
@@ -72,8 +73,7 @@ fn pressure_mitigation_never_unloads_critical_or_stateful() {
     safe.ram_bytes = 256 * 1024 * 1024;
     safe.ram_precision = Precision::Measured;
 
-    let action =
-        PressureController::mitigation(&snap, &[critical, holding, safe], Some("model.tiny"));
+    let action = pressure::mitigation(&snap, &[critical, holding, safe], Some("model.tiny"));
     assert!(action.unload.contains(&"task.cache".to_string()));
     assert!(!action.unload.contains(&"task.storage".to_string()));
     assert!(!action.unload.contains(&"task.memory".to_string()));
@@ -86,14 +86,38 @@ fn pressure_mitigation_never_unloads_critical_or_stateful() {
 
 #[test]
 fn endless_restart_of_oversized_model_is_blocked() {
-    let mut pc = PressureController::new();
-    for i in 0..3 {
-        let attempt = pc.register_restart_attempt("nlp.huge");
-        assert!(attempt.is_ok(), "попытка {i} до лимита разрешена");
+    let mut supervisor =
+        WorkerSupervisor::with_policy(Duration::from_millis(100), Duration::from_millis(400), 3);
+    let now = Instant::now();
+    let mut delays = Vec::new();
+    for _ in 0..5 {
+        if let Restart::Wait { delay, .. } = supervisor.record_failure("nlp.huge", now) {
+            delays.push(delay);
+        }
     }
-    // Четвёртая попытка в течение охлаждения запрещена —
-    // бесконечный перезапуск тяжёлой модели не допускается.
-    assert!(pc.register_restart_attempt("nlp.huge").is_err());
+    // Пауза растёт и упирается в потолок: цикл «упал — сразу снова» невозможен,
+    // а цена неудачного запуска не платится на каждом запросе.
+    assert_eq!(
+        delays,
+        vec![
+            Duration::from_millis(100),
+            Duration::from_millis(200),
+            Duration::from_millis(400),
+            Duration::from_millis(400),
+            Duration::from_millis(400),
+        ],
+        "бесконечный перезапуск тяжёлой модели не допускается"
+    );
+    assert!(matches!(
+        supervisor.allow("nlp.huge", now),
+        Restart::Wait { .. }
+    ));
+    // Но и навсегда модель не отключается: сбой драйвера не должен требовать
+    // перезапуска приложения. После паузы — одна попытка.
+    assert_eq!(
+        supervisor.allow("nlp.huge", now + Duration::from_millis(400)),
+        Restart::Now
+    );
 }
 
 #[test]

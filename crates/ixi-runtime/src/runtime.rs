@@ -11,13 +11,14 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use tracing::{info, warn};
 
 use ixi_ai::tools::{Confirmer, ToolBridge};
 use ixi_core::journal::{Chain, JournalKind, JournalNote};
 use ixi_core::CoreRuntime;
-use ixi_resources::{Profile, SystemSnapshot};
+use ixi_resources::{Profile, Restart, SystemSnapshot, WorkerSupervisor};
 
 use crate::agent;
 
@@ -175,6 +176,11 @@ pub struct Runtime {
     /// следующими. Раньше сервер жил только на время одного `ask`, поэтому
     /// каждый ход диалога заново загружал модель с диска.
     model: std::sync::Mutex<Option<Resident>>,
+    /// Учёт неудачных запусков модели: пауза между попытками растёт.
+    ///
+    /// Без него каждый запрос заново платил полную цену неудачного запуска —
+    /// десятки секунд, — и человек, нажимая «ещё раз», ждал впустую.
+    supervisor: std::sync::Mutex<WorkerSupervisor>,
 }
 
 /// Резидентная модель и то, чем она выбрана.
@@ -250,6 +256,7 @@ impl Runtime {
             memory_path,
             remote,
             model: std::sync::Mutex::new(None),
+            supervisor: std::sync::Mutex::new(WorkerSupervisor::new()),
         })
     }
 
@@ -428,15 +435,27 @@ impl Runtime {
         if let Some(mut resident) = slot.take() {
             resident.ai.server.stop();
         }
+        // Пауза после неудачного запуска: пока она не истекла, запуск не
+        // начинается. Проверка стоит после остановки вытесненной модели, а не
+        // до неё, — иначе «пауза» оставляла бы в памяти мёртвый процесс.
+        let worker = worker_name(target);
+        if let Restart::Wait { delay, attempt } = self.restart_allow(&worker) {
+            return Err(format!(
+                "{}\n\nЧто сделать: дождаться паузы и повторить запрос.",
+                restart_hint(delay, attempt)
+            ));
+        }
         match self.start_model(target) {
             Ok(resident) => {
+                self.restart_succeeded(&worker);
                 *slot = Some(resident);
             }
             Err(error) => {
+                let (delay, attempt) = self.restart_failed(&worker);
                 // Тяжёлая модель не влезла — работаем на запасном варианте.
                 let fallback = target.fallback(self.configured_profile());
                 if fallback == target {
-                    return Err(error);
+                    return Err(format!("{error}\n\n{}", restart_hint(delay, attempt)));
                 }
                 // Откат не молчит: голос, ушедший на лёгкую модель, звучит
                 // заметно хуже, и пользователь должен узнать об этом из
@@ -444,17 +463,50 @@ impl Runtime {
                 tracing::warn!(
                     "модель не поднялась ({error}); откат на {fallback:?}: качество ответа ниже"
                 );
+                let fallback_worker = worker_name(fallback);
                 match self.start_model(fallback) {
                     Ok(resident) => {
+                        self.restart_succeeded(&fallback_worker);
                         *slot = Some(resident);
                     }
                     Err(fallback_error) => {
+                        self.restart_failed(&fallback_worker);
                         return Err(format!("{error}; откат не удался: {fallback_error}"));
                     }
                 }
             }
         }
         Ok(slot)
+    }
+
+    /// Можно ли начинать запуск воркера прямо сейчас.
+    fn restart_allow(&self, worker: &str) -> Restart {
+        match self.supervisor.lock() {
+            Ok(supervisor) => supervisor.allow(worker, Instant::now()),
+            // Отравленный замок не повод отказывать в запуске: сбой учёта
+            // перезапусков не должен делать модель недоступной.
+            Err(_) => Restart::Now,
+        }
+    }
+
+    /// Записать неудачу и узнать, когда следующая попытка.
+    fn restart_failed(&self, worker: &str) -> (Duration, u32) {
+        let Ok(mut supervisor) = self.supervisor.lock() else {
+            return (Duration::ZERO, 0);
+        };
+        match supervisor.record_failure(worker, Instant::now()) {
+            Restart::Wait { delay, attempt } => (delay, attempt),
+            // `record_failure` всегда отвечает `Wait`: ветка нужна только
+            // затем, чтобы не разворачивать наружу тип решения.
+            Restart::Now => (Duration::ZERO, supervisor.attempts(worker)),
+        }
+    }
+
+    /// Запуск удался: история неудач стирается.
+    fn restart_succeeded(&self, worker: &str) {
+        if let Ok(mut supervisor) = self.supervisor.lock() {
+            supervisor.record_success(worker);
+        }
     }
 
     /// Поднять модель под цель: выбрать, запустить сервер, запомнить, какие
@@ -640,6 +692,32 @@ fn serves(resident_id: &str, resident_profiles: &[Profile], target: Target) -> b
     }
 }
 
+/// Имя воркера модели в супервизоре.
+///
+/// Считается по цели, а не по процессу: тяжёлая модель, не влезающая в
+/// память, и лёгкая — разные воркеры. Иначе откат на запасную модель упирался
+/// бы в паузу, заработанную чужой неудачей, и откат не срабатывал бы вовсе.
+fn worker_name(target: Target) -> String {
+    match target {
+        // Подпись профиля — внутренний ключ учёта, человеку она не видна.
+        Target::Profile(profile) => format!("model:profile:{profile:?}"),
+        Target::Exact(id) => format!("model:{id}"),
+    }
+}
+
+/// «Модель не поднимается: неудач подряд — 3; следующая попытка не раньше чем
+/// через 4 с».
+///
+/// Формулировка без склонений: «неудач подряд — 3» верно при любом числе, а
+/// «3 неудачи» через месяц превратилось бы в «3 неудач».
+fn restart_hint(delay: Duration, attempt: u32) -> String {
+    format!(
+        "модель не поднимается: неудач подряд — {attempt}; \
+         следующая попытка не раньше чем через {} с",
+        delay.as_secs().max(1)
+    )
+}
+
 /// Требования к модели диалога.
 ///
 /// Инструменты нужны всегда: агентский цикл — основной режим работы IXI.
@@ -749,6 +827,42 @@ mod tests {
         assert!(runtime.bridge().names().contains(&"screen.see".to_string()));
         assert!(runtime.memory_path().exists());
         assert!(started.elapsed() < LIMIT);
+    }
+
+    /// Неудачный запуск не повторяется на каждом запросе: сначала пауза, и у
+    /// каждой цели своя.
+    #[test]
+    fn a_failed_launch_waits_before_the_next_attempt() {
+        let dir = tempfile::tempdir().expect("каталог");
+        let runtime = Runtime::start_with_memory(
+            &dir.path().join("ixi.toml"),
+            "Eco",
+            dir.path().join("memory.sqlite"),
+        )
+        .expect("runtime");
+
+        let heavy = worker_name(Target::Exact("heavy"));
+        let light = worker_name(Target::Exact("light"));
+        assert_eq!(runtime.restart_allow(&heavy), Restart::Now);
+
+        let (delay, attempt) = runtime.restart_failed(&heavy);
+        assert_eq!(attempt, 1);
+        assert!(delay > Duration::ZERO, "пауза не нулевая");
+        assert!(
+            matches!(
+                runtime.restart_allow(&heavy),
+                Restart::Wait { attempt: 1, .. }
+            ),
+            "после неудачи запуск ждёт паузы"
+        );
+        assert_eq!(
+            runtime.restart_allow(&light),
+            Restart::Now,
+            "чужая неудача не задерживает другую модель"
+        );
+
+        runtime.restart_succeeded(&heavy);
+        assert_eq!(runtime.restart_allow(&heavy), Restart::Now);
     }
 
     #[test]

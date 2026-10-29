@@ -34,6 +34,7 @@ pub mod manager;
 pub mod metrics;
 pub mod pressure;
 pub mod profile;
+pub mod supervisor;
 pub mod system;
 
 pub use arbiter::{
@@ -43,8 +44,7 @@ pub use arbiter::{
 pub use budget::{ComponentBudget, Precision};
 pub use manager::{LaunchPlan, ResourceManager};
 pub use metrics::{MeasurePoint, MeasurePointKind, MetricsLedger};
-pub use pressure::{
-    DegradationAction, PressureController, COOLDOWN, FAILED_ATTEMPTS_LIMIT, PRESSURE_THRESHOLD_PCT,
-};
+pub use pressure::{DegradationAction, PRESSURE_THRESHOLD_PCT};
 pub use profile::Profile;
+pub use supervisor::{Restart, WorkerSupervisor, ATTEMPTS_BEFORE_CAP, BASE_DELAY, MAX_DELAY};
 pub use system::{GpuInfo, SystemSnapshot};

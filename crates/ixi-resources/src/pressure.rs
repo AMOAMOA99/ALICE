@@ -8,23 +8,16 @@
 //! 5. сообщить пользователю о деградации.
 //!
 //! Жёсткий запрет спеки: НЕ допускать бесконечного перезапуска тяжёлой
-//! модели, которая не помещается в память. Реализация: счётчик отказов и
-//! период охлаждения — попытки блокируются, счётчик не растёт бесконечно.
-
-use std::collections::HashMap;
-use std::time::{Duration, Instant};
+//! модели, которая не помещается в память. Счётчик отказов и растущая пауза
+//! живут в [`crate::supervisor`]: здесь остались только давление и меры
+//! деградации. Раньше счётчик был здесь, но им никто не пользовался — а
+//! правило, которое негде применить, не правило, а запись в документации.
 
 use crate::budget::ComponentBudget;
 use crate::system::SystemSnapshot;
 
 /// Порог давления: доступно < 15% RAM.
 pub const PRESSURE_THRESHOLD_PCT: u64 = 15;
-
-/// После скольких отказов подряд включается охлаждение.
-pub const FAILED_ATTEMPTS_LIMIT: u32 = 3;
-
-/// Длительность охлаждения после серийных отказов.
-pub const COOLDOWN: Duration = Duration::from_secs(60);
 
 /// Сводка мер деградации (по пунктам спеки 6.5).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -41,96 +34,51 @@ pub struct DegradationAction {
     pub user_notice: String,
 }
 
-/// Регулятор давления памяти и перезапусков.
-#[derive(Debug, Default)]
-pub struct PressureController {
-    restart_counts: HashMap<String, u32>,
-    cooldown_until: HashMap<String, Instant>,
+/// Есть ли давление на память по снимку.
+///
+/// Свободная функция, а не метод пустого типа: у регулятора нет состояния —
+/// всё, что ему нужно, приходит снимком. Пустая структура с `new()` делала бы
+/// вид объекта, которого не существует, и её всё равно никто не создавал.
+pub fn is_pressure(snapshot: &SystemSnapshot) -> bool {
+    if snapshot.total_ram_bytes == 0 {
+        return false;
+    }
+    let free_pct = (snapshot.available_ram_bytes * 100) / snapshot.total_ram_bytes;
+    free_pct < PRESSURE_THRESHOLD_PCT
 }
 
-impl PressureController {
-    /// Новый контроллер.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Определяет давление на память по снимку.
-    pub fn is_pressure(snapshot: &SystemSnapshot) -> bool {
-        if snapshot.total_ram_bytes == 0 {
-            return false;
-        }
-        let free_pct = (snapshot.available_ram_bytes * 100) / snapshot.total_ram_bytes;
-        free_pct < PRESSURE_THRESHOLD_PCT
-    }
-
-    /// Состав мер деградации под текущее давление (Шаг 6.5).
-    pub fn mitigation(
-        _snapshot: &SystemSnapshot,
-        candidates: &[ComponentBudget],
-        lighter: Option<&str>,
-    ) -> DegradationAction {
-        let action = DegradationAction {
-            // Фоновые задачи исключаются первыми (eco-правило: их и так нет).
-            stop_background: candidates
-                .iter()
-                .filter(|c| !c.safe_to_unload() && c.recoverable)
-                .map(|c| format!("фоновая: {}", c.name))
-                .collect(),
-            // Затем безопасно выгружаемые ресурсы.
-            unload: candidates
-                .iter()
-                .filter(|c| c.safe_to_unload())
-                .map(|c| c.name.clone())
-                .collect(),
-            // Облегчённая модель — по регистрации.
-            lighter_model: lighter.map(|s| s.to_string()),
-            // Ограничение параллельных операций (жёсткое: одна).
-            parallel_limit_reduced_to: Some(1),
-            user_notice: "Обнаружено давление на память: система переходит в \
-                облегчённый режим — фоновые задачи остановлены, лишние ресурсы \
-                выгружены, параллельность ограничена. Ожидается снижение \
-                скорости отклика."
-                .to_string(),
-        };
-        // Ничего лишнего не подтверждаем: мера — предложение, исполнение
-        // остаётся за компонентами (критические не выгружаются — см. менеджер).
-        action
-    }
-
-    /// Регистрация очередного отказа перезапуска тяжёлого компонента.
-    /// Возвращает `Err`, если попытки заблокированы пока действует cooldown.
-    pub fn register_restart_attempt(&mut self, name: &str) -> Result<(), String> {
-        if let Some(until) = self.cooldown_until.get(name) {
-            if Instant::now() < *until {
-                return Err(format!(
-                    "компонент '{name}' заблокирован до исчерпания охлаждения после серийных отказов — бесконечный перезапуск запрещён"
-                ));
-            }
-            // Cooldown истёк: разрешаем новый цикл попыток.
-            self.restart_counts.insert(name.to_string(), 0);
-        }
-        let count = self.restart_counts.entry(name.to_string()).or_insert(0);
-        *count += 1;
-        if *count >= FAILED_ATTEMPTS_LIMIT {
-            self.cooldown_until
-                .insert(name.to_string(), Instant::now() + COOLDOWN);
-        }
-        Ok(())
-    }
-
-    /// Успешный запуск сбрасывает счётчик отказов.
-    pub fn register_success(&mut self, name: &str) {
-        self.restart_counts.remove(name);
-        self.cooldown_until.remove(name);
-    }
-
-    /// Заблокирован ли компонент сейчас.
-    pub fn is_blocked(&self, name: &str) -> bool {
-        self.cooldown_until
-            .get(name)
-            .map(|until| Instant::now() < *until)
-            .unwrap_or(false)
-    }
+/// Состав мер деградации под текущее давление (Шаг 6.5).
+pub fn mitigation(
+    _snapshot: &SystemSnapshot,
+    candidates: &[ComponentBudget],
+    lighter: Option<&str>,
+) -> DegradationAction {
+    let action = DegradationAction {
+        // Фоновые задачи исключаются первыми (eco-правило: их и так нет).
+        stop_background: candidates
+            .iter()
+            .filter(|c| !c.safe_to_unload() && c.recoverable)
+            .map(|c| format!("фоновая: {}", c.name))
+            .collect(),
+        // Затем безопасно выгружаемые ресурсы.
+        unload: candidates
+            .iter()
+            .filter(|c| c.safe_to_unload())
+            .map(|c| c.name.clone())
+            .collect(),
+        // Облегчённая модель — по регистрации.
+        lighter_model: lighter.map(|s| s.to_string()),
+        // Ограничение параллельных операций (жёсткое: одна).
+        parallel_limit_reduced_to: Some(1),
+        user_notice: "Обнаружено давление на память: система переходит в \
+            облегчённый режим — фоновые задачи остановлены, лишние ресурсы \
+            выгружены, параллельность ограничена. Ожидается снижение \
+            скорости отклика."
+            .to_string(),
+    };
+    // Ничего лишнего не подтверждаем: мера — предложение, исполнение
+    // остаётся за компонентами (критические не выгружаются — см. менеджер).
+    action
 }
 
 #[cfg(test)]
@@ -150,18 +98,10 @@ mod tests {
     fn pressure_detected_under_15_percent() {
         // 1 триллион байт: делится на 100 нацело, процентовка точная.
         let total = 1_000_000_000_000;
-        assert!(!PressureController::is_pressure(&snapshot_with_free_pct(
-            50, total
-        )));
-        assert!(PressureController::is_pressure(&snapshot_with_free_pct(
-            10, total
-        )));
-        assert!(!PressureController::is_pressure(&snapshot_with_free_pct(
-            15, total
-        )));
-        assert!(PressureController::is_pressure(&snapshot_with_free_pct(
-            1, total
-        )));
+        assert!(!is_pressure(&snapshot_with_free_pct(50, total)));
+        assert!(is_pressure(&snapshot_with_free_pct(10, total)));
+        assert!(!is_pressure(&snapshot_with_free_pct(15, total)));
+        assert!(is_pressure(&snapshot_with_free_pct(1, total)));
     }
 
     #[test]
@@ -182,7 +122,7 @@ mod tests {
         heavy.ram_bytes = 100 * 1024 * 1024;
         heavy.ram_precision = Precision::Measured;
 
-        let action = PressureController::mitigation(
+        let action = mitigation(
             &snap,
             &[cache, critical, holding, heavy],
             Some("model.tiny"),
@@ -197,32 +137,5 @@ mod tests {
         assert!(
             action.user_notice.contains("деградации") || action.user_notice.contains("облегчённый")
         );
-    }
-
-    #[test]
-    fn infinite_restarts_are_blocked_after_limit() {
-        let mut pc = PressureController::new();
-        assert!(pc.register_restart_attempt("model.big").is_ok());
-        assert!(pc.register_restart_attempt("model.big").is_ok());
-        assert!(pc.register_restart_attempt("model.big").is_ok());
-        // Третий отказ включает охлаждение; сразу после — блокировка.
-        assert!(pc.is_blocked("model.big"));
-        assert!(pc.register_restart_attempt("model.big").is_err());
-
-        // Другой компонент не заблокирован.
-        assert!(!pc.is_blocked("model.tiny"));
-        assert!(pc.register_restart_attempt("model.tiny").is_ok());
-    }
-
-    #[test]
-    fn success_resets_counters() {
-        let mut pc = PressureController::new();
-        for _ in 0..3 {
-            let _ = pc.register_restart_attempt("model.big");
-        }
-        assert!(pc.is_blocked("model.big"));
-        pc.register_success("model.big");
-        assert!(!pc.is_blocked("model.big"));
-        assert!(pc.register_restart_attempt("model.big").is_ok());
     }
 }
