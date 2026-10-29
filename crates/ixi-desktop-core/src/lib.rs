@@ -25,6 +25,7 @@ mod dispatch;
 mod feed;
 mod install;
 mod onboarding;
+mod reading;
 mod updates;
 
 pub use confirm::{ConfirmationAnswer, Confirmations, PendingConfirmation};
@@ -34,6 +35,7 @@ pub use install::DownloadView;
 pub use onboarding::{
     onboarding, onboarding_models, onboarding_profile, OnboardingResult, OnboardingState,
 };
+pub use reading::{reading_state, set_reading, ReadingState};
 pub use updates::{UpdateCheck, UpdateInstall};
 
 #[cfg(windows)]
@@ -4286,6 +4288,9 @@ impl ixi_ai::tools::Confirmer for UiConfirmer {
 pub fn start() -> Arc<Desktop> {
     let desktop = Arc::new(Desktop::new());
     boot_runtime(Arc::clone(&desktop));
+    // Фоновое чтение: цикл живёт всегда, а ходит в сеть только если человек
+    // включил его сам. Выключенное по умолчанию — это и есть согласие.
+    reading::spawn_loop(Arc::clone(&desktop));
     desktop
 }
 

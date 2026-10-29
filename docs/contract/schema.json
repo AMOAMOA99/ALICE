@@ -18,6 +18,7 @@
         "onboarding_profile",
         "onboarding_models",
         "knowledge_feed",
+        "background_reading",
         "send_command",
         "synthesize_speech",
         "transcribe_audio",
@@ -272,6 +273,22 @@
       "group": "system",
       "mutating": true,
       "name": "knowledge_feed"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "description": "Включить (true) или выключить (false); без аргумента — состояние.",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "doc": "Фоновое чтение: включить или выключить походы в сеть без просьбы.",
+      "group": "system",
+      "mutating": true,
+      "name": "background_reading"
     },
     {
       "args": {

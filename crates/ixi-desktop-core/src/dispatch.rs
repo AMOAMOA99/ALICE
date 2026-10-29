@@ -70,6 +70,10 @@ pub async fn dispatch(desktop: &Arc<Desktop>, command: &str, args: Value) -> Res
             arg(&args, "topic")?,
             opt(&args, "pages")?,
         )?),
+        "background_reading" => to_json(match opt::<bool>(&args, "enabled")? {
+            Some(enabled) => set_reading(desktop, enabled)?,
+            None => reading_state(desktop)?,
+        }),
         "send_command" => to_json(
             send_command(
                 desktop,
