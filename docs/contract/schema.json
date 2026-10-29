@@ -1009,7 +1009,7 @@
         "properties": {},
         "type": "object"
       },
-      "doc": "Плановое обслуживание обучения в простое.",
+      "doc": "Обслуживание в простое: опыт и черновики навыков из повторённых последовательностей.",
       "group": "learning",
       "mutating": true,
       "name": "learning_idle_maintenance"

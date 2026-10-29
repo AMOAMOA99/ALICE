@@ -2104,7 +2104,7 @@ export function LearningPage({ state }: { state: SystemState | null }) {
 
       <div className="page-grid">
         <SourcesPanel onChanged={loadLearning} />
-        <ExperiencePanel />
+        <ExperiencePanel onChanged={loadLearning} />
         <KnowledgePanel />
 
         <Panel
@@ -2212,8 +2212,9 @@ export function LearningPage({ state }: { state: SystemState | null }) {
             <p className="note">Загрузка навыков…</p>
           ) : skills.length === 0 ? (
             <p className="note">
-              Навыков нет: черновик не публикуется без шагов, проверки и
-              разрешений.
+              Навыков нет: черновик выводится, когда одна и та же
+              последовательность инструментов повторится трижды, и до проверки
+              человеком он не публикуется.
             </p>
           ) : (
             <ul className="learning-skills">
@@ -2759,7 +2760,7 @@ const TRUST_LABEL: Record<LearningSource["trust"], string> = {
 };
 
 /** Обучение на опыте: повторяющиеся паттерны и статистика. */
-function ExperiencePanel() {
+function ExperiencePanel({ onChanged }: { onChanged?: () => void }) {
   const [data, setData] = useState<ExperienceSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -2789,8 +2790,16 @@ function ExperiencePanel() {
     setNotice(null);
     try {
       const result = await bridge.learningIdleMaintenance();
-      setNotice(`Записано паттернов: ${result.writtenPatterns}.`);
+      // Навыки — тоже результат прохода, а не только паттерны: черновик
+      // выводится здесь же, и человек должен увидеть его сразу, а не искать
+      // обновление в другой панели.
+      const derived =
+        result.derivedSkills > 0 ? ` Выведено навыков: ${result.derivedSkills}.` : "";
+      setNotice(`Записано паттернов: ${result.writtenPatterns}.${derived}`);
       setData(await bridge.learningExperience(20));
+      if (result.derivedSkills > 0) {
+        onChanged?.();
+      }
     } catch (cause) {
       setError(messageOf(cause));
     } finally {

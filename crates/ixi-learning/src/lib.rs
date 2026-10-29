@@ -54,7 +54,7 @@ pub use knowledge::{
 };
 pub use skill::{
     Experiment, ExperimentDecision, QualityRecord, Skill, SkillStatus, TrainingCandidate,
-    TrainingSample, Trust,
+    TrainingSample, Trust, MIN_SEQUENCE_REPEATS,
 };
 pub use source::{LearningChunk, LearningSource, SourceIndexReport};
 pub use xp::{

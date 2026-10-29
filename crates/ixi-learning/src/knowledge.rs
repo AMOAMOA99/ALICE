@@ -108,14 +108,16 @@ impl Tier {
 
 /// Вид связи.
 ///
-/// Видов ровно столько, сколько есть производителей. `requires` (навык
-/// требует инструмент) появится вместе с первым навыком: объявленный вид без
-/// единого писателя — это словарь, который выглядит полным, но ничего не
-/// значит.
+/// Видов ровно столько, сколько есть производителей: `followed_by` пишет
+/// [`from_actions`], `requires` — вывод навыка из повторённой
+/// последовательности. Объявленный вид без единого писателя — это словарь,
+/// который выглядит полным, но ничего не значит.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RelationKind {
     /// Одно действие шло следом за другим (порядок в последовательности).
     FollowedBy,
+    /// Навык требует инструмент: без него шаг не выполнить.
+    Requires,
 }
 
 impl RelationKind {
@@ -123,6 +125,7 @@ impl RelationKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::FollowedBy => "followed_by",
+            Self::Requires => "requires",
         }
     }
 
@@ -130,6 +133,7 @@ impl RelationKind {
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "followed_by" => Some(Self::FollowedBy),
+            "requires" => Some(Self::Requires),
             _ => None,
         }
     }
@@ -371,32 +375,71 @@ fn is_word_byte(byte: u8) -> bool {
 /// бы восстановить последовательность. Повтор подряд (`a`, `a`) связи `a → a`
 /// не даёт: она ничего не сообщает и только раздувала бы вес.
 pub fn from_actions(actions: &[String], at_ms: i64) -> (Vec<Entity>, Vec<Relation>) {
-    let mut names: Vec<&str> = Vec::new();
-    for action in actions {
-        let Some(name) = tool_name(action) else {
-            continue;
-        };
-        if names.last() == Some(&name) {
-            continue;
-        }
-        names.push(name);
-    }
+    let names = action_tools(actions);
     let mut entities: BTreeMap<String, Entity> = BTreeMap::new();
     for name in &names {
-        let entity = Entity::new(EntityKind::Tool, *name, at_ms);
+        let entity = Entity::new(EntityKind::Tool, name.clone(), at_ms);
         entities.entry(entity.id.clone()).or_insert(entity);
     }
     let mut relations = Vec::new();
     for pair in names.windows(2) {
         relations.push(Relation::new(
-            entity_id(EntityKind::Tool, pair[0]),
-            entity_id(EntityKind::Tool, pair[1]),
+            entity_id(EntityKind::Tool, &pair[0]),
+            entity_id(EntityKind::Tool, &pair[1]),
             RelationKind::FollowedBy,
             Tier::Exact,
             at_ms,
         ));
     }
     (entities.into_values().collect(), relations)
+}
+
+/// Навык и его требования: узел навыка и связи `requires` к его шагам.
+///
+/// Связь идёт **от навыка к инструменту**, а не наоборот: «этот навык не
+/// выполнить без этого инструмента» — утверждение о навыке. Обратное
+/// направление читалось бы как «инструмент требует навык», то есть как будто
+/// инструмент существует ради него.
+pub fn requires_of_skill(skill: &crate::skill::Skill, at_ms: i64) -> (Entity, Vec<Relation>) {
+    let entity = Entity::new(EntityKind::Skill, skill.id.clone(), at_ms);
+    let relations = skill
+        .steps
+        .iter()
+        .map(|step| {
+            Relation::new(
+                entity.id.clone(),
+                entity_id(EntityKind::Tool, step),
+                RelationKind::Requires,
+                // Шаг навыка — имя инструмента из реестра, а не догадка.
+                Tier::Exact,
+                at_ms,
+            )
+        })
+        .collect();
+    (entity, relations)
+}
+
+/// Инструменты из записей действий — в порядке выполнения.
+///
+/// Одно правило на три потребителя: граф знаний (узлы и связи), опыт
+/// (`task_sequence`) и вывод навыка (шаги). Раньше их было два, и они
+/// расходились: граф брал имя до первого пробела, а опыт — до двоеточия,
+/// поэтому `ui.click по (12, 34)` попадал в опыт вместе с координатами.
+///
+/// Повтор подряд схлопывается: `a`, `a` — это одно действие, и связь `a → a`
+/// ничего не сообщает, а в шагах навыка была бы мусорной ступенью.
+pub fn action_tools(actions: &[String]) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for action in actions {
+        let Some(name) = tool_name(action) else {
+            continue;
+        };
+        if names.last().map(String::as_str) == Some(name) {
+            continue;
+        }
+        names.push(name.to_string());
+    }
+    names
 }
 
 /// Имя инструмента в начале записи действия.
@@ -838,5 +881,46 @@ mod tests {
         assert_eq!(relations[0].tier, Tier::Exact);
 
         assert!(from_actions(&[], NOW).0.is_empty());
+    }
+
+    /// Имя инструмента берётся до первого пробела, а не до двоеточия.
+    ///
+    /// Это правило одно на три потребителя (граф, опыт, вывод навыка). Пока
+    /// их было два, опыт брал строку до двоеточия, и `ui.click по (12, 34)`
+    /// попадал в опыт вместе с координатами — то есть координаты клика
+    /// становились частью «повторяющейся последовательности».
+    #[test]
+    fn the_tool_name_ends_at_the_first_space_not_at_the_colon() {
+        let actions = vec![
+            "url.open (поиск): Rust".to_string(),
+            "ui.click по (12, 34)".to_string(),
+            "ui.type: привет".to_string(),
+        ];
+        assert_eq!(
+            action_tools(&actions),
+            vec![
+                "url.open".to_string(),
+                "ui.click".to_string(),
+                "ui.type".to_string()
+            ]
+        );
+    }
+
+    /// Навык требует свои инструменты, а не наоборот.
+    #[test]
+    fn a_skill_requires_the_tools_it_calls() {
+        let mut skill = crate::skill::Skill::draft("seq:ui.find>ui.click", "повторять");
+        skill.steps = vec!["ui.find".to_string(), "ui.click".to_string()];
+        let (entity, relations) = requires_of_skill(&skill, NOW);
+
+        assert_eq!(entity.id, "skill:seq:ui.find>ui.click");
+        assert_eq!(entity.kind, EntityKind::Skill);
+        assert_eq!(relations.len(), 2);
+        assert_eq!(relations[0].from, entity.id);
+        assert_eq!(relations[0].to, "tool:ui.find");
+        assert_eq!(relations[0].kind, RelationKind::Requires);
+        // Имя шага — из реестра, а не догадка: поэтому `exact`.
+        assert_eq!(relations[0].tier, Tier::Exact);
+        assert_eq!(relations[1].to, "tool:ui.click");
     }
 }

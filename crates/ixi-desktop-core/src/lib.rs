@@ -2401,18 +2401,107 @@ fn knowledge_path(
     }))
 }
 
-/// Планировщик простоя: перенести повторяющиеся задачи из истории в опыт.
+/// Планировщик простоя: перенести повторяющиеся задачи из истории в опыт и
+/// вывести черновики навыков из устойчивых последовательностей.
 ///
 /// Запускается вручную или по таймеру в простое; возвращает число записанных
-/// паттернов и текущую сводку опыта.
+/// паттернов, выведенные навыки и текущую сводку опыта.
 fn learning_idle_maintenance(desktop: &Arc<Desktop>) -> Result<serde_json::Value, String> {
     let db = ixi_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
     let written = db.learn_from_task_history(500).map_err(|e| e.to_string())?;
+    let derived = derive_skills(&db).map_err(|e| e.to_string())?;
     let stats = db.experience_stats().map_err(|e| e.to_string())?;
     Ok(serde_json::json!({
         "writtenPatterns": written,
+        "derivedSkills": derived.len(),
+        "skills": derived,
         "stats": stats,
     }))
+}
+
+/// Вывести черновики навыков из повторённых последовательностей.
+///
+/// Берутся только `task_sequence` (порядок шагов — часть навыка) и только те,
+/// что повторены не меньше [`ixi_learning::MIN_SEQUENCE_REPEATS`] раз: решение
+/// принимает домен, здесь только чтение и запись.
+///
+/// **Существующие навыки не переписываются.** Навык с тем же набором шагов
+/// уже мог быть протестирован или одобрен человеком, а `save_skill` пишет
+/// поверх: повторный вывод молча вернул бы его в `draft` — то есть отменил бы
+/// решение человека, приняв это за обслуживание.
+///
+/// Каждый выведенный навык оставляет шаг `skill` в журнале — одной цепочкой на
+/// весь проход: просьба одна («обслуживание в простое»), а навыков из неё
+/// может выйти несколько.
+///
+/// # Errors
+/// Ошибка SQLite при чтении опыта или записи навыка.
+fn derive_skills(db: &ixi_memory::MemoryDb) -> Result<Vec<String>, ixi_memory::DbError> {
+    let patterns = db.experience_summary(200)?;
+    let existing: std::collections::HashSet<String> = db
+        .list_skills()?
+        .into_iter()
+        .map(|skill| skill.id)
+        .collect();
+    // Сначала решение, потом запись: цепочка должна читаться как «попросили →
+    // получилось», а не «получилось → попросили». Порядок задаёт `seq`, и
+    // записать просьбу последней значило бы соврать о причине.
+    let planned: Vec<(ixi_learning::Skill, i64)> = patterns
+        .iter()
+        .filter(|pattern| pattern.kind == "task_sequence")
+        .filter_map(|pattern| {
+            let steps: Vec<String> = pattern.key.split('>').map(str::to_string).collect();
+            let skill = ixi_learning::Skill::from_sequence(&steps, pattern.count)?;
+            if existing.contains(&skill.id) {
+                return None;
+            }
+            Some((skill, pattern.count))
+        })
+        .collect();
+    if planned.is_empty() {
+        return Ok(Vec::new());
+    }
+    let chain_id = ixi_memory::new_correlation_id();
+    let ids: Vec<String> = planned.iter().map(|(skill, _)| skill.id.clone()).collect();
+    let _ = db.journal_record(
+        &chain_id,
+        &ixi_memory::JournalNote::new(
+            ixi_memory::JournalKind::Request,
+            "system",
+            "обслуживание в простое",
+            "ok",
+            "trusted",
+        )
+        .with_payload(serde_json::json!({"derived": ids})),
+    );
+    let mut created = Vec::new();
+    for (skill, repeats) in planned {
+        db.save_skill(&skill)?;
+        let at_ms = ixi_memory::now_millis();
+        let (entity, relations) = ixi_learning::knowledge::requires_of_skill(&skill, at_ms);
+        let _ = db.ingest_knowledge(&[entity], &relations, &format!("skill:{}", skill.id));
+        let _ = db.journal_record(
+            &chain_id,
+            &ixi_memory::JournalNote::new(
+                ixi_memory::JournalKind::Skill,
+                "system",
+                &skill.id,
+                "ok",
+                "trusted",
+            )
+            .with_payload(serde_json::json!({
+                "action": "derive",
+                "steps": skill.steps.len(),
+                "repeats": repeats,
+                "status": skill.status.as_str(),
+                // Публикуемость — не то же, что статус: черновик из
+                // наблюдений не публикуется, пока человек не проверит его.
+                "publishable": skill.can_publish(),
+            })),
+        );
+        created.push(skill.id);
+    }
+    Ok(created)
 }
 
 /// Перевести навык: `test` → Tested, `approve` → Approved, `disable` → Disabled.
@@ -3614,14 +3703,12 @@ pub fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
-/// Зафиксировать выполненные действия как паттерны опыта.
-///
-/// Каждая успешная последовательность инструментов записывается в
-/// `learning_experience` (kind = `task_sequence`, ключ — имена инструментов),
-/// а каждое отдельное действие — как `tool` (ключ — имя инструмента).
-/// Это best-effort: ошибка открытия памяти или записи игнорируется, чтобы
-/// не влиять на ответ диалога.
 /// Записать опыт по выполненным действиям и закрыть цепочку запроса.
+///
+/// Каждая последовательность инструментов попадает в `learning_experience`
+/// (kind = `task_sequence`, ключ — имена инструментов по порядку), а каждый
+/// инструмент — как `tool`. Это best-effort: ошибка памяти не должна влиять
+/// на ответ диалога.
 ///
 /// Шаг «опыт» в цепочке — последний: по нему видно, во что выросли действия
 /// запроса. Без цепочки (пустой идентификатор) шаг не пишется: событие без
@@ -3663,23 +3750,35 @@ fn record_experience_for_actions(
 ///
 /// Возвращает список `(kind, key, summary)`: одна запись `task_sequence` для
 /// последовательности из ≥ 2 инструментов и по одной `tool` на каждый
-/// уникальный инструмент. Чистая функция без побочных эффектов — легко
-/// тестируется.
+/// инструмент. Чистая функция без побочных эффектов — легко тестируется.
+///
+/// Имена инструментов берутся правилом домена (`action_tools`), а не своим:
+/// раньше здесь стоял `split(':')`, и `ui.click по (12, 34)` попадал в ключ
+/// вместе с координатами — то есть каждый клик давал свой «паттерн», и
+/// повторяемость не набиралась никогда.
+///
+/// Порядок шагов сохраняется: `task_sequence` — это последовательность, и
+/// сортировка делала бы из неё набор инструментов, потеряв разницу между
+/// «сначала нашли, потом нажали» и наоборот.
 fn experience_patterns_from_actions(actions: &[String]) -> Vec<(String, String, String)> {
-    let mut tools: Vec<&str> = actions
-        .iter()
-        .map(|action| action.split(':').next().unwrap_or_default().trim())
-        .filter(|name| !name.is_empty())
-        .collect();
-    tools.sort_unstable();
-    tools.dedup();
+    let tools = ixi_learning::knowledge::action_tools(actions);
     let mut patterns = Vec::new();
     if tools.len() >= 2 {
-        let key = tools.join(">");
-        patterns.push(("task_sequence".to_string(), key.clone(), key));
+        patterns.push((
+            "task_sequence".to_string(),
+            tools.join(">"),
+            format!("последовательность: {}", tools.join(" → ")),
+        ));
     }
-    for tool in tools {
-        patterns.push(("tool".to_string(), tool.to_string(), tool.to_string()));
+    // По одной записи `tool` на инструмент, а не на шаг: `tool` считает, в
+    // скольких просьбах инструмент участвовал, и вызов дважды в одной просьбе
+    // — это одна просьба, а не две.
+    let mut seen = std::collections::HashSet::new();
+    for tool in &tools {
+        if !seen.insert(tool.as_str()) {
+            continue;
+        }
+        patterns.push(("tool".to_string(), tool.clone(), tool.clone()));
     }
     patterns
 }
@@ -3842,6 +3941,66 @@ mod tests {
         assert!(patterns
             .iter()
             .any(|(kind, key, _)| kind == "tool" && key == "window.focus"));
+    }
+
+    /// Повторённая последовательность становится черновиком навыка — один раз.
+    ///
+    /// Обслуживание простоя запускается повторно, и без проверки «такой навык
+    /// уже есть» один и тот же черновик заводился бы каждый проход, а
+    /// `save_skill` каждый раз писал бы поверх — в том числе поверх решения
+    /// человека.
+    #[test]
+    fn a_repeated_sequence_becomes_a_draft_skill() {
+        let db = ixi_memory::MemoryDb::open_in_memory().unwrap();
+        for _ in 0..ixi_learning::MIN_SEQUENCE_REPEATS {
+            db.record_experience("task_sequence", "ui.find>ui.click", "последовательность")
+                .unwrap();
+        }
+
+        let created = derive_skills(&db).unwrap();
+        assert_eq!(created, vec!["seq:ui.find>ui.click".to_string()]);
+
+        let skills = db.list_skills().unwrap();
+        assert_eq!(skills.len(), 1);
+        assert_eq!(skills[0].status, ixi_learning::SkillStatus::Draft);
+        assert!(
+            !skills[0].can_publish(),
+            "наблюдение не делает навык публикуемым"
+        );
+
+        // В графе появилось, чем связать навык с инструментами: без этого
+        // вопрос «чем навык связан с инструментом» снова читал бы три таблицы.
+        let relations = db.knowledge_relations(50).unwrap();
+        assert!(relations.iter().any(|relation| {
+            relation.kind == ixi_learning::RelationKind::Requires && relation.to == "tool:ui.find"
+        }));
+
+        assert!(
+            derive_skills(&db).unwrap().is_empty(),
+            "второй проход не заводит второй навык"
+        );
+        assert_eq!(db.list_skills().unwrap().len(), 1);
+    }
+
+    /// Обслуживание не отменяет решение человека.
+    #[test]
+    fn maintenance_does_not_reset_an_approved_skill() {
+        let db = ixi_memory::MemoryDb::open_in_memory().unwrap();
+        for _ in 0..ixi_learning::MIN_SEQUENCE_REPEATS {
+            db.record_experience("task_sequence", "ui.find>ui.click", "последовательность")
+                .unwrap();
+        }
+        let steps = vec!["ui.find".to_string(), "ui.click".to_string()];
+        let approved = ixi_learning::Skill::from_sequence(&steps, 3)
+            .unwrap()
+            .mark_tested()
+            .approve()
+            .unwrap();
+        db.save_skill(&approved).unwrap();
+
+        assert!(derive_skills(&db).unwrap().is_empty());
+        let stored = db.skill("seq:ui.find>ui.click").unwrap();
+        assert_eq!(stored.status, ixi_learning::SkillStatus::Approved);
     }
 
     /// Полный навык, который можно довести до публикуемого состояния.

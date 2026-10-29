@@ -178,6 +178,14 @@ impl Experiment {
     }
 }
 
+/// Наименьшее число повторов, при котором последовательность считается
+/// устойчивой привычкой.
+///
+/// Три, а не два: два повтора даёт и случайность — один и тот же набор
+/// инструментов встречается у разных задач. Навык же обещает повторяемость, и
+/// обещать её по двум наблюдениям значило бы выдавать совпадение за умение.
+pub const MIN_SEQUENCE_REPEATS: i64 = 3;
+
 /// Статус навыка.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SkillStatus {
@@ -189,6 +197,19 @@ pub enum SkillStatus {
     Approved,
     /// Отключён.
     Disabled,
+}
+
+/// Похож ли шаг на имя инструмента.
+///
+/// Идентификатор инструмента — одно слово с точкой (`ui.click`), без
+/// пробелов. Проверка нужна не из вредности: в базе могли остаться ключи
+/// опыта, записанные прежним правилом, и `ui.click по (12, 34)` — это фраза.
+fn is_tool_step(step: &str) -> bool {
+    !step.is_empty()
+        && !step.chars().any(char::is_whitespace)
+        && step.contains('.')
+        && !step.starts_with('.')
+        && !step.ends_with('.')
 }
 
 /// Повторно используемый навык.
@@ -222,6 +243,57 @@ impl Skill {
             version: 1,
             status: SkillStatus::Draft,
         }
+    }
+
+    /// Черновик навыка из повторённой последовательности инструментов.
+    ///
+    /// Возвращает `None`, если повторов меньше [`MIN_SEQUENCE_REPEATS`] или
+    /// после схлопывания повторов осталось меньше двух шагов: один инструмент
+    /// — это действие, а не навык, и «навык из одного шага» дублировал бы
+    /// реестр инструментов.
+    ///
+    /// Навык выходит **черновиком**: наблюдение говорит, что делали, но не
+    /// говорит, что это правильно. Публикация остаётся за человеком
+    /// ([`Skill::mark_tested`], [`Skill::approve`]).
+    ///
+    /// Разрешения — это шаги, записанные как `tool:<имя>`: реестра разрешений
+    /// в продукте нет, и выдуманное имя («input.control») не с чем было бы
+    /// сверить. А «навыку нужен этот инструмент» — проверяемое утверждение:
+    /// оно совпадает с шагами по построению.
+    pub fn from_sequence(steps: &[String], repeats: i64) -> Option<Self> {
+        if repeats < MIN_SEQUENCE_REPEATS {
+            return None;
+        }
+        let mut cleaned: Vec<String> = Vec::new();
+        for step in steps {
+            let step = step.trim();
+            if step.is_empty() || cleaned.last().map(String::as_str) == Some(step) {
+                continue;
+            }
+            // Шаг — имя инструмента, а не фраза. Без этой проверки старый
+            // ключ опыта (`ui.click по (12, 34)`) превратился бы в навык с
+            // координатами клика в шагах: такой навык нельзя ни повторить,
+            // ни проверить, но выглядел бы он как настоящий.
+            if !is_tool_step(step) {
+                return None;
+            }
+            cleaned.push(step.to_string());
+        }
+        if cleaned.len() < 2 {
+            return None;
+        }
+        let last = cleaned.last()?.clone();
+        let mut skill = Self::draft(
+            format!("seq:{}", cleaned.join(">")),
+            format!("повторять: {}", cleaned.join(" → ")),
+        );
+        skill.permissions = cleaned.iter().map(|step| format!("tool:{step}")).collect();
+        // Проверка описывает то, чем проверялись наблюдённые прогоны, а не
+        // будущее: последний шаг завершился успехом. Обещать «и в следующий
+        // раз получится» по наблюдению нельзя.
+        skill.verification = format!("последний шаг «{last}» вернул успех");
+        skill.steps = cleaned;
+        Some(skill)
     }
 
     /// Готов ли навык к публикации.
@@ -435,5 +507,63 @@ mod tests {
         assert!(Trust::Fact.usable_for_training());
         assert!(!Trust::Hypothesis.usable_for_training());
         assert!(!Trust::Inference.usable_for_training());
+    }
+
+    /// Два повтора — ещё не привычка: навык выводится с третьего.
+    #[test]
+    fn a_sequence_becomes_a_skill_only_after_it_repeats() {
+        let steps = vec!["ui.find".to_string(), "ui.click".to_string()];
+        assert!(Skill::from_sequence(&steps, 2).is_none());
+
+        let skill = Skill::from_sequence(&steps, MIN_SEQUENCE_REPEATS).unwrap();
+        assert_eq!(skill.steps, steps, "порядок шагов — часть навыка");
+        assert_eq!(skill.status, SkillStatus::Draft);
+        assert!(!skill.can_publish(), "наблюдение не делает навык готовым");
+        assert_eq!(
+            skill.permissions,
+            vec!["tool:ui.find".to_string(), "tool:ui.click".to_string()]
+        );
+        // Идентификатор — тот же для той же последовательности: иначе один
+        // навык заводился бы заново при каждом обслуживании.
+        assert_eq!(skill.id, "seq:ui.find>ui.click");
+    }
+
+    /// Один инструмент — действие, а не навык.
+    #[test]
+    fn a_single_step_is_not_a_skill() {
+        let one = vec!["ui.click".to_string()];
+        assert!(Skill::from_sequence(&one, 100).is_none());
+        // И последовательность, схлопнувшаяся в один шаг, тоже.
+        let repeated = vec!["ui.click".to_string(), "ui.click".to_string()];
+        assert!(Skill::from_sequence(&repeated, 100).is_none());
+    }
+
+    /// Разный порядок — разные навыки.
+    #[test]
+    fn the_order_of_steps_makes_a_different_skill() {
+        let forward = vec!["ui.find".to_string(), "ui.click".to_string()];
+        let backward = vec!["ui.click".to_string(), "ui.find".to_string()];
+        let a = Skill::from_sequence(&forward, 3).unwrap();
+        let b = Skill::from_sequence(&backward, 3).unwrap();
+        assert_ne!(a.id, b.id);
+        assert_ne!(a.steps, b.steps);
+    }
+
+    /// Фраза в шагах — не навык.
+    ///
+    /// Ключи опыта, записанные прежним правилом, содержат координаты
+    /// (`ui.click по (12, 34)`). Такой навык нельзя ни повторить, ни
+    /// проверить — и он не должен выглядеть настоящим.
+    #[test]
+    fn a_phrase_is_not_a_skill_step() {
+        let dirty = vec!["ui.click по (12, 34)".to_string(), "ui.find".to_string()];
+        assert!(Skill::from_sequence(&dirty, 10).is_none());
+        // Отбрасывать плохой шаг и оставлять остальные нельзя: усечённая
+        // последовательность — это уже другая последовательность.
+        let mixed = vec![
+            "ui.find".to_string(),
+            "заголовок окна изменился".to_string(),
+        ];
+        assert!(Skill::from_sequence(&mixed, 10).is_none());
     }
 }

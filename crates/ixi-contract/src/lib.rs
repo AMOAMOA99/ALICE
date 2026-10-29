@@ -456,7 +456,7 @@ command_registry! {
     "learning_experience" => Learning, "Сводка по накопленному опыту.",
         [ArgSpec::optional("limit", ArgType::Integer, "Сколько событий учесть.")],
         false;
-    "learning_idle_maintenance" => Learning, "Плановое обслуживание обучения в простое.",
+    "learning_idle_maintenance" => Learning, "Обслуживание в простое: опыт и черновики навыков из повторённых последовательностей.",
         [],
         true;
     "knowledge_graph" => Learning, "Граф знаний: сущности и связи между ними.",

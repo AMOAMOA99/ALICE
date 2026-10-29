@@ -65,6 +65,8 @@ beforeEach(() => {
   });
   mocks.learningIdleMaintenance.mockResolvedValue({
     writtenPatterns: 0,
+    derivedSkills: 0,
+    skills: [],
     stats: { totalObservations: 0, totalPatterns: 0, byKind: [] },
   });
   mocks.knowledgeGraph.mockResolvedValue({ entities: [], relations: [] });
@@ -194,6 +196,52 @@ describe("LearningPage — граф знаний", () => {
       await waitFor(() => {
         expect(screen.getByText(/Путь \(до 3 шагов\): window\.focus → ui\.type/)).toBeTruthy();
       });
+    },
+    TEST_TIMEOUT,
+  );
+});
+
+describe("LearningPage — навык из повторённой последовательности", () => {
+  it(
+    "после обслуживания черновик виден сразу, без обновления вручную",
+    async () => {
+      mocks.learningIdleMaintenance.mockResolvedValue({
+        writtenPatterns: 1,
+        derivedSkills: 1,
+        skills: ["seq:ui.find>ui.click"],
+        stats: { totalObservations: 1, totalPatterns: 1, byKind: [] },
+      });
+      // Первый проход — навыков нет, второй (после обслуживания) — черновик.
+      mocks.learningSkills.mockResolvedValueOnce([]);
+      mocks.learningSkills.mockResolvedValue([
+        {
+          id: "seq:ui.find>ui.click",
+          purpose: "повторять: ui.find → ui.click",
+          steps: ["ui.find", "ui.click"],
+          permissions: ["tool:ui.find", "tool:ui.click"],
+          verification: "последний шаг «ui.click» вернул успех",
+          version: 1,
+          status: "draft",
+          publishable: false,
+          hasHistory: false,
+        },
+      ]);
+
+      render(<LearningPage state={state} />);
+      await waitFor(() => {
+        expect(mocks.learningSkills).toHaveBeenCalled();
+      });
+
+      fireEvent.click(screen.getByRole("button", { name: /Анализировать историю/ }));
+
+      await waitFor(() => {
+        expect(screen.getByText(/Выведено навыков: 1/)).toBeTruthy();
+      });
+      // Навык показан как черновик: наблюдение не делает его публикуемым.
+      await waitFor(() => {
+        expect(screen.getByText(/повторять: ui\.find/)).toBeTruthy();
+      });
+      expect(screen.getByText("черновик")).toBeTruthy();
     },
     TEST_TIMEOUT,
   );

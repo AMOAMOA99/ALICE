@@ -224,6 +224,8 @@ export const bridge = {
     call<ExperienceSummary>("learning_experience", limit ? { limit } : {}),
   learningIdleMaintenance: (): Promise<{
     writtenPatterns: number;
+    derivedSkills: number;
+    skills: string[];
     stats: ExperienceStats;
   }> => call("learning_idle_maintenance"),
   knowledgeGraph: (limit?: number): Promise<KnowledgeGraphView> =>
