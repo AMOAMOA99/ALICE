@@ -47,6 +47,14 @@ pub struct SnapshotLimits {
     pub ocr_language: Option<String>,
     /// Строить ли дерево UIA (дорогой источник: отдельный процесс).
     pub elements: bool,
+    /// Что снимать: экран, окно или область.
+    ///
+    /// Цену распознавания задаёт не разрешение, а число строк: экран
+    /// 2560×1440 распознаётся за 2,6–5,0 с, а окно на его части — во столько
+    /// раз быстрее, во сколько раз меньше в нём текста. Поэтому «посмотреть
+    /// на окно» — это отдельный, дешёвый взгляд, а не то же самое, что
+    /// «посмотреть на весь стол».
+    pub target: CaptureTarget,
     /// Бюджет времени на весь снимок.
     pub budget: Duration,
 }
@@ -59,6 +67,7 @@ impl Default for SnapshotLimits {
             ocr: true,
             ocr_language: Some("ru".to_string()),
             elements: false,
+            target: CaptureTarget::Primary,
             budget: SNAPSHOT_BUDGET,
         }
     }
@@ -230,6 +239,8 @@ pub struct ScreenSnapshot {
     pub elapsed: Duration,
     /// Мониторы.
     pub monitors: Vec<MonitorInfo>,
+    /// Что именно снято: экран, окно или область.
+    pub target: CaptureTarget,
     /// Окно впереди всех, если система его назвала.
     pub active: Option<ActiveWindow>,
     /// Видимые окна с заголовком.
@@ -361,7 +372,7 @@ impl ScreenSnapshot {
             ));
         } else if started.elapsed() < limits.budget {
             let at = Instant::now();
-            match platform.screen().capture(&CaptureTarget::Primary) {
+            match platform.screen().capture(&limits.target) {
                 Ok(capture) => {
                     let language = limits.ocr_language.as_deref();
                     let key =
@@ -461,6 +472,7 @@ impl ScreenSnapshot {
                 .unwrap_or(0),
             elapsed: started.elapsed(),
             monitors,
+            target: limits.target.clone(),
             active,
             windows,
             ocr,
@@ -476,6 +488,20 @@ impl ScreenSnapshot {
             format_iso(self.taken_at),
             self.elapsed.as_millis()
         )];
+
+        // Что снято — до всего остального: координаты ниже относятся именно к
+        // этой области, и без строки «снято окно» они вводят в заблуждение.
+        match &self.target {
+            CaptureTarget::Primary => {}
+            CaptureTarget::Monitor(id) => lines.push(format!("Снят монитор {id}")),
+            CaptureTarget::Window(id) => lines.push(format!("Снято окно {id}")),
+            CaptureTarget::Region {
+                x,
+                y,
+                width,
+                height,
+            } => lines.push(format!("Снята область {x},{y} {width}x{height}")),
+        }
 
         if !self.monitors.is_empty() {
             let monitors: Vec<String> = self
@@ -664,6 +690,7 @@ mod tests {
             taken_at: 0,
             elapsed: Duration::from_millis(5),
             monitors: Vec::new(),
+            target: CaptureTarget::Primary,
             active: None,
             windows: Vec::new(),
             ocr: None,

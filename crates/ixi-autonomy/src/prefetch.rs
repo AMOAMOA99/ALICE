@@ -308,6 +308,7 @@ mod tests {
     #![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used))]
 
     use super::*;
+    use ixi_platform::CaptureTarget;
 
     /// Пустой снимок: содержимое в тестах не важно, важен факт съёмки.
     fn snapshot(taken_at: u64) -> ScreenSnapshot {
@@ -315,6 +316,7 @@ mod tests {
             taken_at,
             elapsed: Duration::ZERO,
             monitors: Vec::new(),
+            target: CaptureTarget::Primary,
             active: None,
             windows: Vec::new(),
             ocr: None,

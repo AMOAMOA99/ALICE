@@ -692,13 +692,41 @@ impl ToolExecutor for ScreenSeeTool {
             let platform = shared_platform()?;
             // Один снимок вместо трёх источников порознь: модель видит, что
             // получено, чем и за сколько, и что не удалось.
+            let elements = truthy(&map, "elements");
+            // Окно и область снимаются только по просьбе: обход окон на
+            // каждый взгляд ни к чему, а цена распознавания зависит от
+            // площади — «посмотреть на окно» дешевле, чем на весь стол.
+            let target = if map.contains_key("window") || map.contains_key("region") {
+                let chosen = capture_target(
+                    &map,
+                    || platform.windows().list().map_err(|error| error.to_string()),
+                    || {
+                        platform
+                            .windows()
+                            .active()
+                            .ok()
+                            .flatten()
+                            .map(|window| window.id)
+                    },
+                );
+                match chosen {
+                    Ok(target) => target,
+                    // Просили одно окно — снимать весь экран молча нельзя:
+                    // это выглядело бы как выполненная просьба.
+                    Err(reason) => return Err(OperationResult::failure(reason.clone(), reason)),
+                }
+            } else {
+                CaptureTarget::Primary
+            };
             let limits = SnapshotLimits {
-                elements: truthy(&map, "elements"),
+                elements,
+                target,
                 ..SnapshotLimits::default()
             };
             // Готовый снимок кольца годится, только если в нём есть всё, что
-            // просили: дерево UIA кольцо не снимает.
-            if !limits.elements {
+            // просили: дерево UIA кольцо не снимает, а снимает оно всегда весь
+            // экран — окно или область из кольца не взять.
+            if !limits.elements && limits.target == CaptureTarget::Primary {
                 let ring = ensure_ring(&ring, &cache, &platform);
                 if let Some(snapshot) = ring.await_fresh(RING_WAIT) {
                     return Ok(OperationResult::success(snapshot.describe()));
@@ -721,9 +749,11 @@ impl ContractedTool for ScreenSeeTool {
     fn contract(&self) -> ToolContract {
         contract(
             Self::NAME,
-            "посмотреть, что сейчас на экране: текст, окна, мониторы; 'elements' добавит дерево UIA",
-            "снимок: время, мониторы, распознанный текст, перечень окон и отчёт по источникам",
-            &[("elements", false)],
+            "посмотреть, что сейчас на экране: текст, окна, мониторы; 'elements' добавит дерево UIA, \
+             'window' снимет только окно (по части заголовка или 'active'), 'region' — область \
+             'x,y,width,height'",
+            "снимок: время, что снято, мониторы, распознанный текст, перечень окон и отчёт по источникам",
+            &[("elements", false), ("window", false), ("region", false)],
             &["screen.capture"],
             RiskLevel::Low,
             true,
@@ -731,8 +761,105 @@ impl ContractedTool for ScreenSeeTool {
     }
 
     fn describe_action(&self, _args: &str) -> String {
-        "БУДЕТ снят экран и распознан текст".to_string()
+        "БУДЕТ снят экран (или запрошенное окно) и распознан текст".to_string()
     }
+}
+
+/// Что снимать: экран, окно или область.
+///
+/// Решение отделено от платформы, чтобы «какое из двух окон» можно было
+/// проверить без живой машины: неоднозначность — это правило, а не вызов.
+///
+/// Ошибка здесь — не повод молча снять весь экран: человек (и модель) просили
+/// одно окно, и полноэкранный снимок выглядел бы как выполненная просьба.
+fn capture_target(
+    args: &Map<String, Value>,
+    windows: impl FnOnce() -> Result<Vec<ixi_platform::WindowInfo>, String>,
+    active: impl FnOnce() -> Option<u64>,
+) -> Result<CaptureTarget, String> {
+    let window_raw = args.get("window");
+    let region_raw = args.get("region");
+    let window = window_raw
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|query| !query.is_empty());
+    let region = region_raw
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+    // Ключ есть, а значения нет — это ошибка вызова, а не просьба снять весь
+    // экран: модель просила окно и должна узнать, что просьба не понята.
+    if window_raw.is_some() && window.is_none() {
+        return Err("«window» — это часть заголовка окна или 'active'".to_string());
+    }
+    if region_raw.is_some() && region.is_none() {
+        return Err("«region» — это область «x,y,width,height»".to_string());
+    }
+
+    match (window, region) {
+        (Some(_), Some(_)) => Err("выберите одно: 'window' или 'region'".to_string()),
+        (None, Some(text)) => {
+            let (x, y, width, height) = parse_region(text)?;
+            Ok(CaptureTarget::Region {
+                x,
+                y,
+                width,
+                height,
+            })
+        }
+        (None, None) => Ok(CaptureTarget::Primary),
+        (Some(query), None) if query.eq_ignore_ascii_case("active") || query == "активное" => {
+            active().map(CaptureTarget::Window).ok_or_else(|| {
+                "активного окна нет: снимите экран целиком или назовите заголовок".to_string()
+            })
+        }
+        (Some(query), None) => {
+            let list = windows()?;
+            let wanted = query.to_lowercase();
+            let hits: Vec<&ixi_platform::WindowInfo> = list
+                .iter()
+                .filter(|window| window.visible && window.title.to_lowercase().contains(&wanted))
+                .collect();
+            match hits.as_slice() {
+                [] => Err(format!(
+                    "окно «{query}» не найдено: назовите часть заголовка или снимите экран целиком"
+                )),
+                [one] => Ok(CaptureTarget::Window(one.id)),
+                many => {
+                    let titles: Vec<&str> = many.iter().take(3).map(|w| w.title.as_str()).collect();
+                    Err(format!(
+                        "под «{query}» подходит окон: {}; уточните заголовок. Например: {}",
+                        many.len(),
+                        titles.join("; ")
+                    ))
+                }
+            }
+        }
+    }
+}
+
+/// Разобрать область «x,y,width,height» в физических пикселях.
+fn parse_region(text: &str) -> Result<(i32, i32, u32, u32), String> {
+    let parts: Vec<&str> = text.split(',').map(str::trim).collect();
+    if parts.len() != 4 {
+        return Err(format!(
+            "область задаётся как x,y,width,height, а не «{text}»"
+        ));
+    }
+    let numbers: Vec<i64> = parts
+        .iter()
+        .map(|part| part.parse::<i64>())
+        .collect::<Result<_, _>>()
+        .map_err(|_| format!("в области «{text}» не четыре числа"))?;
+    let (x, y, width, height) = (numbers[0], numbers[1], numbers[2], numbers[3]);
+    if width <= 0 || height <= 0 {
+        return Err("ширина и высота области должны быть больше нуля".to_string());
+    }
+    let x = i32::try_from(x).map_err(|_| "левый край вне допустимых значений".to_string())?;
+    let y = i32::try_from(y).map_err(|_| "верхний край вне допустимых значений".to_string())?;
+    let width = u32::try_from(width).map_err(|_| "ширина вне допустимых значений".to_string())?;
+    let height = u32::try_from(height).map_err(|_| "высота вне допустимых значений".to_string())?;
+    Ok((x, y, width, height))
 }
 
 // ─── 2. поиск элемента на экране ───────────────────────────────────────────
@@ -1598,5 +1725,195 @@ mod tests {
         .await;
         bounded.expect("верхняя граница времени");
         assert!(started.elapsed() < LIMIT);
+    }
+
+    // ─── что снимать: экран, окно или область ──────────────────────────────
+
+    fn some_window(id: u64, title: &str) -> ixi_platform::WindowInfo {
+        ixi_platform::WindowInfo {
+            id,
+            title: title.to_string(),
+            process_id: None,
+            visible: true,
+            active: false,
+        }
+    }
+
+    fn with(pairs: &[(&str, Value)]) -> Map<String, Value> {
+        let mut map = Map::new();
+        for (key, value) in pairs {
+            map.insert((*key).to_string(), value.clone());
+        }
+        map
+    }
+
+    fn words(pairs: &[(&str, &str)]) -> Map<String, Value> {
+        let owned: Vec<(&str, Value)> = pairs
+            .iter()
+            .map(|(key, value)| (*key, Value::String((*value).to_string())))
+            .collect();
+        with(&owned)
+    }
+
+    /// Обычный взгляд — весь экран, и список окон для него не нужен.
+    #[test]
+    fn a_plain_look_captures_the_screen() {
+        let target = capture_target(
+            &words(&[]),
+            || panic!("список окон не нужен"),
+            || panic!("активное окно не нужно"),
+        )
+        .expect("экран");
+        assert_eq!(target, CaptureTarget::Primary);
+    }
+
+    /// Окно находится по части заголовка, без точного совпадения и без учёта
+    /// регистра: человек не помнит заголовок дословно.
+    #[test]
+    fn a_named_window_is_captured_by_part_of_its_title() {
+        let target = capture_target(
+            &words(&[("window", "блокнот")]),
+            || {
+                Ok(vec![
+                    some_window(3, "Проводник"),
+                    some_window(7, "Безымянный — Блокнот"),
+                ])
+            },
+            || None,
+        )
+        .expect("окно найдено");
+        assert_eq!(target, CaptureTarget::Window(7));
+    }
+
+    /// Два окна под один запрос — это вопрос, а не выбор за человека.
+    #[test]
+    fn an_ambiguous_title_asks_to_narrow_it() {
+        let error = capture_target(
+            &words(&[("window", "chrome")]),
+            || {
+                Ok(vec![
+                    some_window(1, "Chrome — почта"),
+                    some_window(2, "Chrome — новости"),
+                ])
+            },
+            || None,
+        )
+        .expect_err("два окна");
+        assert!(error.contains("уточните"), "непонятно: {error}");
+        assert!(error.contains("2"), "число не названо: {error}");
+    }
+
+    /// Ненайденное окно называется окном, а не молчаливым снимком экрана.
+    #[test]
+    fn a_window_that_is_not_there_is_named() {
+        let error = capture_target(
+            &words(&[("window", "калькулятор")]),
+            || Ok(vec![some_window(1, "Блокнот")]),
+            || None,
+        )
+        .expect_err("окна нет");
+        assert!(error.contains("не найдено"), "непонятно: {error}");
+    }
+
+    /// Скрытое окно — не цель: его не видно, и снимать его незачем.
+    #[test]
+    fn a_hidden_window_is_not_a_target() {
+        let mut hidden = some_window(5, "Блокнот");
+        hidden.visible = false;
+        let error = capture_target(
+            &words(&[("window", "блокнот")]),
+            || Ok(vec![hidden]),
+            || None,
+        )
+        .expect_err("окно скрыто");
+        assert!(error.contains("не найдено"), "непонятно: {error}");
+    }
+
+    /// «Активное окно» — то, в котором человек работает прямо сейчас.
+    #[test]
+    fn the_active_window_is_captured_when_asked() {
+        let target = capture_target(
+            &words(&[("window", "active")]),
+            || Ok(vec![some_window(1, "Блокнот")]),
+            || Some(9),
+        )
+        .expect("активное окно");
+        assert_eq!(target, CaptureTarget::Window(9));
+    }
+
+    /// Активного окна может не быть — тогда честная ошибка, а не весь экран.
+    #[test]
+    fn no_active_window_is_said_out_loud() {
+        let error = capture_target(&words(&[("window", "active")]), || Ok(Vec::new()), || None)
+            .expect_err("активного нет");
+        assert!(error.contains("активного окна нет"), "непонятно: {error}");
+    }
+
+    /// Область задаётся четырьмя числами в физических пикселях.
+    #[test]
+    fn a_region_is_captured_in_pixels() {
+        let target = capture_target(
+            &words(&[("region", "100, 50, 800, 600")]),
+            || panic!("список окон не нужен"),
+            || panic!("активное окно не нужно"),
+        )
+        .expect("область");
+        assert_eq!(
+            target,
+            CaptureTarget::Region {
+                x: 100,
+                y: 50,
+                width: 800,
+                height: 600
+            }
+        );
+    }
+
+    /// Не четыре числа — ошибка с форматом, а не «снимем как поняли».
+    #[test]
+    fn a_region_that_is_not_four_numbers_is_refused() {
+        let error = capture_target(
+            &words(&[("region", "100,50,800")]),
+            || Ok(Vec::new()),
+            || None,
+        )
+        .expect_err("три числа");
+        assert!(error.contains("x,y,width,height"), "непонятно: {error}");
+    }
+
+    /// Область без площади — не область.
+    #[test]
+    fn a_region_without_area_is_refused() {
+        let error = capture_target(
+            &words(&[("region", "10,10,0,100")]),
+            || Ok(Vec::new()),
+            || None,
+        )
+        .expect_err("нулевая ширина");
+        assert!(error.contains("больше нуля"), "непонятно: {error}");
+    }
+
+    /// Две цели сразу — неоднозначность, которую нельзя разрешить за модель.
+    #[test]
+    fn two_targets_at_once_are_refused() {
+        let error = capture_target(
+            &words(&[("window", "блокнот"), ("region", "0,0,100,100")]),
+            || Ok(vec![some_window(1, "Блокнот")]),
+            || None,
+        )
+        .expect_err("две цели");
+        assert!(error.contains("выберите одно"), "непонятно: {error}");
+    }
+
+    /// Ключ без значения — ошибка вызова: просили окно, значит окно.
+    #[test]
+    fn a_key_without_a_value_is_not_a_silent_full_screen() {
+        let error = capture_target(
+            &with(&[("window", Value::Bool(true))]),
+            || Ok(Vec::new()),
+            || None,
+        )
+        .expect_err("значение не строка");
+        assert!(error.contains("заголовка окна"), "непонятно: {error}");
     }
 }

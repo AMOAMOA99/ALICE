@@ -4,11 +4,16 @@
 //! cargo run -p ixi-autonomy --example snapshot_probe
 //! cargo run -p ixi-autonomy --example snapshot_probe -- --elements
 //! cargo run -p ixi-autonomy --example snapshot_probe -- --iterations 20 --json
+//! cargo run -p ixi-autonomy --example snapshot_probe -- --window "блокнот"
+//! cargo run -p ixi-autonomy --example snapshot_probe -- --region 0,0,1280,720
 //! ```
 //!
 //! `--elements` добавляет дерево UIA (отдельный процесс, заметное время).
 //! `--iterations N` повторяет снимок и печатает p50/p95 по всему снимку и по
 //! каждому источнику. `--json` печатает машинночитаемый результат.
+//! `--window` снимает только окно (по части заголовка), `--region` — область
+//! `x,y,width,height`: цена распознавания зависит от площади, и без этих двух
+//! флагов её нельзя измерить, не меняя поведение `screen.see`.
 //! Проба ничего не меняет: только читает.
 
 #![allow(clippy::expect_used)]
@@ -16,7 +21,7 @@
 use std::collections::BTreeMap;
 
 use ixi_autonomy::{OcrCache, ScreenSnapshot, SnapshotLimits, Source};
-use ixi_platform::Platform;
+use ixi_platform::{CaptureTarget, Platform};
 use serde_json::{json, Map};
 
 fn source_key(source: Source) -> &'static str {
@@ -55,6 +60,43 @@ fn argument(name: &str) -> Option<String> {
     arguments.next()
 }
 
+/// Что снимать в этой пробе.
+///
+/// Ошибка в аргументе не отменяет замер: печатается причина, и снимается
+/// экран целиком — проба должна мерить, а не спорить.
+fn target(platform: &Platform) -> CaptureTarget {
+    if let Some(text) = argument("--region") {
+        let numbers: Vec<i64> = text
+            .split(',')
+            .filter_map(|part| part.trim().parse::<i64>().ok())
+            .collect();
+        if numbers.len() == 4 && numbers[2] > 0 && numbers[3] > 0 {
+            return CaptureTarget::Region {
+                x: numbers[0] as i32,
+                y: numbers[1] as i32,
+                width: numbers[2] as u32,
+                height: numbers[3] as u32,
+            };
+        }
+        eprintln!("--region ждёт x,y,width,height — снимаю экран целиком");
+    }
+    if let Some(query) = argument("--window") {
+        let wanted = query.to_lowercase();
+        let list = platform.windows().list().unwrap_or_default();
+        match list
+            .iter()
+            .find(|window| window.visible && window.title.to_lowercase().contains(&wanted))
+        {
+            Some(window) => {
+                println!("окно: «{}»", window.title);
+                return CaptureTarget::Window(window.id);
+            }
+            None => eprintln!("окно «{query}» не найдено — снимаю экран целиком"),
+        }
+    }
+    CaptureTarget::Primary
+}
+
 fn main() {
     let platform = Platform::current().expect("платформа");
     let elements = std::env::args().any(|argument| argument == "--elements");
@@ -63,8 +105,10 @@ fn main() {
         .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or(1)
         .clamp(1, 200);
+    let target = target(&platform);
     let limits = SnapshotLimits {
         elements,
+        target,
         ..SnapshotLimits::default()
     };
 
@@ -148,6 +192,7 @@ fn main() {
     let output = json!({
         "iterations": iterations,
         "elements": elements,
+        "target": format!("{:?}", limits.target),
         "total_ms": {
             "p50_ms": round(percentile(total.clone(), 0.50)),
             "p95_ms": round(percentile(total.clone(), 0.95)),
