@@ -47,5 +47,5 @@ pub use verify::{
     verify_with_retry, wait_for_change, wait_for_content_promise, Changes, Observation,
     PromiseVerdict, RetriedVerification, Verification, VerifyRetryConfig,
 };
-pub use web::{search, Browser, DocumentPage, Documents, WebError};
-pub use web_tools::WebReadTool;
+pub use web::{search, Browser, DocumentPage, Documents, SearchHit, WebError};
+pub use web_tools::{WebReadTool, WebSearchTool};

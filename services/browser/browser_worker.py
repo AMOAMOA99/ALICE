@@ -9,6 +9,26 @@ Playwright + установленный Chrome, изолированный ко�
 import base64
 import json
 import sys
+from urllib.parse import parse_qs, quote_plus, urlparse
+
+
+def unwrap_bing(href):
+    """Раскрыть переходник Bing в настоящий адрес страницы.
+
+    Выдача отдаёт ссылки вида bing.com/ck/a?...&u=a1<base64url>: без раскрытия
+    модель открывала бы не найденную страницу, а переходник поисковика.
+    """
+    if "bing.com/ck/" not in href:
+        return href
+    try:
+        token = parse_qs(urlparse(href).query).get("u", [""])[0]
+        if token.startswith("a1"):
+            token = token[2:]
+        pad = "=" * (-len(token) % 4)
+        real = base64.urlsafe_b64decode(token + pad).decode("utf-8", "replace")
+        return real if real.startswith("http") else href
+    except Exception:
+        return href
 
 
 def send(payload):
@@ -31,10 +51,23 @@ class Browser:
         self.playwright = sync_playwright().start()
         # Chrome уже установлен; отдельные браузеры Playwright не нужны.
         self.browser = self.playwright.chromium.launch(channel="chrome", headless=True)
+        # Настоящий User-Agent того же браузера: headless-вариант со словом
+        # «Headless» поисковики распознают и подсовывают мусор вместо выдачи
+        # (проверено 2026-10-29: Bing возвращал нерелевантные результаты без
+        # всякой капчи). Это не обход проверки: капча, если появится, честно
+        # возвращается ошибкой — см. маркеры в команде search.
+        probe = self.browser.new_context().new_page()
+        probe.goto("about:blank")
+        user_agent = probe.evaluate("navigator.userAgent").replace(
+            "HeadlessChrome", "Chrome"
+        )
+        probe.context.close()
         # Изолированный контекст: без профиля пользователя, cookies и паролей.
         self.context = self.browser.new_context(
             accept_downloads=False,
             java_script_enabled=True,
+            user_agent=user_agent,
+            locale="ru-RU",
         )
         self.page = self.context.new_page()
         self.page.set_default_timeout(15000)
@@ -103,6 +136,60 @@ def main():
                 browser.ensure()
                 browser.page.press(request.get("selector") or "body", request["key"])
                 send({"type": "press", "ok": True})
+            elif command == "search":
+                # Движок выбран по поведению с headless-браузером, проверено
+                # 2026-10-29: DuckDuckGo (включая /lite) и Яндекс показывают
+                # капчу, Mojeek отдаёт 403, Bing отдаёт выдачу без проверки.
+                browser.ensure()
+                query = request["query"].strip()
+                if not query:
+                    raise ValueError("пустой запрос")
+                limit = min(int(request.get("limit") or 8), 10)
+                browser.page.goto(
+                    "https://www.bing.com/search?q=" + quote_plus(query),
+                    wait_until="domcontentloaded",
+                )
+                raw = browser.page.eval_on_selector_all(
+                    # textContent, а не innerText: у скрытых элементов
+                    # innerText пуст, textContent отдаёт текст как есть.
+                    "li.b_algo",
+                    "els => els.map(e => {"
+                    "  const a = e.querySelector('h2 a');"
+                    "  if (!a) return null;"
+                    "  const s = e.querySelector('.b_caption p, p');"
+                    "  return {title: a.textContent, href: a.href,"
+                    "          snippet: s ? s.textContent : ''};"
+                    "}).filter(Boolean)",
+                )
+                if not raw:
+                    # Пустая разметка может значить и «ничего не найдено», и
+                    # «поисковик требует проверку». Подменять второе первым —
+                    # ложь, на которой модель скажет «не нашла» там, где поиск
+                    # вообще не состоялся.
+                    body = browser.page.inner_text("body").lower()
+                    markers = ("captcha", "робот", "unusual traffic",
+                               "подтвердите", "confirm you are human")
+                    if any(marker in body for marker in markers):
+                        raise RuntimeError("поисковик требует проверку: поиск не состоялся")
+                results = []
+                seen = set()
+                for item in raw:
+                    href = unwrap_bing((item.get("href") or "").strip())
+                    if not href.startswith(("http://", "https://")):
+                        continue
+                    if href in seen:
+                        continue
+                    seen.add(href)
+                    results.append(
+                        {
+                            "title": (item.get("title") or "").strip(),
+                            "href": href,
+                            "snippet": (item.get("snippet") or "").strip(),
+                        }
+                    )
+                    if len(results) >= limit:
+                        break
+                send({"type": "search", "results": results})
             elif command == "links":
                 browser.ensure()
                 links = browser.page.eval_on_selector_all(

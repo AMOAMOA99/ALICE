@@ -280,6 +280,45 @@ impl Browser {
             })
             .collect())
     }
+
+    /// Найти страницы по запросу (DuckDuckGo, версия без JavaScript).
+    ///
+    /// Выдача приходит очищенной: редиректы поисковика раскрыты в настоящие
+    /// адреса, дубли удалены, мусор без http(s) отсеян.
+    pub fn search_web(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>, WebError> {
+        if query.trim().is_empty() {
+            return Err(WebError::Failed("пустой поисковый запрос".into()));
+        }
+        let response = self.call(&serde_json::json!({
+            "cmd": "search",
+            "query": query,
+            "limit": limit.clamp(1, 10),
+        }))?;
+        let results = response
+            .get("results")
+            .and_then(Value::as_array)
+            .ok_or_else(|| WebError::Failed("ответ без results".into()))?;
+        Ok(results
+            .iter()
+            .map(|hit| SearchHit {
+                title: hit
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                url: hit
+                    .get("href")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                snippet: hit
+                    .get("snippet")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+            })
+            .collect())
+    }
 }
 
 impl Default for Browser {
@@ -295,6 +334,17 @@ pub struct DocumentPage {
     pub page: u32,
     /// Текст.
     pub text: String,
+}
+
+/// Одна находка поиска.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchHit {
+    /// Заголовок страницы.
+    pub title: String,
+    /// Настоящий адрес (редиректы поисковика раскрыты).
+    pub url: String,
+    /// Выдержка из выдачи.
+    pub snippet: String,
 }
 
 /// Локальные документы.

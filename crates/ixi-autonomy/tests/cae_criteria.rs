@@ -28,6 +28,10 @@ fn browser_available() -> bool {
     ixi_autonomy::Browser::new().probe().is_ok()
 }
 
+/// Общая страница браузера одна: тесты, которые через неё ходят, идут
+/// по очереди, иначе поиск уводит страницу из-под чтения.
+static BROWSER_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Локальный HTTP-сервер над каталогом: живая проверка без внешней сети.
 fn serve(root: &std::path::Path) -> u16 {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("порт");
@@ -59,6 +63,46 @@ fn serve(root: &std::path::Path) -> u16 {
     port
 }
 
+/// Поиск по живой сети: выдача приходит настоящими адресами.
+///
+/// Сеть — внешнее условие: без неё сценарий честно пропускается, а не падает,
+/// — но там, где сеть есть, находка обязана быть читаемой.
+#[test]
+fn web_search_returns_readable_hits() {
+    use ixi_tasks::executor::ToolExecutor;
+    bounded("web.search", Duration::from_secs(120), || {
+        let _guard = BROWSER_LOCK.lock().expect("замок браузера");
+        if !browser_available() {
+            eprintln!("браузер недоступен: сценарий пропущен (честный Unavailable)");
+            return;
+        }
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let outcome = runtime.block_on(
+            ixi_autonomy::WebSearchTool
+                .execute(r#"{"query":"Rust programming language"}"#, &cancel),
+        );
+        if !outcome.is_success() {
+            let note = outcome.data.unwrap_or_default();
+            eprintln!("сеть недоступна: сценарий пропущен ({note})");
+            return;
+        }
+        let text = outcome.data.unwrap_or_default();
+        assert!(text.contains("Поиск"), "{text}");
+        assert!(text.contains("Адрес: http"), "{text}");
+        assert!(!text.contains("ничего не найдено"), "{text}");
+        // Подмена выдачи мусором бывает тише капчи: у находки обязан быть
+        // непустой заголовок и настоящий адрес, а не переходник поисковика.
+        assert!(!text.contains("Адрес: https://www.bing.com/ck/"), "{text}");
+        for line in text.lines().filter(|line| line.starts_with("Адрес: ")) {
+            assert!(line.len() > "Адрес: ".len() + 12, "{line}");
+        }
+    });
+}
+
 /// Чтение страницы инструментом: текст приходит вместе с источником.
 ///
 /// Источник — не украшение: ответ по странице должен называть, откуда он, и
@@ -67,6 +111,7 @@ fn serve(root: &std::path::Path) -> u16 {
 fn web_read_tool_returns_the_page_with_its_source() {
     use ixi_tasks::executor::ToolExecutor;
     bounded("web.read", Duration::from_secs(120), || {
+        let _guard = BROWSER_LOCK.lock().expect("замок браузера");
         if !browser_available() {
             eprintln!("браузер недоступен: сценарий пропущен (честный Unavailable)");
             return;

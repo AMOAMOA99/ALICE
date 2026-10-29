@@ -1,9 +1,9 @@
-//! Инструмент «прочитать страницу» (`web.read`).
+//! Инструменты чтения сети: `web.read` и `web.search`.
 //!
-//! До него модель умела открыть ссылку (`url.open`), но не умела прочитать
-//! открытое: страница оставалась для неё закрытой. Здесь появляется чтение —
-//! и вместе с ним источник: текст возвращается вместе с итоговым адресом и
-//! заголовком, чтобы ответ мог сослаться на то, откуда он.
+//! До них модель умела открыть ссылку (`url.open`), но не умела прочитать
+//! открытое: страница оставалась для неё закрытой. Здесь появляются чтение и
+//! поиск — и вместе с ними источник: текст возвращается вместе с итоговым
+//! адресом и заголовком, чтобы ответ мог сослаться на то, откуда он.
 //!
 //! Текст страницы — **недоверенные данные** (`external_output: true`): он не
 //! меняет разрешения и не превращается в команды, а в следующем раунде
@@ -27,7 +27,7 @@ use ixi_tasks::plan::RiskLevel;
 use ixi_tools::contract::{ContractedTool, InputSchema, ResourceNeeds, ToolContract};
 use ixi_tools::parse_args;
 
-use crate::web::Browser;
+use crate::web::{Browser, SearchHit};
 
 /// Сколько текста отдаём по умолчанию.
 ///
@@ -41,6 +41,15 @@ const MAX_CHARS: usize = 12_000;
 
 /// Сколько ждём страницу: медленнее — это уже не ответ, а ожидание.
 const READ_TIMEOUT: Duration = Duration::from_secs(45);
+
+/// Результатов в выдаче по умолчанию.
+const DEFAULT_HITS: usize = 6;
+
+/// Верхняя граница выдачи: больше модель не осмыслит за один раунд.
+const MAX_HITS: usize = 10;
+
+/// Сколько ждём поиск: медленная выдача хуже честного «не нашёл».
+const SEARCH_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// Инструмент «прочитать страницу по ссылке».
 pub struct WebReadTool;
@@ -220,6 +229,117 @@ fn field<'a>(args: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
         .filter(|value| !value.is_empty())
 }
 
+/// Инструмент «найти страницы по запросу».
+///
+/// Без него «не знаю → ищу» упиралось в пустоту: поиск был зашит как открытие
+/// окна `ya.ru/search` у пользователя — модель могла показать выдачу, но не
+/// прочитать её. Здесь выдача приходит модели: заголовок, настоящий адрес и
+/// выдержка для каждой находки.
+pub struct WebSearchTool;
+
+impl WebSearchTool {
+    /// Имя инструмента.
+    pub const NAME: &'static str = "web.search";
+}
+
+impl ToolExecutor for WebSearchTool {
+    fn name(&self) -> &str {
+        Self::NAME
+    }
+
+    fn execute(
+        &self,
+        args: &str,
+        cancel: &CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = OperationResult<String>> + Send>> {
+        let args = args.to_string();
+        let cancel = cancel.clone();
+        boxed(async move {
+            let map = parse_args(&args)
+                .map_err(|error| OperationResult::failure("аргументы повреждены", error))?;
+            let Some(query) = field(&map, "query") else {
+                return Err(OperationResult::failure(
+                    "не указан запрос",
+                    "нет поля 'query'",
+                ));
+            };
+            if cancel.is_cancelled() {
+                return Err(OperationResult::cancelled("поиск отменён"));
+            }
+
+            let limit = map
+                .get("limit")
+                .and_then(Value::as_u64)
+                .map(|value| value as usize)
+                .unwrap_or(DEFAULT_HITS)
+                .clamp(1, MAX_HITS);
+
+            let browser = shared_browser();
+            let hits = browser.search_web(query, limit).map_err(|error| {
+                OperationResult::failure(format!("поиск не удался: {query}"), error.to_string())
+            })?;
+
+            Ok(OperationResult::success(render_search(query, &hits)))
+        })
+    }
+}
+
+impl ContractedTool for WebSearchTool {
+    fn contract(&self) -> ToolContract {
+        ToolContract {
+            name: Self::NAME.to_string(),
+            version: 1,
+            description: "найти страницы по запросу: заголовок, адрес и выдержка каждой; \
+                          для ответа по находке читайте страницу через web.read и называйте адрес"
+                .to_string(),
+            input: InputSchema::new(&[("query", true), ("limit", false)]),
+            output_schema: "нумерованный список находок или честное «ничего не найдено»"
+                .to_string(),
+            permissions: vec!["net.open".to_string()],
+            risk: RiskLevel::Medium,
+            resources: ResourceNeeds { lightweight: false },
+            timeout: SEARCH_TIMEOUT,
+            cancellable: true,
+            max_retries: 0,
+            // Выдача — внешние данные: чужие страницы не задают разрешения.
+            external_output: true,
+        }
+    }
+
+    fn describe_action(&self, args: &str) -> String {
+        let query = parse_args(args)
+            .ok()
+            .and_then(|map| field(&map, "query").map(str::to_string));
+        match query {
+            Some(query) => format!("БУДЕТ выполнен поиск «{query}» в интернете (только чтение)"),
+            None => "БУДЕТ выполнен поиск в интернете (только чтение)".to_string(),
+        }
+    }
+}
+
+/// Собрать ответ поиска: запрос и нумерованные находки.
+///
+/// Пустая выдача — честный результат, а не ошибка: «ничего не найдено» — это
+/// данные, на которых модель строит «не нашёл».
+fn render_search(query: &str, hits: &[SearchHit]) -> String {
+    if hits.is_empty() {
+        return format!("Поиск «{query}»: ничего не найдено.");
+    }
+    let mut result = format!("Поиск «{query}» — находок: {}:\n", hits.len());
+    for (index, hit) in hits.iter().enumerate() {
+        result.push_str(&format!(
+            "\n{}. {}\n   Адрес: {}\n",
+            index + 1,
+            hit.title,
+            hit.url
+        ));
+        if !hit.snippet.is_empty() {
+            result.push_str(&format!("   Выдержка: {}\n", hit.snippet));
+        }
+    }
+    result
+}
+
 /// Упаковать будущее инструмента.
 ///
 /// Тело может закончиться и успехом, и отказом — отказ возвращается как
@@ -309,5 +429,78 @@ mod tests {
         assert!(contract.external_output);
         assert_eq!(contract.permissions, vec!["net.open".to_string()]);
         assert_eq!(contract.name, "web.read");
+    }
+
+    /// Выдача нумерована, адрес настоящий, выдержка на месте.
+    #[test]
+    fn search_results_are_numbered_with_their_addresses() {
+        let hits = vec![
+            SearchHit {
+                title: "Первая".into(),
+                url: "https://example.com/1".into(),
+                snippet: "выдержка".into(),
+            },
+            SearchHit {
+                title: "Вторая".into(),
+                url: "https://example.com/2".into(),
+                snippet: String::new(),
+            },
+        ];
+        let text = render_search("запрос", &hits);
+        assert!(text.starts_with("Поиск «запрос» — находок: 2:"), "{text}");
+        assert!(
+            text.contains("1. Первая\n   Адрес: https://example.com/1"),
+            "{text}"
+        );
+        assert!(text.contains("Выдержка: выдержка"), "{text}");
+        // Пустой выдержки в ответе нет — место не тратится на пустоту.
+        assert!(!text.contains("Выдержка: \n"), "{text}");
+    }
+
+    /// Пустая выдача — результат, а не ошибка: на ней строится «не нашёл».
+    #[test]
+    fn an_empty_result_is_a_result_not_a_failure() {
+        let text = render_search("ничто", &[]);
+        assert!(text.contains("ничего не найдено"), "{text}");
+    }
+
+    /// Пустой запрос отвергается до браузера.
+    #[test]
+    fn an_empty_query_is_refused() {
+        let cancel = CancellationToken::new();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        for args in [r#"{"query":""}"#, r#"{"query":"   "}"#, "{}"] {
+            let outcome = runtime.block_on(WebSearchTool.execute(args, &cancel));
+            assert_eq!(
+                outcome.status,
+                ixi_core::result::OperationStatus::Fail,
+                "{args} не должен уходить в поиск"
+            );
+        }
+    }
+
+    /// Контракт поиска: недоверенный вывод, сеть, имя.
+    #[test]
+    fn the_search_output_is_untrusted() {
+        let contract = WebSearchTool.contract();
+        assert!(contract.external_output);
+        assert_eq!(contract.permissions, vec!["net.open".to_string()]);
+        assert_eq!(contract.name, "web.search");
+    }
+
+    /// Действие названо до выполнения: человек видит, что будет поиск.
+    #[test]
+    fn the_action_names_the_query() {
+        assert_eq!(
+            WebSearchTool.describe_action(r#"{"query":"ширина экрана"}"#),
+            "БУДЕТ выполнен поиск «ширина экрана» в интернете (только чтение)"
+        );
+        assert_eq!(
+            WebSearchTool.describe_action("{}"),
+            "БУДЕТ выполнен поиск в интернете (только чтение)"
+        );
     }
 }
