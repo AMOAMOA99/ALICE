@@ -11,7 +11,7 @@
 /// Версия схемы контракта (совпадает с `ixi_contract::SCHEMA_VERSION`).
 export const SCHEMA_VERSION = 1;
 
-/// Имена команд, разрешённых к вызову из renderer (61 команд).
+/// Имена команд, разрешённых к вызову из renderer (63 команд).
 export const COMMANDS: ReadonlySet<string> = new Set([
   "system_state",
   "telemetry",
@@ -19,6 +19,8 @@ export const COMMANDS: ReadonlySet<string> = new Set([
   "journal_recent",
   "journal_chain",
   "tasks",
+  "health",
+  "health_fix",
   "send_command",
   "synthesize_speech",
   "transcribe_audio",
@@ -86,6 +88,9 @@ export const COMMAND_ARG_TYPES: CommandArgTypes = {
     limit: "number",
   },
   journal_chain: {
+    id: "string",
+  },
+  health_fix: {
     id: "string",
   },
   send_command: {
@@ -222,6 +227,7 @@ export const COMMAND_ARG_TYPES: CommandArgTypes = {
 /// Обязательные аргументы команды: имя → список имён.
 export const REQUIRED_ARGS: Readonly<Record<string, readonly string[]>> = {
   journal_chain: ["id"],
+  health_fix: ["id"],
   send_command: ["text"],
   synthesize_speech: ["text"],
   transcribe_audio: ["pcm"],
@@ -251,6 +257,7 @@ export const REQUIRED_ARGS: Readonly<Record<string, readonly string[]>> = {
 
 /// Команды, которые меняют состояние и потому требуют подтверждения.
 export const MUTATING_COMMANDS: ReadonlySet<string> = new Set([
+  "health_fix",
   "set_voice_setting",
   "memory_remember",
   "memory_forget",

@@ -60,6 +60,8 @@ pub async fn dispatch(desktop: &Arc<Desktop>, command: &str, args: Value) -> Res
         "journal_recent" => to_json(journal_recent(desktop, opt(&args, "limit")?)?),
         "journal_chain" => to_json(journal_chain(desktop, arg(&args, "id")?)?),
         "tasks" => to_json(tasks(desktop).await?),
+        "health" => to_json(health(desktop)),
+        "health_fix" => to_json(health_fix(desktop, arg(&args, "id")?)?),
         "send_command" => to_json(
             send_command(
                 desktop,

@@ -712,6 +712,44 @@ export interface Transcription {
 }
 
 /**
+ * Вердикт компонента. Имена — те же, что у `ixi_fault::HealthVerdict::as_str`:
+ * интерфейс не заводит свои, иначе одно и то же состояние называлось бы по-разному
+ * в ядре и в панели.
+ */
+export type HealthVerdict = "ok" | "degraded" | "failed" | "missing";
+
+/** Одна строка панели состояния. */
+export interface ComponentHealth {
+  id: string;
+  name: string;
+  verdict: HealthVerdict;
+  /** Что именно видно: модель, число записей, текст ошибки. */
+  detail: string;
+  /** Что сделать руками; `null` — делать ничего не нужно. */
+  fix: string | null;
+  /** Действие, которое ядро выполнит по кнопке «исправить». */
+  action: string | null;
+}
+
+/** Сводка по компонентам. */
+export interface HealthState {
+  /** Худший вердикт по всем компонентам. */
+  verdict: HealthVerdict;
+  /** Сколько компонентов в порядке. */
+  ok: number;
+  /** Сколько всего проверено. */
+  total: number;
+  components: ComponentHealth[];
+}
+
+/** Что ядро сделало по кнопке «исправить». */
+export interface HealthFixResult {
+  id: string;
+  /** Что произошло — человеку, а не в журнал. */
+  note: string;
+}
+
+/**
  * Ответ потокового распознавания на один кусок звука.
  *
  * `ready` — гипотеза созрела, ждать уточнений незачем. `earlyAnswer` —

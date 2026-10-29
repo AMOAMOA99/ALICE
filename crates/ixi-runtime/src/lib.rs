@@ -21,7 +21,9 @@ pub mod runtime;
 pub use agent::{
     agent_request, build_tool_bridge, granted_permissions, run_agent, MAX_ROUNDS, SYSTEM_PROMPT,
 };
-pub use runtime::{memory_path, resources_profile, Answer, Runtime};
+pub use runtime::{
+    ai_readiness, memory_path, resources_profile, AiReadiness, Answer, ModelRetry, Runtime,
+};
 
 /// Подготовить процесс к работе с координатами и захватом экрана.
 ///

@@ -1,4 +1,4 @@
-//! Паритет команд: каждая из 61 команд доступна через процесс ядра.
+//! Паритет команд: каждая из 63 команд доступна через процесс ядра.
 //!
 //! Тест поднимает настоящий `ixi-core-daemon` с изолированным `LOCALAPPDATA`
 //! и проверяет JSON-контракт: те же имена, те же аргументы `camelCase`, те же
@@ -130,10 +130,10 @@ fn array_len(value: &Value) -> usize {
 fn every_command_answers_over_json_rpc() {
     let mut daemon = Daemon::start();
 
-    // Служебный статус: ровно 61 команды.
+    // Служебный статус: ровно 63 команды.
     let status = daemon.ok("core_status", json!({}));
     assert_eq!(status["state"], "ready");
-    assert_eq!(array_len(&status["commands"]), 61);
+    assert_eq!(array_len(&status["commands"]), 63);
     assert_eq!(status["version"], env!("CARGO_PKG_VERSION"));
 
     // Снимки и журналы.
@@ -150,6 +150,18 @@ fn every_command_answers_over_json_rpc() {
     assert!(daemon.ok("events", json!({ "limit": 5 })).is_array());
     assert!(daemon.ok("tasks", json!({}))["items"].is_array());
     assert!(daemon.ok("voice_settings", json!({}))["language"].is_string());
+
+    // Панель состояния: вердикт и компоненты на месте. Кнопка «исправить»
+    // проверяется отказом: неизвестное действие — ошибка, а не «ничего».
+    let health = daemon.ok("health", json!({}));
+    assert!(health["verdict"].is_string());
+    assert!(health["components"].is_array());
+    assert!(health["total"].is_number());
+    let unknown_fix = daemon.err("health_fix", json!({ "id": "reset_everything" }));
+    assert!(
+        unknown_fix.contains("Неизвестное действие"),
+        "ошибка: {unknown_fix}"
+    );
     assert!(daemon
         .ok("sentinel_history", json!({ "limit": 5 }))
         .is_array());

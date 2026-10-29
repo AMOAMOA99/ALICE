@@ -18,6 +18,7 @@ ixi-platform = { path = "../ixi-platform" }
 ixi-voice = { path = "../ixi-voice" }
 ixi-resources = { path = "../ixi-resources" }
 ixi-events = { path = "../ixi-events" }
+ixi-fault = { path = "../ixi-fault" }
 ixi-security = { path = "../ixi-security" }
 ixi-contract = { path = "../ixi-contract" }
 base64 = "0.22"

@@ -12,6 +12,8 @@
         "journal_recent",
         "journal_chain",
         "tasks",
+        "health",
+        "health_fix",
         "send_command",
         "synthesize_speech",
         "transcribe_audio",
@@ -164,6 +166,36 @@
       "group": "system",
       "mutating": false,
       "name": "tasks"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "doc": "Состояние компонентов: что работает, что отвалилось, чего не хватает.",
+      "group": "system",
+      "mutating": false,
+      "name": "health"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "Действие из строки состояния.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "doc": "Действие по кнопке «исправить»: загрузить компоненты ИИ или снять паузу после неудачных запусков модели.",
+      "group": "system",
+      "mutating": true,
+      "name": "health_fix"
     },
     {
       "args": {

@@ -26,6 +26,8 @@ import type {
   LearningSkill,
   Feedback,
   FeedbackVerdict,
+  HealthFixResult,
+  HealthState,
   JournalChainView,
   KnowledgeGraphView,
   KnowledgePath,
@@ -252,6 +254,11 @@ export const bridge = {
   memoryExportJson: (): Promise<string> => call<string>("memory_export_json"),
   mediaNowPlaying: (): Promise<MediaNowPlaying | null> =>
     call<MediaNowPlaying | null>("media_now_playing"),
+  /** Состояние компонентов: что работает, что отвалилось, чего не хватает. */
+  health: (): Promise<HealthState> => call<HealthState>("health"),
+  /** Выполнить действие строки панели состояния (докачать, повторить запуск). */
+  healthFix: (id: string): Promise<HealthFixResult> =>
+    call<HealthFixResult>("health_fix", { id }),
   weather: (): Promise<WeatherState> => call<WeatherState>("weather"),
   /** Проверить наличие новой версии на GitHub. */
   updateCheck: (): Promise<UpdateCheck> => call<UpdateCheck>("update_check"),

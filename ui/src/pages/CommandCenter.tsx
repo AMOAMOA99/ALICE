@@ -42,6 +42,7 @@ import { bridge } from "../lib/bridge";
 import { CommandInput } from "../components/CommandInput";
 import { EventFeed } from "../components/EventFeed";
 import { Gauge } from "../components/Gauge";
+import { HealthPanel } from "../components/HealthPanel";
 import { NeuralCore, type CoreVisual } from "../components/NeuralCore";
 import { Panel, StatusPill } from "../components/Panel";
 import { StatTile } from "../components/StatTile";
@@ -367,6 +368,8 @@ export function CommandCenter({
             </div>
           )}
         </Panel>
+
+        <HealthPanel />
 
         <Panel
           title="Память IXI"

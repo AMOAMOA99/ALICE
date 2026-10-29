@@ -3891,6 +3891,69 @@ html[data-motion="off"] *::after {
   color: var(--faint);
 }
 
+/* ---------- Панель состояния: что работает, что отвалилось ---------- */
+
+.health {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.health__row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 11px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.health__row--err {
+  border-color: rgba(248, 113, 113, 0.28);
+  background: rgba(248, 113, 113, 0.07);
+}
+
+.health__row--warn {
+  border-color: rgba(251, 191, 36, 0.26);
+  background: rgba(251, 191, 36, 0.06);
+}
+
+.health__text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.health__text strong {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.health__text small {
+  color: var(--text-soft);
+  font-size: 11px;
+}
+
+.health__fix {
+  color: var(--muted) !important;
+  font-size: 10.5px !important;
+}
+
+.health__calm {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
 /* ---------- Настройки интерфейса ---------- */
 
 .prefs {

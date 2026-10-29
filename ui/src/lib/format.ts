@@ -1,4 +1,4 @@
-import type { AiMode, Status } from "./types";
+import type { AiMode, HealthVerdict, Status } from "./types";
 
 export const STATUS_LABEL: Record<Status, string> = {
   ready: "Готово",
@@ -77,6 +77,37 @@ export function statusTone(status: Status): "ok" | "warn" | "err" | "idle" {
     case "failed":
       return "err";
     case "unavailable":
+      return "idle";
+  }
+}
+
+/**
+ * Вердикт компонента по-русски.
+ *
+ * Подписи живут здесь, а не в ядре: ядро отвечает за состояние, человек — за
+ * язык. Дублировать подписи в ядре и в интерфейсе значило бы получить две
+ * правды об одном и том же.
+ */
+export const VERDICT_LABEL: Record<HealthVerdict, string> = {
+  ok: "В порядке",
+  degraded: "С ограничениями",
+  failed: "Не работает",
+  missing: "Не установлен",
+};
+
+export function verdictLabel(verdict: HealthVerdict): string {
+  return VERDICT_LABEL[verdict];
+}
+
+export function verdictTone(verdict: HealthVerdict): "ok" | "warn" | "err" | "idle" {
+  switch (verdict) {
+    case "ok":
+      return "ok";
+    case "degraded":
+      return "warn";
+    case "failed":
+      return "err";
+    case "missing":
       return "idle";
   }
 }

@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+use ixi_fault::health::HealthVerdict;
 use serde::Serialize;
 
 mod confirm;
@@ -1434,6 +1435,440 @@ fn system_state(desktop: &Arc<Desktop>) -> SystemState {
 fn telemetry(desktop: &Arc<Desktop>) -> Option<TelemetryState> {
     let sampler = desktop.sampler.lock().ok()?;
     sampler.latest().map(to_telemetry)
+}
+
+// ---------------------------------------------------------------------------
+// Состояние компонентов (health dashboard)
+// ---------------------------------------------------------------------------
+
+/// Действие «скачать компоненты ИИ»: то же, что ярлык «Загрузить компоненты
+/// ИИ» в меню «Пуск», — скрипт из поставки.
+const ACTION_INSTALL_AI: &str = "install_ai";
+/// Действие «снять паузу после неудачных запусков модели».
+const ACTION_RETRY_MODEL: &str = "retry_model";
+
+/// Куда человеку смотреть, если компонентов ИИ нет на диске.
+const FIX_INSTALL_AI: &str =
+    "меню «Пуск» → IXI → «Загрузить компоненты ИИ» (около 4 ГБ, докачивается с места обрыва)";
+
+/// Ответ на вопрос «что работает, что отвалилось, чего не хватает».
+///
+/// Отличается от [`SystemState`] не подробностями, а точкой зрения: там —
+/// показания (модель, VRAM, задержка), здесь — вердикт по каждому компоненту и
+/// что с ним делать. Без этого «Qwen3-TTS не найден» говорилось в четырёх
+/// местах по-разному, и человек не понимал, почему молчит голос.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HealthState {
+    /// Худший вердикт по всем компонентам.
+    verdict: &'static str,
+    /// Сколько компонентов в порядке.
+    ok: usize,
+    /// Сколько всего проверено.
+    total: usize,
+    components: Vec<ComponentHealth>,
+}
+
+/// Одна строка панели состояния.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ComponentHealth {
+    id: &'static str,
+    name: &'static str,
+    verdict: &'static str,
+    /// Что именно видно: модель, число записей, текст ошибки.
+    detail: String,
+    /// Что сделать руками. `None` — делать ничего не нужно.
+    fix: Option<String>,
+    /// Действие, которое ядро выполнит по кнопке ([`health_fix`]).
+    action: Option<&'static str>,
+}
+
+impl ComponentHealth {
+    fn new(id: &'static str, name: &'static str, verdict: HealthVerdict, detail: String) -> Self {
+        Self {
+            id,
+            name,
+            verdict: verdict.as_str(),
+            detail,
+            fix: None,
+            action: None,
+        }
+    }
+
+    fn with_fix(mut self, fix: &str) -> Self {
+        self.fix = Some(fix.to_string());
+        self
+    }
+
+    fn with_action(mut self, action: &'static str) -> Self {
+        self.action = Some(action);
+        self
+    }
+}
+
+/// Собрать состояние компонентов.
+///
+/// Замок ядра берётся `try_lock`, а не `lock`: во время ответа он занят на всё
+/// время генерации, и панель замирала бы ровно тогда, когда человек на неё
+/// смотрит. Занятый замок — это не «неизвестно», а «ядро работает прямо
+/// сейчас».
+fn health(desktop: &Arc<Desktop>) -> HealthState {
+    let slot = desktop.runtime.try_lock();
+    let busy = matches!(
+        slot.as_ref().err(),
+        Some(std::sync::TryLockError::WouldBlock)
+    );
+    let runtime = match &slot {
+        Ok(guard) => guard.as_ref(),
+        Err(_) => None,
+    };
+    let runtime_error = desktop
+        .runtime_error
+        .lock()
+        .ok()
+        .and_then(|slot| slot.clone());
+
+    let components = vec![
+        core_health(runtime, busy, runtime_error.as_deref()),
+        model_health(runtime, busy, runtime_error.as_deref()),
+        asr_health(desktop),
+        tts_health(desktop),
+        memory_health(desktop),
+    ];
+
+    let verdict = ixi_fault::health::worst(
+        components
+            .iter()
+            .filter_map(|component| parse_verdict(component.verdict)),
+    );
+    let ok = components
+        .iter()
+        .filter(|component| component.verdict == HealthVerdict::Healthy.as_str())
+        .count();
+    HealthState {
+        verdict: verdict.as_str(),
+        ok,
+        total: components.len(),
+        components,
+    }
+}
+
+/// Вердикт обратно из имени: строки живут в одном месте (`as_str`), а не
+/// дублируются по веткам сборки.
+fn parse_verdict(name: &str) -> Option<HealthVerdict> {
+    [
+        HealthVerdict::Healthy,
+        HealthVerdict::AliveButNotServing,
+        HealthVerdict::Dead,
+        HealthVerdict::Missing,
+    ]
+    .into_iter()
+    .find(|verdict| verdict.as_str() == name)
+}
+
+fn core_health(
+    runtime: Option<&ixi_runtime::Runtime>,
+    busy: bool,
+    error: Option<&str>,
+) -> ComponentHealth {
+    match (runtime, busy) {
+        (Some(runtime), _) if runtime.is_degraded() => ComponentHealth::new(
+            "core",
+            "Ядро",
+            HealthVerdict::AliveButNotServing,
+            "Работает с ограничениями: часть возможностей недоступна".to_string(),
+        ),
+        (Some(_), _) => {
+            ComponentHealth::new("core", "Ядро", HealthVerdict::Healthy, "Готово".to_string())
+        }
+        (None, true) => ComponentHealth::new(
+            "core",
+            "Ядро",
+            HealthVerdict::Healthy,
+            "Отвечает на запрос прямо сейчас".to_string(),
+        ),
+        (None, false) => match error {
+            Some(error) => ComponentHealth::new(
+                "core",
+                "Ядро",
+                HealthVerdict::Dead,
+                format!("Не запустилось: {error}"),
+            ),
+            None => ComponentHealth::new(
+                "core",
+                "Ядро",
+                HealthVerdict::AliveButNotServing,
+                "Запускается".to_string(),
+            ),
+        },
+    }
+}
+
+/// Модель диалога: есть ли что запускать, не падает ли запуск.
+fn model_health(
+    runtime: Option<&ixi_runtime::Runtime>,
+    busy: bool,
+    error: Option<&str>,
+) -> ComponentHealth {
+    // Ядро не поднялось — модель проверить нечем: честнее сказать об этом,
+    // чем показывать «в порядке» по наличию файла.
+    if runtime.is_none() && !busy {
+        if let Some(error) = error {
+            return ComponentHealth::new(
+                "model",
+                "Модель ИИ",
+                HealthVerdict::Dead,
+                format!("Ядро не запустилось: {error}"),
+            );
+        }
+        return ComponentHealth::new(
+            "model",
+            "Модель ИИ",
+            HealthVerdict::AliveButNotServing,
+            "Ждёт запуска ядра".to_string(),
+        );
+    }
+
+    match ixi_runtime::ai_readiness() {
+        ixi_runtime::AiReadiness::NoEngine => ComponentHealth::new(
+            "model",
+            "Модель ИИ",
+            HealthVerdict::Missing,
+            "llama-server не найден: запускать модель нечем".to_string(),
+        )
+        .with_fix(FIX_INSTALL_AI)
+        .with_action(ACTION_INSTALL_AI),
+        ixi_runtime::AiReadiness::NoModel => ComponentHealth::new(
+            "model",
+            "Модель ИИ",
+            HealthVerdict::Missing,
+            "Модели нет на диске".to_string(),
+        )
+        .with_fix(FIX_INSTALL_AI)
+        .with_action(ACTION_INSTALL_AI),
+        ixi_runtime::AiReadiness::Ready { installed } => {
+            let retry = runtime.and_then(ixi_runtime::Runtime::model_retry);
+            match retry {
+                Some(retry) => ComponentHealth::new(
+                    "model",
+                    "Модель ИИ",
+                    HealthVerdict::Dead,
+                    format!(
+                        "Не поднимается: {} неудач подряд, следующая попытка через {} с",
+                        retry.attempts,
+                        retry.wait.as_secs().max(1)
+                    ),
+                )
+                .with_fix("освободить видеопамять или повторить попытку")
+                .with_action(ACTION_RETRY_MODEL),
+                None if busy => ComponentHealth::new(
+                    "model",
+                    "Модель ИИ",
+                    HealthVerdict::Healthy,
+                    "Отвечает на запрос прямо сейчас".to_string(),
+                ),
+                None => ComponentHealth::new(
+                    "model",
+                    "Модель ИИ",
+                    HealthVerdict::Healthy,
+                    format!("Установлено моделей: {installed}; поднимется при первом запросе"),
+                ),
+            }
+        }
+    }
+}
+
+fn asr_health(desktop: &Arc<Desktop>) -> ComponentHealth {
+    if desktop.asr_available {
+        ComponentHealth::new(
+            "asr",
+            "Распознавание речи",
+            HealthVerdict::Healthy,
+            "Vosk найден".to_string(),
+        )
+    } else {
+        ComponentHealth::new(
+            "asr",
+            "Распознавание речи",
+            HealthVerdict::Missing,
+            "Модель Vosk не найдена: микрофон не распознаётся".to_string(),
+        )
+        .with_fix(FIX_INSTALL_AI)
+        .with_action(ACTION_INSTALL_AI)
+    }
+}
+
+fn tts_health(desktop: &Arc<Desktop>) -> ComponentHealth {
+    match qwen_status(desktop) {
+        Some(status) => match status.error {
+            Some(error) => ComponentHealth::new(
+                "tts",
+                "Синтез речи",
+                HealthVerdict::Dead,
+                format!("Последний синтез не удался: {error}"),
+            ),
+            None => ComponentHealth::new(
+                "tts",
+                "Синтез речи",
+                HealthVerdict::Healthy,
+                format!(
+                    "{} · язык {}",
+                    status
+                        .model
+                        .clone()
+                        .unwrap_or_else(|| qwen_tts_model_label().to_string()),
+                    desktop.settings.voice_language
+                ),
+            ),
+        },
+        None => ComponentHealth::new(
+            "tts",
+            "Синтез речи",
+            HealthVerdict::Missing,
+            "Qwen3-TTS не найден: голос не звучит".to_string(),
+        )
+        .with_fix(FIX_INSTALL_AI)
+        .with_action(ACTION_INSTALL_AI),
+    }
+}
+
+fn memory_health(desktop: &Arc<Desktop>) -> ComponentHealth {
+    let snapshot = memory_snapshot(&desktop.memory_path);
+    let detail = match (snapshot.entries, &snapshot.note) {
+        (Some(entries), _) => format!("{entries} записей · {}", snapshot.note.unwrap_or_default()),
+        (None, note) => note.clone().unwrap_or_default(),
+    };
+    let verdict = match snapshot.status {
+        "ready" => HealthVerdict::Healthy,
+        "degraded" => HealthVerdict::AliveButNotServing,
+        _ => HealthVerdict::Dead,
+    };
+    ComponentHealth::new("memory", "Память", verdict, detail)
+}
+
+/// Что ядро выполнило по кнопке «исправить».
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HealthFixResult {
+    id: String,
+    /// Что произошло — человеку, а не в журнал.
+    note: String,
+}
+
+/// Что ядро умеет по кнопке «исправить».
+///
+/// Список закрытый: кнопка, которая молча ничего не делает, хуже отсутствия
+/// кнопки, поэтому неизвестное действие — ошибка, а не «ладно, пропустим».
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HealthAction {
+    /// Скачать компоненты ИИ тем же скриптом, что и ярлык в «Пуске».
+    InstallAi,
+    /// Снять паузу после неудачных запусков модели.
+    RetryModel,
+}
+
+impl HealthAction {
+    /// Разобрать имя действия из строки состояния.
+    fn parse(id: &str) -> Option<Self> {
+        match id {
+            ACTION_INSTALL_AI => Some(Self::InstallAi),
+            ACTION_RETRY_MODEL => Some(Self::RetryModel),
+            _ => None,
+        }
+    }
+}
+
+/// Выполнить действие строки панели состояния.
+fn health_fix(desktop: &Arc<Desktop>, id: String) -> Result<HealthFixResult, String> {
+    match HealthAction::parse(&id) {
+        Some(HealthAction::InstallAi) => {
+            start_ai_install()?;
+            Ok(HealthFixResult {
+                id,
+                note: "Открылась загрузка компонентов ИИ (около 4 ГБ). Окно загрузки покажет \
+                       прогресс; после неё нажмите «Проверить»."
+                    .to_string(),
+            })
+        }
+        Some(HealthAction::RetryModel) => {
+            let slot = desktop
+                .runtime
+                .lock()
+                .map_err(|_| "Состояние ядра заблокировано".to_string())?;
+            let Some(runtime) = slot.as_ref() else {
+                return Err(
+                    "Ядро ещё не готово: повторить запуск модели нечем. Дождитесь состояния READY"
+                        .to_string(),
+                );
+            };
+            runtime.retry_model();
+            Ok(HealthFixResult {
+                id,
+                note: "Пауза снята: следующий запрос попробует поднять модель снова".to_string(),
+            })
+        }
+        None => Err(format!(
+            "Неизвестное действие: {id}. Кнопка не должна присылать то, чего ядро не умеет"
+        )),
+    }
+}
+
+/// Путь к скрипту загрузки компонентов в поставке.
+fn installer_script_in(dir: &std::path::Path) -> PathBuf {
+    dir.join("scripts").join("fetch_runtime.ps1")
+}
+
+/// Проверить, что скрипт загрузки есть на месте.
+///
+/// Ошибка называет путь: «не удалось запустить» без пути оставляет человека
+/// гадать, чего именно не хватает.
+fn ensure_installer(path: PathBuf) -> Result<PathBuf, String> {
+    if path.is_file() {
+        Ok(path)
+    } else {
+        Err(format!(
+            "Скрипт загрузки не найден: {}. Он ставится вместе с IXI в подкаталог scripts",
+            path.display()
+        ))
+    }
+}
+
+/// Запустить загрузку компонентов ИИ тем же скриптом, что и ярлык в «Пуске».
+fn start_ai_install() -> Result<(), String> {
+    let exe = std::env::current_exe()
+        .map_err(|error| format!("Не удалось определить путь к программе: {error}"))?;
+    let dir = exe
+        .parent()
+        .ok_or_else(|| "У программы нет каталога: скрипт загрузки не найти".to_string())?;
+    let script = ensure_installer(installer_script_in(dir))?;
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        let mut command = std::process::Command::new("powershell.exe");
+        command
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(&script)
+            .current_dir(dir)
+            // Отдельный процесс: загрузка на 4 ГБ не должна умирать вместе с
+            // ответом на команду, а окно ядра не должно её ждать.
+            .creation_flags(DETACHED_PROCESS);
+        // Окружение загрузчика — по allowlist, как у любого дочернего
+        // процесса IXI: секреты (токен GitHub, ключи провайдеров) загрузке
+        // компонентов не нужны, а наследование раздало бы их каждому.
+        ixi_platform::env::apply(&mut command);
+        command
+            .spawn()
+            .map_err(|error| format!("Не удалось запустить загрузку: {error}"))?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = script;
+        Err("Загрузка компонентов ИИ есть только в сборке для Windows".to_string())
+    }
 }
 
 fn events(desktop: &Arc<Desktop>, limit: Option<usize>) -> Vec<AppEvent> {
@@ -4393,5 +4828,96 @@ mod tests {
         };
         assert_eq!(limited.len(), 1);
         assert!(started.elapsed() < TEST_TIMEOUT);
+    }
+
+    /// Вердикт панели — из домена, а не строка «на глазок»: обратный разбор
+    /// обязан принимать ровно те имена, которые выдаёт `as_str`.
+    #[test]
+    fn verdicts_round_trip_through_their_names() {
+        for verdict in [
+            HealthVerdict::Healthy,
+            HealthVerdict::AliveButNotServing,
+            HealthVerdict::Dead,
+            HealthVerdict::Missing,
+        ] {
+            assert_eq!(parse_verdict(verdict.as_str()), Some(verdict));
+        }
+        assert_eq!(parse_verdict("готово"), None);
+    }
+
+    /// Занятый замок ядра — это «работает прямо сейчас», а не «неизвестно»:
+    /// во время ответа панель не должна показывать поломку.
+    #[test]
+    fn a_busy_core_is_not_mistaken_for_a_dead_one() {
+        let component = core_health(None, true, None);
+        assert_eq!(component.verdict, "ok");
+        assert!(component.detail.contains("прямо сейчас"));
+    }
+
+    /// Ошибка ядра называется целиком: «не запустилось» без причины
+    /// заставляет человека гадать.
+    #[test]
+    fn a_failed_core_carries_its_reason() {
+        let component = core_health(None, false, Some("движок llama.cpp не найден"));
+        assert_eq!(component.verdict, "failed");
+        assert!(component.detail.contains("движок llama.cpp не найден"));
+        assert!(
+            component.action.is_none(),
+            "кнопкой ядро не поднимается: действия нет, и это честно"
+        );
+    }
+
+    /// Кнопка присылает только то, что ядро умеет: неизвестное действие —
+    /// ошибка, а не тихий пропуск.
+    #[test]
+    fn only_known_health_actions_are_accepted() {
+        assert_eq!(
+            HealthAction::parse("install_ai"),
+            Some(HealthAction::InstallAi)
+        );
+        assert_eq!(
+            HealthAction::parse("retry_model"),
+            Some(HealthAction::RetryModel)
+        );
+        assert_eq!(HealthAction::parse("reset_everything"), None);
+        // Каждое действие, которое строка состояния предлагает, разбирается
+        // обратно: иначе кнопка вела бы в ошибку.
+        for action in [ACTION_INSTALL_AI, ACTION_RETRY_MODEL] {
+            assert!(HealthAction::parse(action).is_some(), "действие {action}");
+        }
+    }
+
+    /// Скрипт загрузки ищется рядом с программой, и его отсутствие называет
+    /// путь: «не удалось запустить» без пути бесполезно.
+    #[test]
+    fn a_missing_installer_names_the_path_it_looked_for() {
+        let Ok(dir) = tempfile::tempdir() else {
+            panic!("временный каталог");
+        };
+        let script = installer_script_in(dir.path());
+        let error = ensure_installer(script.clone()).expect_err("скрипта ещё нет");
+        assert!(
+            error.contains(&script.display().to_string()),
+            "в ошибке нет пути: {error}"
+        );
+
+        let Some(parent) = script.parent() else {
+            panic!("каталог скрипта");
+        };
+        assert!(std::fs::create_dir_all(parent).is_ok());
+        assert!(std::fs::write(&script, "Write-Output 1").is_ok());
+        assert_eq!(ensure_installer(script.clone()).ok(), Some(script));
+    }
+
+    /// Сводка берёт худший вердикт: одна отсутствующая модель не должна
+    /// тонуть в пяти зелёных строках.
+    #[test]
+    fn the_summary_takes_the_worst_component() {
+        let worst = ixi_fault::health::worst([
+            HealthVerdict::Healthy,
+            HealthVerdict::Healthy,
+            HealthVerdict::Missing,
+        ]);
+        assert_eq!(worst, HealthVerdict::Missing);
     }
 }

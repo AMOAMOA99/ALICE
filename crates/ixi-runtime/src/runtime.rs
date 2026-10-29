@@ -157,6 +157,20 @@ fn truncate(text: &str, limit: usize) -> &str {
     &text[..cut]
 }
 
+/// Состояние перезапусков модели: почему запрос может не дождаться ответа.
+///
+/// Считается супервизором ([`ixi_resources::WorkerSupervisor`]) и показывается
+/// человеку панелью состояния. Без этого признака единственным следом сбоя был
+/// текст ошибки, и «попробовать снова» означало «нажми и жди» вместо «жди,
+/// потому что рано».
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModelRetry {
+    /// Неудачных запусков подряд.
+    pub attempts: u32,
+    /// Сколько ещё ждать до следующей попытки (ноль — можно пробовать).
+    pub wait: Duration,
+}
+
 /// Собранные части IXI.
 pub struct Runtime {
     core: CoreRuntime,
@@ -479,6 +493,37 @@ impl Runtime {
         Ok(slot)
     }
 
+    /// Сколько раз подряд модель не поднималась и сколько ждать.
+    ///
+    /// `None` — неудач нет: модель либо поднималась, либо её ещё не просили.
+    /// Это ответ на вопрос «почему запрос падает сразу, без попытки» — тот
+    /// самый признак, которого не хватало панели состояния.
+    pub fn model_retry(&self) -> Option<ModelRetry> {
+        let worker = worker_name(Target::Profile(self.configured_profile()));
+        let supervisor = self.supervisor.lock().ok()?;
+        let attempts = supervisor.attempts(&worker);
+        if attempts == 0 {
+            return None;
+        }
+        let wait = match supervisor.allow(&worker, Instant::now()) {
+            Restart::Now => Duration::ZERO,
+            Restart::Wait { delay, .. } => delay,
+        };
+        Some(ModelRetry { attempts, wait })
+    }
+
+    /// Снять паузу после неудачных запусков.
+    ///
+    /// За этим стоит кнопка «попробовать снова» в панели состояния: без неё
+    /// человек, починивший причину (освободил VRAM, скачал модель), ждал бы
+    /// паузу, которую назначил супервизор.
+    pub fn retry_model(&self) {
+        let worker = worker_name(Target::Profile(self.configured_profile()));
+        if let Ok(mut supervisor) = self.supervisor.lock() {
+            supervisor.record_success(&worker);
+        }
+    }
+
     /// Можно ли начинать запуск воркера прямо сейчас.
     fn restart_allow(&self, worker: &str) -> Restart {
         match self.supervisor.lock() {
@@ -718,6 +763,41 @@ fn restart_hint(delay: Duration, attempt: u32) -> String {
     )
 }
 
+/// Что есть на диске из локальных компонентов ИИ.
+///
+/// Отвечает на вопрос «запускать есть что?» без запуска. Панель состояния
+/// показывает это человеку, а [`Runtime::start_model`] решает то же самое, но
+/// своими сообщениями об ошибке: панель не должна поднимать модель, чтобы
+/// узнать, что её нет.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AiReadiness {
+    /// Движок найден, моделей каталога установлено: `installed`.
+    Ready {
+        /// Сколько моделей каталога лежит на диске.
+        installed: usize,
+    },
+    /// Движка llama.cpp нет — запускать нечем.
+    NoEngine,
+    /// Движок есть, но ни одной модели каталога нет.
+    NoModel,
+}
+
+/// Проверить, что из локальных компонентов ИИ установлено.
+pub fn ai_readiness() -> AiReadiness {
+    let Ok(runtime) = ixi_ai::LocalRuntime::discover() else {
+        return AiReadiness::NoEngine;
+    };
+    let installed = ixi_ai::builtin_catalog()
+        .into_iter()
+        .filter(|spec| runtime.is_installed(spec))
+        .count();
+    if installed == 0 {
+        AiReadiness::NoModel
+    } else {
+        AiReadiness::Ready { installed }
+    }
+}
+
 /// Требования к модели диалога.
 ///
 /// Инструменты нужны всегда: агентский цикл — основной режим работы IXI.
@@ -863,6 +943,34 @@ mod tests {
 
         runtime.restart_succeeded(&heavy);
         assert_eq!(runtime.restart_allow(&heavy), Restart::Now);
+    }
+
+    /// Панель состояния видит паузу и умеет её снять: иначе кнопка
+    /// «попробовать снова» ничего бы не делала.
+    #[test]
+    fn the_retry_state_is_visible_and_can_be_cleared() {
+        let dir = tempfile::tempdir().expect("каталог");
+        let runtime = Runtime::start_with_memory(
+            &dir.path().join("ixi.toml"),
+            "Eco",
+            dir.path().join("memory.sqlite"),
+        )
+        .expect("runtime");
+
+        assert!(
+            runtime.model_retry().is_none(),
+            "пока неудач не было, паузы нет"
+        );
+
+        let worker = worker_name(Target::Profile(runtime.configured_profile()));
+        runtime.restart_failed(&worker);
+        let retry = runtime.model_retry().expect("состояние перезапуска");
+        assert_eq!(retry.attempts, 1);
+        assert!(retry.wait > Duration::ZERO, "пауза ещё идёт");
+
+        runtime.retry_model();
+        assert!(runtime.model_retry().is_none(), "пауза снята");
+        assert_eq!(runtime.restart_allow(&worker), Restart::Now);
     }
 
     #[test]

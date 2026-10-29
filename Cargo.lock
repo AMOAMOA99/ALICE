@@ -565,6 +565,7 @@ dependencies = [
  "ixi-ai",
  "ixi-contract",
  "ixi-events",
+ "ixi-fault",
  "ixi-learning",
  "ixi-memory",
  "ixi-platform",
