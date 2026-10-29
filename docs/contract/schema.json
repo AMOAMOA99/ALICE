@@ -14,6 +14,9 @@
         "tasks",
         "health",
         "health_fix",
+        "onboarding",
+        "onboarding_profile",
+        "onboarding_models",
         "send_command",
         "synthesize_speech",
         "transcribe_audio",
@@ -196,6 +199,55 @@
       "group": "system",
       "mutating": true,
       "name": "health_fix"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "doc": "Мастер первого запуска: видеокарта, профиль, модели, референс голоса.",
+      "group": "system",
+      "mutating": false,
+      "name": "onboarding"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "description": "Имя профиля.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "doc": "Сменить профиль ресурсов: Eco, Balanced или Performance.",
+      "group": "system",
+      "mutating": true,
+      "name": "onboarding_profile"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "model": {
+            "description": "Идентификатор модели из каталога.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "model"
+        ],
+        "type": "object"
+      },
+      "doc": "Скачать модели одним нажатием: установщик докачивает с места обрыва.",
+      "group": "system",
+      "mutating": true,
+      "name": "onboarding_models"
     },
     {
       "args": {

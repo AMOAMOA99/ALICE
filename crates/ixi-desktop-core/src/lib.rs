@@ -22,10 +22,14 @@ use serde::Serialize;
 
 mod confirm;
 mod dispatch;
+mod onboarding;
 mod updates;
 
 pub use confirm::{ConfirmationAnswer, Confirmations, PendingConfirmation};
 pub use dispatch::{dispatch, COMMANDS};
+pub use onboarding::{
+    onboarding, onboarding_models, onboarding_profile, OnboardingResult, OnboardingState,
+};
 pub use updates::{UpdateCheck, UpdateInstall};
 
 #[cfg(windows)]
@@ -1021,7 +1025,23 @@ pub struct Desktop {
     guard: Mutex<ixi_events::Guard>,
     /// Очередь подтверждений: ядро просит, интерфейс отвечает (Фаза 0).
     confirmations: Arc<Confirmations>,
+    /// Снимок машины с коротким сроком жизни.
+    ///
+    /// Видеокарта определяется запуском `nvidia-smi` — это десятки
+    /// миллисекунд и лишний процесс. Машина меняется медленно, поэтому
+    /// снимок переиспользуется минуту: и мастер, и панель состояния видят
+    /// одно и то же. Снимается лениво, чтобы не тормозить запуск.
+    snapshot: Mutex<Option<MachineSnapshot>>,
 }
+
+/// Снимок машины вместе с временем, когда он снят.
+struct MachineSnapshot {
+    taken: Instant,
+    value: ixi_resources::SystemSnapshot,
+}
+
+/// Сколько живёт снимок машины.
+const SNAPSHOT_TTL: std::time::Duration = std::time::Duration::from_secs(60);
 
 impl Desktop {
     /// Записать событие в Sentinel-историю (best-effort). Обнаруженные
@@ -1130,6 +1150,7 @@ impl Desktop {
             sentinel: Mutex::new(open_sentinel()),
             guard: Mutex::new(ixi_events::Guard::new()),
             confirmations: Arc::new(Confirmations::new()),
+            snapshot: Mutex::new(None),
         };
         desktop.report_startup_integrity();
         desktop
@@ -1783,7 +1804,7 @@ impl HealthAction {
 fn health_fix(desktop: &Arc<Desktop>, id: String) -> Result<HealthFixResult, String> {
     match HealthAction::parse(&id) {
         Some(HealthAction::InstallAi) => {
-            start_ai_install()?;
+            start_ai_install(None, None)?;
             Ok(HealthFixResult {
                 id,
                 note: "Открылась загрузка компонентов ИИ (около 4 ГБ). Окно загрузки покажет \
@@ -1835,7 +1856,10 @@ fn ensure_installer(path: PathBuf) -> Result<PathBuf, String> {
 }
 
 /// Запустить загрузку компонентов ИИ тем же скриптом, что и ярлык в «Пуске».
-fn start_ai_install() -> Result<(), String> {
+///
+/// `model` и `voice` — имена моделей для установщика (`scripts/fetch_runtime.ps1`).
+/// `None` — установщик возьмёт свои значения по умолчанию.
+fn start_ai_install(model: Option<&str>, voice: Option<&str>) -> Result<(), String> {
     let exe = std::env::current_exe()
         .map_err(|error| format!("Не удалось определить путь к программе: {error}"))?;
     let dir = exe
@@ -1850,7 +1874,16 @@ fn start_ai_install() -> Result<(), String> {
         let mut command = std::process::Command::new("powershell.exe");
         command
             .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
-            .arg(&script)
+            .arg(&script);
+        // Имена моделей — после пути к скрипту: PowerShell отдаёт всё, что
+        // следует за `-File <путь>`, самому скрипту.
+        if let Some(model) = model {
+            command.arg("-Model").arg(model);
+        }
+        if let Some(voice) = voice {
+            command.arg("-VoiceModel").arg(voice);
+        }
+        command
             .current_dir(dir)
             // Отдельный процесс: загрузка на 4 ГБ не должна умирать вместе с
             // ответом на команду, а окно ядра не должно её ждать.
@@ -1866,7 +1899,7 @@ fn start_ai_install() -> Result<(), String> {
     }
     #[cfg(not(windows))]
     {
-        let _ = script;
+        let _ = (script, model, voice);
         Err("Загрузка компонентов ИИ есть только в сборке для Windows".to_string())
     }
 }
@@ -3574,6 +3607,29 @@ fn default_clone_reference() -> String {
 /// Профиль ресурсов из строки настроек ядра.
 fn profile_for(profile: &str) -> ixi_resources::Profile {
     ixi_resources::Profile::parse(profile).unwrap_or(ixi_resources::Profile::Balanced)
+}
+
+/// Снимок машины: снимается не чаще раза в минуту.
+///
+/// Определение видеокарты — это запуск `nvidia-smi`, десятки миллисекунд и
+/// лишний процесс. Машина меняется медленно, а снимок нужен мастеру первого
+/// запуска на каждом опросе, поэтому он кэшируется.
+fn machine_snapshot(desktop: &Arc<Desktop>) -> ixi_resources::SystemSnapshot {
+    let mut cache = desktop
+        .snapshot
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if let Some(snapshot) = cache.as_ref() {
+        if snapshot.taken.elapsed() < SNAPSHOT_TTL {
+            return snapshot.value.clone();
+        }
+    }
+    let value = ixi_resources::SystemSnapshot::capture();
+    *cache = Some(MachineSnapshot {
+        taken: Instant::now(),
+        value: value.clone(),
+    });
+    value
 }
 
 /// Человекочитаемое имя профиля ресурсов.

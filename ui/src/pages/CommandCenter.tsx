@@ -45,6 +45,7 @@ import { Gauge } from "../components/Gauge";
 import { HealthPanel } from "../components/HealthPanel";
 import { NeuralCore, type CoreVisual } from "../components/NeuralCore";
 import { Panel, StatusPill } from "../components/Panel";
+import { SetupWizard } from "../components/SetupWizard";
 import { StatTile } from "../components/StatTile";
 import { SubsystemOverview } from "../components/SubsystemOverview";
 import { UnavailableCard } from "../components/UnavailableCard";
@@ -368,6 +369,8 @@ export function CommandCenter({
             </div>
           )}
         </Panel>
+
+        <SetupWizard />
 
         <HealthPanel />
 

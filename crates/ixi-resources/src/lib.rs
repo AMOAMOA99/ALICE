@@ -47,4 +47,4 @@ pub use metrics::{MeasurePoint, MeasurePointKind, MetricsLedger};
 pub use pressure::{DegradationAction, PRESSURE_THRESHOLD_PCT};
 pub use profile::Profile;
 pub use supervisor::{Restart, WorkerSupervisor, ATTEMPTS_BEFORE_CAP, BASE_DELAY, MAX_DELAY};
-pub use system::{GpuInfo, SystemSnapshot};
+pub use system::{disk_free_at, GpuInfo, SystemSnapshot};

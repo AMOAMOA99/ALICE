@@ -28,6 +28,8 @@ import type {
   FeedbackVerdict,
   HealthFixResult,
   HealthState,
+  OnboardingResult,
+  OnboardingState,
   JournalChainView,
   KnowledgeGraphView,
   KnowledgePath,
@@ -259,6 +261,14 @@ export const bridge = {
   /** Выполнить действие строки панели состояния (докачать, повторить запуск). */
   healthFix: (id: string): Promise<HealthFixResult> =>
     call<HealthFixResult>("health_fix", { id }),
+  /** Мастер первого запуска: видеокарта, профиль, модели, референс голоса. */
+  onboarding: (): Promise<OnboardingState> => call<OnboardingState>("onboarding"),
+  /** Сменить профиль ресурсов: Eco, Balanced или Performance. */
+  onboardingProfile: (name: string): Promise<OnboardingResult> =>
+    call<OnboardingResult>("onboarding_profile", { name }),
+  /** Скачать модели одним нажатием: установщик докачивает с места обрыва. */
+  onboardingModels: (model: string): Promise<OnboardingResult> =>
+    call<OnboardingResult>("onboarding_models", { model }),
   weather: (): Promise<WeatherState> => call<WeatherState>("weather"),
   /** Проверить наличие новой версии на GitHub. */
   updateCheck: (): Promise<UpdateCheck> => call<UpdateCheck>("update_check"),

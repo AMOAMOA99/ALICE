@@ -120,27 +120,44 @@ fn documentation_mentions_the_real_command_count() {
     }
 }
 
-/// Все числа из оборотов «N команды» в тексте.
+/// Все числа из оборотов «N команды» / «N команд» в тексте.
+///
+/// Оборот берётся вместе с окончанием: для 63 грамматика требует «63 команды»,
+/// для 66 — «66 команд». Раньше проверка знала только форму «команды» и
+/// ломалась на верном тексте, стоило количеству перейти в «команд»: падал не
+/// документ, а страж. Теперь обе формы — одна запись числа, а «командного» и
+/// «командование» по-прежнему не считаются.
 fn stated_command_counts(text: &str) -> Vec<usize> {
-    const NEEDLE: &str = " команды";
     let mut found = Vec::new();
-    let mut index = 0;
-    while let Some(offset) = text[index..].find(NEEDLE) {
-        let end = index + offset;
-        let start = match text[..end]
-            .char_indices()
-            .rev()
-            .find(|(_, symbol)| !symbol.is_ascii_digit())
-        {
-            Some((position, symbol)) => position + symbol.len_utf8(),
-            None => 0,
-        };
-        if start < end {
-            if let Ok(value) = text[start..end].parse::<usize>() {
-                found.push(value);
+    for needle in [" команды", " команд"] {
+        let mut index = 0;
+        while let Some(offset) = text[index..].find(needle) {
+            let end = index + offset;
+            // Слово продолжается — значит, это не «N команд».
+            let continues = text[end + needle.len()..]
+                .chars()
+                .next()
+                .map(|symbol| symbol.is_alphabetic())
+                .unwrap_or(false);
+            if continues {
+                index = end + needle.len();
+                continue;
             }
+            let start = match text[..end]
+                .char_indices()
+                .rev()
+                .find(|(_, symbol)| !symbol.is_ascii_digit())
+            {
+                Some((position, symbol)) => position + symbol.len_utf8(),
+                None => 0,
+            };
+            if start < end {
+                if let Ok(value) = text[start..end].parse::<usize>() {
+                    found.push(value);
+                }
+            }
+            index = end + needle.len();
         }
-        index = end + NEEDLE.len();
     }
     found
 }

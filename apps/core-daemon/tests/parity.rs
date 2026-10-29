@@ -1,4 +1,4 @@
-//! Паритет команд: каждая из 63 команд доступна через процесс ядра.
+//! Паритет команд: каждая из 66 команд доступна через процесс ядра.
 //!
 //! Тест поднимает настоящий `ixi-core-daemon` с изолированным `LOCALAPPDATA`
 //! и проверяет JSON-контракт: те же имена, те же аргументы `camelCase`, те же
@@ -130,10 +130,10 @@ fn array_len(value: &Value) -> usize {
 fn every_command_answers_over_json_rpc() {
     let mut daemon = Daemon::start();
 
-    // Служебный статус: ровно 63 команды.
+    // Служебный статус: ровно 66 команды.
     let status = daemon.ok("core_status", json!({}));
     assert_eq!(status["state"], "ready");
-    assert_eq!(array_len(&status["commands"]), 63);
+    assert_eq!(array_len(&status["commands"]), 66);
     assert_eq!(status["version"], env!("CARGO_PKG_VERSION"));
 
     // Снимки и журналы.
@@ -162,6 +162,24 @@ fn every_command_answers_over_json_rpc() {
         unknown_fix.contains("Неизвестное действие"),
         "ошибка: {unknown_fix}"
     );
+
+    // Мастер первого запуска: состояние собирается, а неизвестные профиль и
+    // модель отвергаются. Само скачивание не проверяется — оно запускает
+    // загрузку на несколько гигабайт.
+    let onboarding = daemon.ok("onboarding", json!({}));
+    assert!(onboarding["step"].is_string());
+    assert!(onboarding["machine"]["gpu"].is_boolean());
+    assert!(onboarding["profile"]["options"].is_array());
+    assert!(onboarding["profile"]["reason"].is_string());
+    assert!(onboarding["models"]["dialogue"]["id"].is_string());
+    assert!(onboarding["voice"]["present"].is_boolean());
+    let bad_profile = daemon.err("onboarding_profile", json!({ "name": "Турбо" }));
+    assert!(
+        bad_profile.contains("Профиль не выбран"),
+        "ошибка: {bad_profile}"
+    );
+    let bad_model = daemon.err("onboarding_models", json!({ "model": "qwen9-нет-такой" }));
+    assert!(bad_model.contains("каталоге"), "ошибка: {bad_model}");
     assert!(daemon
         .ok("sentinel_history", json!({ "limit": 5 }))
         .is_array());

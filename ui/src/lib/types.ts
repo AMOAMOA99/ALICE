@@ -750,6 +750,120 @@ export interface HealthFixResult {
 }
 
 /**
+ * Шаг мастера первого запуска.
+ *
+ * `models` — не хватает движка или моделей; `voice` — не хватает записи
+ * голоса; `done` — всё на месте.
+ */
+export type OnboardingStep = "models" | "voice" | "done";
+
+/** Что видит машина: видеокарта, память, место на диске. */
+export interface MachineView {
+  /** Видеокарта определена? */
+  gpu: boolean;
+  /** Название видеокарты. */
+  gpuName: string;
+  /** VRAM, МиБ. `0` — неизвестно. */
+  vramMib: number;
+  /** Всего оперативной памяти, МиБ. */
+  ramTotalMib: number;
+  /** Свободно оперативной памяти, МиБ. */
+  ramFreeMib: number;
+  /** Свободно на диске с компонентами, МиБ. `0` — неизвестно. */
+  diskFreeMib: number;
+}
+
+/** Один профиль в списке выбора. */
+export interface ProfileOption {
+  /** Имя профиля — его и отправляют ядру. */
+  id: string;
+  /** Короткое имя для человека. */
+  title: string;
+  /** Что профиль меняет. */
+  summary: string;
+  /** Модель, которую возьмёт профиль на этой машине. */
+  model: string | null;
+  /** Почему профиль этой машине не подходит. */
+  note: string | null;
+}
+
+/** Профиль: текущий, рекомендованный и варианты на выбор. */
+export interface ProfileState {
+  /** Текущий профиль. */
+  current: string;
+  /** Рекомендованный машине. */
+  recommended: string;
+  /** Почему рекомендован именно он. */
+  reason: string;
+  /** Варианты на выбор. */
+  options: ProfileOption[];
+}
+
+/** Одна модель в плане. */
+export interface ModelState {
+  /** Идентификатор модели в каталоге. */
+  id: string;
+  /** Имя для человека. */
+  name: string;
+  /** Файл модели на месте? */
+  installed: boolean;
+  /** Оценка размера, МиБ: файл плюс память при работе. */
+  sizeMib: number;
+  /** Имя для установщика. `null` — установщик эту модель не качает. */
+  installer: string | null;
+}
+
+/** Модели: что есть и чего не хватает. */
+export interface ModelsState {
+  /** Движок (`llama-server`) на месте? */
+  engine: boolean;
+  /** Модель диалога. */
+  dialogue: ModelState;
+  /** Модель голосового хода. */
+  voice: ModelState;
+  /** Сколько надо скачать, МиБ. */
+  needMib: number;
+  /** Хватает ли места на диске. */
+  diskEnough: boolean;
+}
+
+/** Референс голоса. */
+export interface VoiceView {
+  /** Куда ядро слушает референс. */
+  reference: string;
+  /** Файл на месте? */
+  present: boolean;
+}
+
+/**
+ * Состояние мастера первого запуска.
+ *
+ * Поля — те же, что у `ixi_desktop_core::onboarding::OnboardingState`:
+ * интерфейс не заводит свои.
+ */
+export interface OnboardingState {
+  /** Текущий шаг мастера. */
+  step: OnboardingStep;
+  /** Всё на месте — мастер закончен. */
+  done: boolean;
+  /** Что видит машина. */
+  machine: MachineView;
+  /** Профиль. */
+  profile: ProfileState;
+  /** Модели. */
+  models: ModelsState;
+  /** Референс голоса. */
+  voice: VoiceView;
+}
+
+/** Что сделало действие мастера. */
+export interface OnboardingResult {
+  id: string;
+  /** Что произошло — человеку, а не в журнал. */
+  note: string;
+}
+
+/**
  * Ответ потокового распознавания на один кусок звука.
  *
  * `ready` — гипотеза созрела, ждать уточнений незачем. `earlyAnswer` —

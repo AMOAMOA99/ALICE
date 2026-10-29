@@ -245,6 +245,15 @@ command_registry! {
     "health_fix" => System, "Действие по кнопке «исправить»: загрузить компоненты ИИ или снять паузу после неудачных запусков модели.",
         [ArgSpec::required("id", ArgType::String, "Действие из строки состояния.")],
         true;
+    "onboarding" => System, "Мастер первого запуска: видеокарта, профиль, модели, референс голоса.",
+        [],
+        false;
+    "onboarding_profile" => System, "Сменить профиль ресурсов: Eco, Balanced или Performance.",
+        [ArgSpec::required("name", ArgType::String, "Имя профиля.")],
+        true;
+    "onboarding_models" => System, "Скачать модели одним нажатием: установщик докачивает с места обрыва.",
+        [ArgSpec::required("model", ArgType::String, "Идентификатор модели из каталога.")],
+        true;
 
     // ─── Голос и диалог ─────────────────────────────────────────────────────
     "send_command" => Voice, "Передать команду модели; вернуть ответ и выполненные действия.",

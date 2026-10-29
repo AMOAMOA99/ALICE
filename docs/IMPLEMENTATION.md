@@ -62,7 +62,7 @@ Workspace: 23 крейт + `apps/core-daemon` (воспроизводимое я
 | `apps/electron` | Electron-оболочка: main, sandbox-preload, IPC-контракт; ядро отдельным процессом |
 | `apps/core-daemon` | Процесс ядра: JSON-RPC 2.0 по stdio, общий `dispatch` |
 | `ixi-contract` | Реестр команд ядра: имена, аргументы, типы; генерация TS-контракта и JSON Schema (Фаза 1) |
-| `ixi-desktop-core` | Состояние оболочки и 63 команды без Electron (этап 13 + 18) |
+| `ixi-desktop-core` | Состояние оболочки и 66 команд без Electron (этап 13 + 18) |
 
 Правило зависимостей: только вниз по слоям, без циклов. `ui → runtime → {ai,
 autonomy, memory, resources, tools, core}`; обратных зависимостей нет.
@@ -74,7 +74,7 @@ autonomy, memory, resources, tools, core}`; обратных зависимос�
 `null`; ошибка — `{ "ok": false, "error": "..." }`.
 
 Единый `dispatch` из `ixi-desktop-core` используется обоими процессами:
-`apps/core-daemon` (JSON-RPC по stdio) и Electron IPC. Набор (63 команды) —
+`apps/core-daemon` (JSON-RPC по stdio) и Electron IPC. Набор (66 команд) —
 реестр `ixi-contract::COMMANDS`; из него генерируется белый список IPC в
 `apps/electron/src/core-contract.ts`, поэтому renderer не может вызвать ничего
 вне него, а расхождение списков ломает сборку, а не работу у пользователя.
@@ -111,7 +111,7 @@ TypeScript-контракте, в тесте паритета и текстом 
 
 | Группа | Команды |
 |---|---|
-| Состояние | `system_state`, `telemetry`, `events`, `journal_recent`, `journal_chain`, `tasks`, `health`, `health_fix` |
+| Состояние | `system_state`, `telemetry`, `events`, `journal_recent`, `journal_chain`, `tasks`, `health`, `health_fix`, `onboarding`, `onboarding_profile`, `onboarding_models` |
 | Диалог | `send_command` |
 | Голос | `synthesize_speech`, `transcribe_audio`, `voice_stream`, `stop_speech`, `warm_voice`, `voice_settings`, `set_voice_setting` |
 | Память | `memory_entries`, `memory_similar`, `memory_remember`, `memory_forget`, `memory_set_entry_disabled`, `memory_set_domain`, `memory_import_json`, `memory_prune`, `memory_export_json`, `memory_duplicates` |
@@ -148,7 +148,7 @@ TypeScript-контракте, в тесте паритета и текстом 
 `ixi-core-daemon`; Electron не запускает Rust внутри себя.
 
 - `crates/ixi-desktop-core` — состояние `Desktop`, снимки, голос, память,
-  Sentinel, обучение, медиа и погода; 63 команды, аргументы `camelCase`.
+  Sentinel, обучение, медиа и погода; 66 команд, аргументы `camelCase`.
 - `apps/core-daemon` — JSON-RPC 2.0 поверх stdio: одна строка — запрос, одна
   строка — ответ; в stdout только протокол, диагностика в stderr. Запросы
   выполняются параллельно; при закрытии stdin ядро дожидается ответов и
@@ -161,7 +161,7 @@ TypeScript-контракте, в тесте паритета и текстом 
   `nodeIntegration=false`, `webviewTag=false`, меню убрано;
 - `ui/dist` раздаётся по схеме `ixi://app/`; CSP ставится заголовком на каждый
   ответ, `file://` не используется;
-- IPC: `ixi:invoke` проверяет имя команды по белому списку (63) и отклоняет
+- IPC: `ixi:invoke` проверяет имя команды по белому списку (66) и отклоняет
   неизвестную; ответ — `{ok:true,value}` / `{ok:false,error}`, поэтому renderer
   получает чистый текст ошибки;
 - навигация и новые окна запрещены, браузерные разрешения (микрофон, камера,
@@ -187,7 +187,7 @@ TypeScript-контракте, в тесте паритета и текстом 
   падает, если страница пуста или показала `.notice--error`. В отчёт входит
   `shell: {tray, shortcut, notifications}` и `walk: {pages, failures}`.
 - `apps/core-daemon/tests/parity.rs` — паритет команд: поднимает настоящий
-  daemon с изолированным `LOCALAPPDATA`, проверяет все 63 команды по JSON-RPC
+  daemon с изолированным `LOCALAPPDATA`, проверяет все 66 команд по JSON-RPC
   (формы ответов, память round-trip, импорт с подтверждением, обучение, голос,
   отказ неизвестной команде и неверным аргументам). Живые `send_command` и
   `synthesize_speech` в тесте не вызываются: им нужны модель и Qwen-TTS.
@@ -358,6 +358,13 @@ npm --prefix apps/electron run smoke
   которое назвала сама строка (`health_fix`). Когда всё в порядке, панель
   молчит: показывает только сломанные компоненты, исправные перечисляет одной
   строкой. Опрос — раз в десять секунд.
+- Панель «Первый запуск» (`onboarding`) — четыре шага: машина, профиль,
+  модели, референс голоса. Видеокарта обнаруживается, а не выбирается;
+  профиль предлагается с основанием и с той моделью, которая достанется на
+  этой машине (`onboarding_profile`); модели докачиваются одним нажатием
+  (`onboarding_models`), причём модель, которую установщик не умеет качать,
+  названа прямо — кнопки «скачать» у неё нет. Когда всё на месте, мастер
+  сворачивается в одну строку. Опрос — раз в пятнадцать секунд.
 - Ограничение: эталонный скриншот референса в репозитории отсутствует;
   визуальное сравнение и DPI 100/125/150 % — на приёмку. Снимки
   `docs/audit/screenshots/stage18-*.png` сняты в headless Chrome с подменённым

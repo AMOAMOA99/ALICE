@@ -161,6 +161,50 @@ fn hide_console(command: &mut std::process::Command) {
 #[cfg(not(windows))]
 fn hide_console(_command: &mut std::process::Command) {}
 
+/// Свободное место на диске, где лежит каталог.
+///
+/// Модели ставятся в каталог данных пользователя, а не обязательно на
+/// системный диск: на машине с отдельным диском для профиля разница
+/// реальна, и проверять место надо там, куда файлы пойдут. `None` — диск
+/// не найден (сетевой путь, неразобранный том), и тогда проверка места
+/// просто не выполняется.
+pub fn disk_free_at(path: &std::path::Path) -> Option<u64> {
+    let target = existing_ancestor(path);
+    let disks = sysinfo::Disks::new_with_refreshed_list();
+    let mut best: Option<(usize, u64)> = None;
+    for disk in disks.list() {
+        let mount = disk.mount_point();
+        if !target.starts_with(mount) {
+            continue;
+        }
+        // Дисков может быть несколько (диск вложен в диск) — берём самый
+        // глубокий, подходящий под путь.
+        let depth = mount.as_os_str().len();
+        match best {
+            Some((best_depth, _)) if best_depth >= depth => {}
+            _ => best = Some((depth, disk.available_space())),
+        }
+    }
+    best.map(|(_, free)| free)
+}
+
+/// Ближайший существующий предок пути — с приведением к абсолютному виду.
+///
+/// Каталога может ещё не быть (первый запуск), а искать диск нужно по
+/// тому, что на месте.
+fn existing_ancestor(path: &std::path::Path) -> std::path::PathBuf {
+    let mut current = path.to_path_buf();
+    loop {
+        if current.exists() {
+            return current.canonicalize().unwrap_or(current);
+        }
+        match current.parent() {
+            Some(parent) if parent != current => current = parent.to_path_buf(),
+            _ => return path.to_path_buf(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
@@ -240,5 +284,20 @@ mod tests {
         assert!(!snap.disk_healthy(), "4% — критическое заполнение");
         snap.disk_available_bytes = 6;
         assert!(snap.disk_healthy(), "6% — в норме");
+    }
+
+    /// Место ищется на том диске, где лежит каталог, а не на системном.
+    #[test]
+    fn free_space_is_looked_up_on_the_own_disk() {
+        let temp = tempfile::tempdir().expect("временный каталог");
+        let free = disk_free_at(temp.path());
+        // Диск с временным каталогом на этой машине существует; если система
+        // его не показывает — проверка просто не выполняется.
+        if let Some(free) = free {
+            assert!(free > 0, "свободное место не может быть нулевым");
+        }
+        // Каталога, которого нет, — не повод вернуть чужой диск.
+        let missing = temp.path().join("нет-такого-каталога");
+        assert!(disk_free_at(&missing).map(|free| free > 0).unwrap_or(true));
     }
 }

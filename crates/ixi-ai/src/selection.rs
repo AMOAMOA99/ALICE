@@ -33,6 +33,20 @@ impl Default for Requirements {
     }
 }
 
+/// Требования к модели диалога.
+///
+/// Инструменты нужны всегда: агентский цикл — основной режим работы IXI.
+/// Функция одна на всех, кто выбирает модель для диалога: ядро и мастер
+/// первого запуска. Расхождение требований означало бы, что мастер
+/// показывает человеку одну модель, а ядро поднимает другую.
+pub fn dialogue_requirements() -> Requirements {
+    Requirements {
+        needs_tools: true,
+        min_context: 4096,
+        ..Default::default()
+    }
+}
+
 /// Почему модель не подошла.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rejection {

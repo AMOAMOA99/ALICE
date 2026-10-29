@@ -179,7 +179,13 @@ pub struct Runtime {
     /// Память в общем владении: ею же пишется журнал запроса, а две
     /// отдельные выгрузки одного файла расходились бы во времени.
     memory: Arc<ixi_memory::MemoryDb>,
-    profile: String,
+    /// Профиль ресурсов, под который поднимается модель.
+    ///
+    /// Отдельный мьютекс, а не поле: профиль меняют из мастера первого
+    /// запуска, и ждать конца текущего ответа ради строки в настройках
+    /// дороже, чем сама строка. Замок держится на чтение и запись — на
+    /// микросекунды, а не на время генерации.
+    profile: Arc<std::sync::Mutex<String>>,
     memory_path: PathBuf,
     /// Удалённый провайдер, если секция `[modules.remote]` заполнена.
     /// Текстовые запросы уходят туда; при любой ошибке — откат на локальную
@@ -266,7 +272,7 @@ impl Runtime {
             guard: Some(guard),
             bridge,
             memory,
-            profile: profile.to_string(),
+            profile: Arc::new(std::sync::Mutex::new(profile.to_string())),
             memory_path,
             remote,
             model: std::sync::Mutex::new(None),
@@ -275,8 +281,24 @@ impl Runtime {
     }
 
     /// Профиль ресурсов, под который поднимается модель.
-    pub fn profile(&self) -> &str {
-        &self.profile
+    pub fn profile(&self) -> String {
+        self.profile
+            .lock()
+            .map(|profile| profile.clone())
+            .unwrap_or_default()
+    }
+
+    /// Сменить профиль на лету.
+    ///
+    /// Ядро перезапускать не нужно: резидентная модель выбирается по
+    /// профилю при каждом обращении, поэтому смена профиля означает другой
+    /// выбор модели — прежняя гасится, новая поднимается. Меняется сама
+    /// строка профиля: её читает `configured_profile`, из неё же берётся
+    /// имя воркера супервизора.
+    pub fn set_profile(&self, profile: &str) {
+        if let Ok(mut slot) = self.profile.lock() {
+            *slot = profile.to_string();
+        }
     }
 
     /// Путь к памяти, с которой работает runtime.
@@ -614,7 +636,7 @@ impl Runtime {
 
     /// Профиль, заданный пользователем в интерфейсе.
     fn configured_profile(&self) -> Profile {
-        resources_profile(&self.profile)
+        resources_profile(&self.profile())
     }
 
     /// Ответить на просьбу в голосовом режиме: короткая фраза и реальные часы.
@@ -801,12 +823,11 @@ pub fn ai_readiness() -> AiReadiness {
 /// Требования к модели диалога.
 ///
 /// Инструменты нужны всегда: агентский цикл — основной режим работы IXI.
+/// Функция одна на всех, кто выбирает модель для диалога: ядро и мастер
+/// первого запуска. Расхождение требований означало бы, что мастер
+/// показывает человеку одну модель, а ядро поднимает другую.
 fn model_requirements() -> ixi_ai::Requirements {
-    ixi_ai::Requirements {
-        needs_tools: true,
-        min_context: 4096,
-        ..Default::default()
-    }
+    ixi_ai::dialogue_requirements()
 }
 
 /// Путь к пользовательской памяти.
@@ -820,14 +841,13 @@ pub fn memory_path() -> PathBuf {
 
 /// Профиль ресурсов по имени из интерфейса.
 ///
-/// Ключи (`Eco`, `Balanced`, `Performance`) не зависят от языка интерфейса:
-/// в состояние они пишутся именно так.
+/// Ключи (`Eco`, `Balanced`, `Performance`, `Adaptive`) не зависят от языка
+/// интерфейса: в состояние они пишутся именно так. Разбор общий с
+/// `ixi_resources::Profile` — раньше здесь был свой список из трёх имён, и
+/// «Adaptive» молча превращался в «Eco»: человек выбирал одно, а ядро
+/// делало другое, и узнать об этом можно было только по отклику.
 pub fn resources_profile(name: &str) -> Profile {
-    match name {
-        "Performance" => Profile::Performance,
-        "Balanced" => Profile::Balanced,
-        _ => Profile::Eco,
-    }
+    Profile::parse(name).unwrap_or(Profile::Eco)
 }
 
 /// Цель для текстового запроса.
@@ -1060,6 +1080,18 @@ mod tests {
         assert_eq!(resources_profile("Eco"), Profile::Eco);
         assert_eq!(resources_profile("что-то"), Profile::Eco);
         assert!(started.elapsed() < LIMIT);
+    }
+
+    /// Профиль из настроек читается тем же разбором, что и в каталоге
+    /// профилей. Раньше здесь был свой список из трёх имён, и «Adaptive»
+    /// молча превращался в «Eco»: человек выбирал одно, а ядро делало
+    /// другое, и узнать об этом можно было только по отклику.
+    #[test]
+    fn every_profile_name_is_read_as_itself() {
+        assert_eq!(resources_profile("Adaptive"), Profile::Adaptive);
+        assert_eq!(resources_profile("adaptive"), Profile::Adaptive);
+        // Написание не важно — важно, чтобы профиль не подменялся.
+        assert_eq!(resources_profile("performance"), Profile::Performance);
     }
 
     /// Резидентность сравнивается по модели, а не по подписи профиля.

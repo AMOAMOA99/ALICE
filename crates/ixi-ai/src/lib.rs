@@ -11,6 +11,8 @@
 //!   вызову инструментов, лицензии и автономности (Шаг 12.2);
 //! * [`selection`] — выбор модели под требования и ресурсы с перечнем причин
 //!   отказа (Шаг 12.3);
+//! * [`onboarding`] — план первого запуска: профиль под машину и модели,
+//!   которых не хватает;
 //! * [`local`] — обнаружение `llama-server`, проверка ресурсов до загрузки,
 //!   запуск и остановка сервера.
 //!
@@ -28,6 +30,7 @@ pub mod kv_cache;
 pub mod local;
 pub mod message;
 pub mod model_registry;
+pub mod onboarding;
 pub mod openai;
 pub mod provider;
 pub mod routing;
@@ -52,6 +55,10 @@ pub use local::{
 pub use message::{
     ChatRequest, ChatResponse, FinishReason, Message, Role, ToolCall, ToolSpec, Usage,
 };
+pub use onboarding::{
+    dialogue_need, human_name, installer_name, profile_view, recommend, voice_need, ModelNeed,
+    ProfileView, Recommendation,
+};
 pub use openai::OpenAiCompatProvider;
 pub use provider::{AiProvider, Availability, ProviderCapabilities};
 pub use routing::{
@@ -59,7 +66,7 @@ pub use routing::{
     Tier, ROUTING_ENV,
 };
 pub use selection::{
-    select, select_available, select_exact, select_exact_available, Rejection, Requirements,
-    Selection,
+    dialogue_requirements, select, select_available, select_exact, select_exact_available,
+    Rejection, Requirements, Selection,
 };
 pub use service::{AiRouter, ChatOutcome, LocalAi, PreparedAi, RouterStep};

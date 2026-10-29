@@ -62,6 +62,9 @@ pub async fn dispatch(desktop: &Arc<Desktop>, command: &str, args: Value) -> Res
         "tasks" => to_json(tasks(desktop).await?),
         "health" => to_json(health(desktop)),
         "health_fix" => to_json(health_fix(desktop, arg(&args, "id")?)?),
+        "onboarding" => to_json(onboarding(desktop)),
+        "onboarding_profile" => to_json(onboarding_profile(desktop, arg(&args, "name")?)?),
+        "onboarding_models" => to_json(onboarding_models(desktop, arg(&args, "model")?)?),
         "send_command" => to_json(
             send_command(
                 desktop,
