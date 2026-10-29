@@ -664,6 +664,14 @@ OBSERVE → INTERPRET → PLAN → VALIDATE → EXECUTE → VERIFY → (RECOVER)
 - UIA — Python-воркер `services/desktop/uia_worker.py`; глубина 1–32, узлов
   1–20 000; поля `IsPassword` не отдают имя и значение.
 - WinRT-OCR остаётся диагностическим экспериментом, не рабочим движком.
+- `web.read` (`ixi_autonomy::web_tools`) — чтение страницы через браузерный
+  воркер: возвращает «Источник: <итоговый адрес>», заголовок и текст,
+  обрезанный по `max_chars` (по умолчанию 4000, предел 12 000) с пометкой об
+  обрезке. Схема — только http/https: локальные файлы читает `doc.read`.
+  `external_output: true` — текст страницы недоверенный. Браузер один на
+  процесс (`shared_browser`): второй экземпляр поднял бы вторую копию
+  Chromium. Живая проверка — `cae_criteria::web_read_tool_returns_the_page_with_its_source`
+  (локальный HTTP-сервер, без внешней сети).
 
 ## 7. Память и обучение
 

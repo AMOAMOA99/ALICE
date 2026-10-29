@@ -28,6 +28,76 @@ fn browser_available() -> bool {
     ixi_autonomy::Browser::new().probe().is_ok()
 }
 
+/// Локальный HTTP-сервер над каталогом: живая проверка без внешней сети.
+fn serve(root: &std::path::Path) -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("порт");
+    let port = listener.local_addr().expect("адрес").port();
+    let server_root = root.to_path_buf();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().take(8) {
+            let Ok(mut stream) = stream else { continue };
+            use std::io::{Read, Write};
+            let mut buffer = [0u8; 2048];
+            let _ = stream.read(&mut buffer);
+            let request = String::from_utf8_lossy(&buffer);
+            let path = request
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or("/")
+                .trim_start_matches('/');
+            let path = if path.is_empty() { "index.html" } else { path };
+            let body = std::fs::read_to_string(server_root.join(path))
+                .unwrap_or_else(|_| "<html><title>404</title><body>missing</body></html>".into());
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    port
+}
+
+/// Чтение страницы инструментом: текст приходит вместе с источником.
+///
+/// Источник — не украшение: ответ по странице должен называть, откуда он, и
+/// проверка идёт по нему первым.
+#[test]
+fn web_read_tool_returns_the_page_with_its_source() {
+    use ixi_tasks::executor::ToolExecutor;
+    bounded("web.read", Duration::from_secs(120), || {
+        if !browser_available() {
+            eprintln!("браузер недоступен: сценарий пропущен (честный Unavailable)");
+            return;
+        }
+        let root = tempfile::tempdir().expect("каталог");
+        std::fs::write(
+            root.path().join("index.html"),
+            "<html><head><title>IXI read</title></head><body><h1>Заголовок</h1><p>IXI page 42</p></body></html>",
+        )
+        .expect("страница");
+        let port = serve(root.path());
+        let url = format!("http://127.0.0.1:{port}/index.html");
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let args = format!(r#"{{"url":"{url}"}}"#);
+        let outcome = runtime.block_on(ixi_autonomy::WebReadTool.execute(&args, &cancel));
+        assert!(outcome.is_success(), "статус {:?}", outcome.status);
+        let content = outcome.data.unwrap_or_default();
+        assert!(
+            content.starts_with(&format!("Источник: {url}")),
+            "{content}"
+        );
+        assert!(content.contains("Заголовок: IXI read"), "{content}");
+        assert!(content.contains("IXI page 42"), "{content}");
+    });
+}
+
 #[test]
 fn browser_opens_a_local_page_and_extracts_text() {
     bounded("браузер", Duration::from_secs(120), || {

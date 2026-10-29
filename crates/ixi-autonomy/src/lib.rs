@@ -22,6 +22,7 @@ pub mod target;
 pub mod tools;
 pub mod verify;
 pub mod web;
+pub mod web_tools;
 
 pub use admin::{Admin, Installer, Package, ServiceState};
 pub use bench::{run_uia_benchmark, verdict_uia, GroundTruthUia, GroundingReport, Verdict};
@@ -47,3 +48,4 @@ pub use verify::{
     PromiseVerdict, RetriedVerification, Verification, VerifyRetryConfig,
 };
 pub use web::{search, Browser, DocumentPage, Documents, WebError};
+pub use web_tools::WebReadTool;
