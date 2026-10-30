@@ -1039,3 +1039,11 @@ export interface ApplyOutcome {
   /** Что получилось. */
   note: string;
 }
+
+/** Что дало подтверждение улучшения. */
+export interface ConfirmOutcome {
+  /** Сколько очков начислено. */
+  xp: number;
+  /** Человеческая строка об итоге. */
+  note: string;
+}

@@ -34,8 +34,8 @@ pub use components::{components_report, ComponentModel, ComponentOrphan, Compone
 pub use confirm::{ConfirmationAnswer, Confirmations, PendingConfirmation};
 pub use dispatch::{dispatch, COMMANDS};
 pub use errors::{
-    error_apply, error_fix, error_help, errors_recent, ApplyOutcome, ErrorHelp, FixProposal,
-    HelpHit, RequestError,
+    error_apply, error_confirm, error_fix, error_help, errors_recent, ApplyOutcome, ConfirmOutcome,
+    ErrorHelp, FixProposal, HelpHit, RequestError,
 };
 pub use feed::{knowledge_feed, FeedPage, FeedReport};
 pub use install::DownloadView;
@@ -2590,6 +2590,12 @@ fn learning_experiments(desktop: &Arc<Desktop>) -> Result<Vec<serde_json::Value>
     Ok(experiments.iter().map(experiment_json).collect())
 }
 
+/// Вид опыта: подтверждённое улучшение.
+///
+/// Именно этот вид опыта приносит очки за надёжность: человек подтвердил,
+/// что исправление помогло. Поиск решения и факт попытки очков не дают.
+pub(crate) const RELIABILITY_KIND: &str = "reliability_confirmed";
+
 /// Снимок Evolution Engine для панели (профиль, навыки, квесты).
 fn evolution_snapshot(desktop: &Arc<Desktop>) -> Result<serde_json::Value, String> {
     let db = ixi_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
@@ -2603,16 +2609,27 @@ fn evolution_snapshot(desktop: &Arc<Desktop>) -> Result<serde_json::Value, Strin
         .iter()
         .filter(|e| e.decision == ixi_learning::ExperimentDecision::Accepted)
         .count();
-    let observations = db
-        .experience_stats()
-        .map_err(|e| e.to_string())?
-        .total_observations;
+    let stats = db.experience_stats().map_err(|e| e.to_string())?;
+    // Подтверждённые улучшения считаются отдельно от наблюдений опыта: иначе
+    // одно и то же начисление получило бы и очко за след, и очки за
+    // достижение. Наблюдений опыта — минус подтверждённые.
+    let reliability: u64 = stats
+        .by_kind
+        .iter()
+        .filter(|kind| kind.kind == RELIABILITY_KIND)
+        .map(|kind| kind.observations.max(0) as u64)
+        .sum();
+    let observations = stats
+        .total_observations
+        .saturating_sub(reliability as i64)
+        .max(0) as u64;
     // Очки и уровень — по методике: числа наград не повторяются здесь,
     // иначе они разошлись бы с начислением.
     let tally = ixi_learning::XpModel::CURRENT.tally(
         acquired_skills as u64,
         accepted_experiments as u64,
-        observations as u64,
+        observations,
+        reliability,
     );
 
     Ok(serde_json::json!({
@@ -2624,6 +2641,8 @@ fn evolution_snapshot(desktop: &Arc<Desktop>) -> Result<serde_json::Value, Strin
         "migratedFrom": snap.migrated_from,
         "economy": {
             "xp": tally.xp,
+            // Подтверждённые улучшения — сколько раз человек сказал «помогло».
+            "reliabilityConfirmed": reliability,
             "researchPoints": tally.research_points,
             "developmentPoints": tally.development_points,
             "level": tally.level,

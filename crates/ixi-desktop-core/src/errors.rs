@@ -350,7 +350,11 @@ pub struct ApplyOutcome {
 ///
 /// # Errors
 /// Неизвестное действие или действие `none`.
-pub fn error_apply(desktop: &Arc<Desktop>, action: String) -> Result<ApplyOutcome, String> {
+pub fn error_apply(
+    desktop: &Arc<Desktop>,
+    action: String,
+    error: Option<String>,
+) -> Result<ApplyOutcome, String> {
     let Some(action) = FixAction::from_name(&action) else {
         return Err(format!("неизвестное действие: {action}"));
     };
@@ -372,11 +376,83 @@ pub fn error_apply(desktop: &Arc<Desktop>, action: String) -> Result<ApplyOutcom
         }
         FixAction::None => return Err("предлагать нечего".to_string()),
     };
+    // Применение запоминается: без него подтвердить улучшение нечем, а
+    // подтверждение без применения — это просто «помогло» без основания.
+    if let Some(error) = error.filter(|text| !text.trim().is_empty()) {
+        if let Ok(db) = ixi_memory::MemoryDb::open(&desktop.memory_path) {
+            let _ = db.record_experience(APPLY_KIND, &normalize_error(&error), action.as_str());
+        }
+    }
     Ok(ApplyOutcome {
         action: action.as_str().to_string(),
         note,
     })
 }
+
+/// Что дало подтверждение улучшения.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfirmOutcome {
+    /// Сколько очков начислено за подтверждение.
+    pub xp: u64,
+    /// Человеческая строка об итоге.
+    pub note: String,
+}
+
+/// Подтвердить, что исправление помогло.
+///
+/// Очки даёт **подтверждение человека**, а не факт поиска и не факт попытки:
+/// поиск решения очков не приносит вовсе. Подтверждение засчитывается один раз
+/// на ошибку: повторное нажатие «помогло» не накручивает очки, а говорит,
+/// что уже засчитано.
+///
+/// # Errors
+/// Нет ошибки, по ней ничего не применялось или подтверждение уже было.
+pub fn error_confirm(
+    desktop: &Arc<Desktop>,
+    error: Option<String>,
+) -> Result<ConfirmOutcome, String> {
+    let message = match error {
+        Some(text) if !text.trim().is_empty() => text,
+        _ => errors_recent(desktop, Some(1))?
+            .into_iter()
+            .next()
+            .map(|record| record.summary)
+            .ok_or_else(|| "нет запомненных ошибок: нечего подтверждать".to_string())?,
+    };
+    let key = normalize_error(&message);
+    let db = ixi_memory::MemoryDb::open(&desktop.memory_path).map_err(|error| error.to_string())?;
+    let records = db
+        .experience_summary(200)
+        .map_err(|error| error.to_string())?;
+    let applied = records
+        .iter()
+        .any(|record| record.kind == APPLY_KIND && record.key == key);
+    if !applied {
+        return Err("исправление по этой ошибке не применялось: нечего подтверждать".to_string());
+    }
+    let already = records
+        .iter()
+        .any(|record| record.kind == crate::RELIABILITY_KIND && record.key == key);
+    if already {
+        return Ok(ConfirmOutcome {
+            xp: 0,
+            note: "уже подтверждено: очки повторно не начисляются".to_string(),
+        });
+    }
+    db.record_experience(crate::RELIABILITY_KIND, &key, &message)
+        .map_err(|error| error.to_string())?;
+    let xp = ixi_learning::XpModel::CURRENT
+        .award(ixi_learning::economy::AwardKind::ReliabilityConfirmed)
+        .xp;
+    Ok(ConfirmOutcome {
+        xp,
+        note: format!("улучшение подтверждено: +{xp} очков"),
+    })
+}
+
+/// Вид опыта: применённое исправление.
+const APPLY_KIND: &str = "error_apply";
 
 /// Вопрос к модели: выбрать одно действие из списка.
 const FIX_PROMPT: &str = "Ты предлагаешь одно действие, чтобы исправить ошибку. Возможные действия: retry_model — перезапустить модель; install_ai — докачать компоненты; components_report — посмотреть файлы компонентов; background_off — выключить фоновое чтение; none — предложить нечего. Ответь ОДНОЙ строкой: имя действия, двоеточие, короткая причина. Ничего не выдумывай и не выполняй.";

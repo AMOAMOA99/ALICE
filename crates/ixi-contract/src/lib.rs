@@ -277,7 +277,12 @@ command_registry! {
         false;
 
     "error_apply" => System, "Применить предложенное исправление: только одно из закрытого списка, по названию.",
-        [ArgSpec::required("action", ArgType::String, "Действие: retry_model, install_ai, components_report, background_off.")],
+        [ArgSpec::required("action", ArgType::String, "Действие: retry_model, install_ai, components_report, background_off."),
+         ArgSpec::optional("error", ArgType::String, "Текст ошибки, к которой относится исправление.")],
+        true;
+
+    "error_confirm" => System, "Подтвердить, что исправление помогло: очки за подтверждённое улучшение, не за факт поиска.",
+        [ArgSpec::optional("error", ArgType::String, "Текст ошибки; по умолчанию — последняя запомненная.")],
         true;
 
     "components_report" => System, "Состав компонентов: движок, модели, битые файлы и лишние GGUF на диске.",

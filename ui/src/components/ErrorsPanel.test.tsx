@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   errorHelp: vi.fn(),
   errorFix: vi.fn(),
   errorApply: vi.fn(),
+  errorConfirm: vi.fn(),
 }));
 
 vi.mock("../lib/bridge", () => ({
@@ -24,6 +25,7 @@ beforeEach(() => {
   mocks.errorHelp.mockReset();
   mocks.errorFix.mockReset();
   mocks.errorApply.mockReset();
+  mocks.errorConfirm.mockReset();
 });
 
 const failure: RequestError = {
@@ -110,7 +112,10 @@ describe("ErrorsPanel", () => {
       fireEvent.click(screen.getByText("Выполнить"));
 
       await waitFor(() =>
-        expect(mocks.errorApply).toHaveBeenCalledWith("install_ai"),
+        expect(mocks.errorApply).toHaveBeenCalledWith(
+          "install_ai",
+          "Модель не загрузилась: нет файла",
+        ),
       );
       expect(await screen.findByText("Загрузка компонентов ИИ началась")).toBeTruthy();
     },
@@ -134,6 +139,42 @@ describe("ErrorsPanel", () => {
 
       expect(await screen.findByText(/Предложить нечего/)).toBeTruthy();
       expect(screen.queryByText("Выполнить")).toBeNull();
+    },
+    TEST_TIMEOUT,
+  );
+
+  it(
+    "после применения появляется «Помогло», и подтверждение идёт в ядро",
+    async () => {
+      mocks.errorsRecent.mockResolvedValue([failure]);
+      mocks.errorFix.mockResolvedValue({
+        action: "retry_model",
+        reason: "модель зависла",
+        note: "предложено: retry_model",
+      });
+      mocks.errorApply.mockResolvedValue({
+        action: "retry_model",
+        note: "Модель перезапущена",
+      });
+      mocks.errorConfirm.mockResolvedValue({
+        xp: 5,
+        note: "улучшение подтверждено: +5 очков",
+      });
+      render(<ErrorsPanel />);
+      await screen.findByText("Модель не загрузилась: нет файла");
+
+      fireEvent.click(screen.getByText("выбрать"));
+      fireEvent.click(screen.getByText("Предложить исправление"));
+      await screen.findByText(/Предложено: retry_model/);
+      fireEvent.click(screen.getByText("Выполнить"));
+      await screen.findByText("Модель перезапущена");
+
+      fireEvent.click(screen.getByText("Помогло"));
+
+      expect(await screen.findByText(/улучшение подтверждено/)).toBeTruthy();
+      expect(mocks.errorConfirm).toHaveBeenCalledWith(
+        "Модель не загрузилась: нет файла",
+      );
     },
     TEST_TIMEOUT,
   );

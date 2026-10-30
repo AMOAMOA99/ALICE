@@ -18,6 +18,19 @@
 //! миграции стал бы выдумкой. Поэтому [`XpModel::overall`] помнит, как считала
 //! каждая версия, а [`XpModel::migrate_from`] сравнивает старое с новым.
 //!
+//! # Что изменилось в версии 3
+//!
+//! **Подтверждённое улучшение начало приносить очки.** Вид награды
+//! [`AwardKind::ReliabilityConfirmed`] был объявлен, но писателя у него не
+//! было: очки за надёжность начисляться было некому. Теперь их даёт
+//! подтверждение человека — «исправление помогло» после применённого
+//! действия. Поиск решения и сам факт попытки очков не дают: очки идут за
+//! подтверждённое улучшение, а не за факт поиска.
+//!
+//! Формула счёта изменилась, поэтому версия поднята: старые и новые начисления
+//! несравнимы, а пересчёт старой базы по новой методике — отдельный отчёт о
+//! миграции.
+//!
 //! # Что изменилось в версии 2
 //!
 //! 1. **Общая оценка взвешивается по объёму доказательств.** В версии 1 она
@@ -33,7 +46,7 @@ use crate::economy::{AwardKind, Economy};
 use crate::evolution::{DimensionSample, EvolutionProfile, SkillGraph};
 
 /// Версия методики, по которой считает эта сборка.
-pub const CURRENT_VERSION: u16 = 2;
+pub const CURRENT_VERSION: u16 = 3;
 
 /// Сколько опыта стоит один уровень.
 ///
@@ -269,14 +282,18 @@ impl XpModel {
         skills_acquired: u64,
         experiments_accepted: u64,
         observations: u64,
+        reliability_confirmed: u64,
     ) -> XpTally {
         let skill = self.award(AwardKind::SkillAcquired);
         let experiment = self.award(AwardKind::ExperimentAccepted);
+        let reliability = self.award(AwardKind::ReliabilityConfirmed);
         let xp = skills_acquired
             .saturating_mul(skill.xp)
             .saturating_add(experiments_accepted.saturating_mul(experiment.xp))
             // Наблюдение опыта — одно очко: это след, а не достижение.
-            .saturating_add(observations);
+            .saturating_add(observations)
+            // Подтверждённое улучшение — достижение, а не след.
+            .saturating_add(reliability_confirmed.saturating_mul(reliability.xp));
         XpTally {
             xp,
             research_points: experiments_accepted.saturating_mul(experiment.research_points),
@@ -425,7 +442,9 @@ mod tests {
             &graph,
         );
 
-        assert_eq!((report.from, report.to), (1, 2));
+        // Цель миграции — текущая методика: номер меняется с её версией,
+        // и тест не должен ломаться на каждом подъёме.
+        assert_eq!((report.from, report.to), (1, CURRENT_VERSION));
         assert_eq!(report.mastery_changes.len(), 1);
         assert_eq!(report.mastery_changes[0].skill, "open-app");
         assert_eq!(report.mastery_changes[0].before, Mastery::Novice);
@@ -471,5 +490,45 @@ mod tests {
         let award = XpModel::CURRENT.award(AwardKind::ExperimentAccepted);
         assert_eq!(award.xp, 25);
         assert_eq!(award.research_points, 20);
+    }
+
+    /// Подтверждённое улучшение стоит больше наблюдения опыта.
+    ///
+    /// Наблюдение — след, очко; подтверждение — достижение, и очки за него
+    /// даёт сама методика, а не повторённое здесь число.
+    #[test]
+    fn a_confirmed_improvement_is_worth_more_than_an_observation() {
+        let model = XpModel::CURRENT;
+        let observation = model.tally(0, 0, 1, 0);
+        let confirmed = model.tally(0, 0, 0, 1);
+        assert_eq!(observation.xp, 1);
+        assert_eq!(
+            confirmed.xp,
+            model.award(AwardKind::ReliabilityConfirmed).xp
+        );
+        assert!(confirmed.xp > observation.xp);
+    }
+
+    /// Подтверждения не вытесняют наблюдения: они считаются рядом.
+    #[test]
+    fn confirmations_and_observations_are_counted_together() {
+        let model = XpModel::CURRENT;
+        let tally = model.tally(0, 0, 3, 2);
+        let expected = 3 + 2 * model.award(AwardKind::ReliabilityConfirmed).xp;
+        assert_eq!(tally.xp, expected);
+    }
+
+    /// Методика прежней версии остаётся известной: по ней считается миграция.
+    #[test]
+    fn the_previous_version_is_still_known() {
+        assert!(
+            XpModel::of(2).is_some(),
+            "методика версии 2 нужна для миграции"
+        );
+        assert!(XpModel::of(CURRENT_VERSION).is_some());
+        assert!(
+            XpModel::of(CURRENT_VERSION + 1).is_none(),
+            "новая методика не наша"
+        );
     }
 }

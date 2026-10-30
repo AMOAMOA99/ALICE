@@ -37,6 +37,7 @@ import type {
   ErrorHelp,
   FixProposal,
   ApplyOutcome,
+  ConfirmOutcome,
   JournalChainView,
   KnowledgeGraphView,
   KnowledgePath,
@@ -289,8 +290,11 @@ export const bridge = {
   errorFix: (error?: string): Promise<FixProposal> =>
     call<FixProposal>("error_fix", error ? { error } : {}),
   /** Применить предложенное исправление: только действие из закрытого списка. */
-  errorApply: (action: string): Promise<ApplyOutcome> =>
-    call<ApplyOutcome>("error_apply", { action }),
+  errorApply: (action: string, error?: string): Promise<ApplyOutcome> =>
+    call<ApplyOutcome>("error_apply", error ? { action, error } : { action }),
+  /** Подтвердить, что исправление помогло: очки за подтверждённое улучшение. */
+  errorConfirm: (error?: string): Promise<ConfirmOutcome> =>
+    call<ConfirmOutcome>("error_confirm", error ? { error } : {}),
   /** Состав компонентов: движок, модели, битые файлы и лишние GGUF. */
   componentsReport: (): Promise<ComponentsReport> => call<ComponentsReport>("components_report"),
   /** Фоновое чтение: без аргумента — состояние, с аргументом — включить или выключить. */

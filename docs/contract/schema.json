@@ -23,6 +23,7 @@
         "error_help",
         "error_fix",
         "error_apply",
+        "error_confirm",
         "components_report",
         "send_command",
         "synthesize_speech",
@@ -350,6 +351,10 @@
           "action": {
             "description": "Действие: retry_model, install_ai, components_report, background_off.",
             "type": "string"
+          },
+          "error": {
+            "description": "Текст ошибки, к которой относится исправление.",
+            "type": "string"
           }
         },
         "required": [
@@ -361,6 +366,22 @@
       "group": "system",
       "mutating": true,
       "name": "error_apply"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "description": "Текст ошибки; по умолчанию — последняя запомненная.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "doc": "Подтвердить, что исправление помогло: очки за подтверждённое улучшение, не за факт поиска.",
+      "group": "system",
+      "mutating": true,
+      "name": "error_confirm"
     },
     {
       "args": {

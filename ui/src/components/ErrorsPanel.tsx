@@ -1,4 +1,4 @@
-import { LifeBuoy, Search, Wrench } from "lucide-react";
+import { LifeBuoy, Search, ThumbsUp, Wrench } from "lucide-react";
 import { useCallback, useState } from "react";
 import { bridge } from "../lib/bridge";
 import { usePolled } from "../hooks/usePolled";
@@ -28,6 +28,7 @@ export function ErrorsPanel() {
   const [help, setHelp] = useState<ErrorHelp | null>(null);
   const [proposal, setProposal] = useState<FixProposal | null>(null);
   const [outcome, setOutcome] = useState<string | null>(null);
+  const [applied, setApplied] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
 
   const errors = data ?? [];
@@ -71,16 +72,37 @@ export function ErrorsPanel() {
     setBusy("apply");
     setFailure(null);
     try {
-      const result = await bridge.errorApply(proposal.action);
+      // Текст ошибки идёт вместе с действием: без него ядро не сможет связать
+      // применённое исправление с ошибкой, а значит — и подтвердить улучшение.
+      const result = await bridge.errorApply(
+        proposal.action,
+        selected ?? undefined,
+      );
       setOutcome(result.note);
       setProposal(null);
+      setApplied(true);
       refresh();
     } catch (cause) {
       setFailure(messageOf(cause));
     } finally {
       setBusy(null);
     }
-  }, [proposal, refresh]);
+  }, [proposal, refresh, selected]);
+
+  const confirm = useCallback(async () => {
+    setBusy("confirm");
+    setFailure(null);
+    try {
+      const result = await bridge.errorConfirm(selected ?? undefined);
+      setOutcome(result.note);
+      setApplied(false);
+      refresh();
+    } catch (cause) {
+      setFailure(messageOf(cause));
+    } finally {
+      setBusy(null);
+    }
+  }, [refresh, selected]);
 
   return (
     <Panel
@@ -161,6 +183,18 @@ export function ErrorsPanel() {
                 </li>
               ))}
             </ul>
+          ) : null}
+
+          {applied ? (
+            <button
+              type="button"
+              className="button button--tiny"
+              disabled={busy !== null}
+              onClick={() => void confirm()}
+            >
+              <ThumbsUp size={12} aria-hidden="true" />
+              {busy === "confirm" ? "Подтверждаю…" : "Помогло"}
+            </button>
           ) : null}
 
           {proposal ? (

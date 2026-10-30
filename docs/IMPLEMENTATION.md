@@ -62,7 +62,7 @@ Workspace: 23 крейт + `apps/core-daemon` (воспроизводимое я
 | `apps/electron` | Electron-оболочка: main, sandbox-preload, IPC-контракт; ядро отдельным процессом |
 | `apps/core-daemon` | Процесс ядра: JSON-RPC 2.0 по stdio, общий `dispatch` |
 | `ixi-contract` | Реестр команд ядра: имена, аргументы, типы; генерация TS-контракта и JSON Schema (Фаза 1) |
-| `ixi-desktop-core` | Состояние оболочки и 73 команд без Electron (этап 13 + 18) |
+| `ixi-desktop-core` | Состояние оболочки и 74 команд без Electron (этап 13 + 18) |
 
 Правило зависимостей: только вниз по слоям, без циклов. `ui → runtime → {ai,
 autonomy, memory, resources, tools, core}`; обратных зависимостей нет.
@@ -74,7 +74,7 @@ autonomy, memory, resources, tools, core}`; обратных зависимос�
 `null`; ошибка — `{ "ok": false, "error": "..." }`.
 
 Единый `dispatch` из `ixi-desktop-core` используется обоими процессами:
-`apps/core-daemon` (JSON-RPC по stdio) и Electron IPC. Набор (73 команд) —
+`apps/core-daemon` (JSON-RPC по stdio) и Electron IPC. Набор (74 команд) —
 реестр `ixi-contract::COMMANDS`; из него генерируется белый список IPC в
 `apps/electron/src/core-contract.ts`, поэтому renderer не может вызвать ничего
 вне него, а расхождение списков ломает сборку, а не работу у пользователя.
@@ -111,7 +111,7 @@ TypeScript-контракте, в тесте паритета и текстом 
 
 | Группа | Команды |
 |---|---|
-| Состояние | `system_state`, `telemetry`, `events`, `journal_recent`, `journal_chain`, `tasks`, `health`, `health_fix`, `onboarding`, `onboarding_profile`, `onboarding_models`, `knowledge_feed`, `background_reading`, `errors_recent`, `error_help`, `error_fix`, `error_apply`, `components_report` |
+| Состояние | `system_state`, `telemetry`, `events`, `journal_recent`, `journal_chain`, `tasks`, `health`, `health_fix`, `onboarding`, `onboarding_profile`, `onboarding_models`, `knowledge_feed`, `background_reading`, `errors_recent`, `error_help`, `error_fix`, `error_apply`, `error_confirm`, `components_report` |
 | Диалог | `send_command` |
 | Голос | `synthesize_speech`, `transcribe_audio`, `voice_stream`, `stop_speech`, `warm_voice`, `voice_settings`, `set_voice_setting` |
 | Память | `memory_entries`, `memory_similar`, `memory_remember`, `memory_forget`, `memory_set_entry_disabled`, `memory_set_domain`, `memory_import_json`, `memory_prune`, `memory_export_json`, `memory_duplicates` |
@@ -148,7 +148,7 @@ TypeScript-контракте, в тесте паритета и текстом 
 `ixi-core-daemon`; Electron не запускает Rust внутри себя.
 
 - `crates/ixi-desktop-core` — состояние `Desktop`, снимки, голос, память,
-  Sentinel, обучение, медиа и погода; 73 команд, аргументы `camelCase`.
+  Sentinel, обучение, медиа и погода; 74 команд, аргументы `camelCase`.
 - `apps/core-daemon` — JSON-RPC 2.0 поверх stdio: одна строка — запрос, одна
   строка — ответ; в stdout только протокол, диагностика в stderr. Запросы
   выполняются параллельно; при закрытии stdin ядро дожидается ответов и
@@ -187,7 +187,7 @@ TypeScript-контракте, в тесте паритета и текстом 
   падает, если страница пуста или показала `.notice--error`. В отчёт входит
   `shell: {tray, shortcut, notifications}` и `walk: {pages, failures}`.
 - `apps/core-daemon/tests/parity.rs` — паритет команд: поднимает настоящий
-  daemon с изолированным `LOCALAPPDATA`, проверяет все 73 команд по JSON-RPC
+  daemon с изолированным `LOCALAPPDATA`, проверяет все 74 команд по JSON-RPC
   (формы ответов, память round-trip, импорт с подтверждением, обучение, голос,
   отказ неизвестной команде и неверным аргументам). Живые `send_command` и
   `synthesize_speech` в тесте не вызываются: им нужны модель и Qwen-TTS.
@@ -1000,6 +1000,14 @@ OBSERVE → INTERPRET → PLAN → VALIDATE → EXECUTE → VERIFY → (RECOVER)
 - **Счёт очков тоже здесь** (`XpModel::tally`): опыт, очки исследования и
   развития, уровень. Оболочка больше не повторяет числа наград у себя —
   иначе начисление и итог разошлись бы молча.
+- **Версия 3 (2026-10-30): подтверждённое улучшение начало приносить очки.**
+  Вид награды `ReliabilityConfirmed` был объявлен, но писателя у него не было:
+  очки за надёжность начисляться было некому. Теперь их даёт подтверждение
+  человека — «исправление помогло» после применённого действия (`error_confirm`).
+  Поиск решения и сам факт попытки очков не дают. Формула счёта изменилась,
+  поэтому версия поднята, а пересчёт старой базы — отдельный отчёт о миграции.
+  Подтверждения считаются **отдельно** от наблюдений опыта: иначе одно
+  начисление получило бы и очко за след, и очки за достижение.
 
 ### 7.7. Граф знаний
 
