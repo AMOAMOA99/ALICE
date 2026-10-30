@@ -396,6 +396,75 @@ pub fn from_reading(
     (entities, relations)
 }
 
+/// Темы, которые модель выписала из текста.
+///
+/// Правило домена: что считать темой из ответа модели. Модель отвечает
+/// списком, но список бывает с нумерацией, маркерами, кавычками и целыми
+/// предложениями вместо тем. Здесь всё это приводится к одному виду, а
+/// мусор отбрасывается — иначе в граф попали бы строки вроде «Вот пять тем:».
+///
+/// Уровень доверия у таких тем — [`Tier::Inferred`]: это вывод модели, а не
+/// точное имя из реестра. Связь, построенная на нём, не должна вытеснять
+/// наблюдение.
+pub fn topics_from_answer(answer: &str) -> Vec<String> {
+    let mut topics: Vec<String> = Vec::new();
+    for line in answer.lines() {
+        let Some(topic) = clean_topic(line) else {
+            continue;
+        };
+        let lowered = topic.to_lowercase();
+        if topics.iter().any(|known| known.to_lowercase() == lowered) {
+            continue;
+        }
+        topics.push(topic);
+        if topics.len() >= MAX_TOPICS {
+            break;
+        }
+    }
+    topics
+}
+
+/// Сколько тем берём из одного ответа модели.
+const MAX_TOPICS: usize = 5;
+
+/// Длина темы, дальше которой это уже предложение, а не тема.
+const MAX_TOPIC_CHARS: usize = 60;
+
+/// Одна строка ответа → тема (или ничего).
+fn clean_topic(line: &str) -> Option<String> {
+    let mut text = line.trim();
+    // Маркеры и нумерация: «- тема», «* тема», «• тема», «1. тема», «1) тема».
+    for marker in ["- ", "* ", "• ", "— "] {
+        if let Some(rest) = text.strip_prefix(marker) {
+            text = rest.trim();
+            break;
+        }
+    }
+    let numbered = text
+        .split_once(['.', ')'])
+        .filter(|(head, _)| !head.is_empty() && head.chars().all(|ch| ch.is_ascii_digit()))
+        .map(|(_, rest)| rest.trim());
+    if let Some(rest) = numbered {
+        text = rest;
+    }
+    // Строка с двоеточием на конце — заголовок списка («Вот пять тем:»), а не
+    // тема. Отбрасывается до чистки, иначе кавычки и пробелы спрятали бы
+    // двоеточие и заголовок стал бы темой.
+    if text.ends_with(':') {
+        return None;
+    }
+    let text = text.trim_matches(|ch: char| ch == '"' || ch == '«' || ch == '»' || ch == '`');
+    let text = text.trim();
+    if text.is_empty() || text.chars().count() > MAX_TOPIC_CHARS {
+        return None;
+    }
+    // Строка без букв — не тема (осталась пунктуация или цифры).
+    if !text.chars().any(char::is_alphabetic) {
+        return None;
+    }
+    Some(text.to_string())
+}
+
 /// Встречается ли фрагмент в тексте отдельным словом.
 fn contains_word(haystack: &str, needle: &str) -> bool {
     let bytes = haystack.as_bytes();
@@ -1039,5 +1108,47 @@ mod tests {
             NOW,
         );
         assert_eq!(relations.len(), 1, "{relations:?}");
+    }
+
+    /// Модель отвечает списком с маркерами и нумерацией — темы очищаются.
+    #[test]
+    fn a_model_list_becomes_clean_topics() {
+        let answer = "1. SQLCipher\n2) шифрование SQLite\n- ключи\n* миграция базы";
+        assert_eq!(
+            topics_from_answer(answer),
+            vec![
+                "SQLCipher".to_string(),
+                "шифрование SQLite".to_string(),
+                "ключи".to_string(),
+                "миграция базы".to_string()
+            ]
+        );
+    }
+
+    /// Повторы и пустые строки не превращаются в отдельные темы.
+    #[test]
+    fn repeats_and_blank_lines_are_dropped() {
+        let answer = "SQLCipher\n\n  \nsqlcipher\nSQLCipher";
+        assert_eq!(topics_from_answer(answer), vec!["SQLCipher".to_string()]);
+    }
+
+    /// Предложение вместо темы и строка без букв отбрасываются.
+    #[test]
+    fn sentences_and_noise_are_not_topics() {
+        let answer = format!(
+            "{}\n12345\nВот пять тем:",
+            "очень длинное предложение ".repeat(5)
+        );
+        assert!(topics_from_answer(&answer).is_empty(), "{answer}");
+    }
+
+    /// Тем берётся не больше пяти: ответ модели не должен раздувать граф.
+    #[test]
+    fn at_most_five_topics_are_taken() {
+        let answer = (1..=9)
+            .map(|n| format!("тема {n}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(topics_from_answer(&answer).len(), 5);
     }
 }

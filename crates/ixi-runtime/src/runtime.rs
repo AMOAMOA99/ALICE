@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use tracing::{info, warn};
 
 use ixi_ai::tools::{Confirmer, ToolBridge};
+use ixi_ai::AiProvider;
 use ixi_core::journal::{Chain, JournalKind, JournalNote};
 use ixi_core::CoreRuntime;
 use ixi_resources::{Profile, Restart, SystemSnapshot, WorkerSupervisor};
@@ -370,6 +371,37 @@ impl Runtime {
         // резидентная модель навсегда занимала бы карту как активная.
         resident.ai.server.mark_serving();
         let outcome = self.ask_with(resident.ai.server.provider(), text);
+        resident.ai.server.mark_idle();
+        outcome
+    }
+
+    /// Ответ модели без инструментов и без цепочки: узкий служебный вопрос.
+    ///
+    /// Нужен там, где модели задают не просьбу человека, а служебный вопрос
+    /// («выпиши темы из текста»): цикл инструментов и запись в журнал были бы
+    /// здесь шумом, а инструменты — лишним риском.
+    ///
+    /// # Errors
+    /// Модель не поднята или генерация не удалась.
+    pub fn plain_answer(&self, system: &str, user: &str) -> Result<String, String> {
+        let model = self.resident_model_for(Target::Profile(self.configured_profile()))?;
+        let resident = model
+            .as_ref()
+            .ok_or_else(|| "модель не подготовлена".to_string())?;
+        resident.ai.server.mark_serving();
+        let request = ixi_ai::ChatRequest::new(
+            "local",
+            vec![ixi_ai::Message::system(system), ixi_ai::Message::user(user)],
+        )
+        .with_temperature(0.2);
+        let cancel = ixi_core::cancel::CancelScope::new();
+        let outcome = resident
+            .ai
+            .server
+            .provider()
+            .generate(&request, &cancel)
+            .map(|response| response.text)
+            .map_err(|error| error.to_string());
         resident.ai.server.mark_idle();
         outcome
     }

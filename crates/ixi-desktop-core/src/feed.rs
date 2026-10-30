@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use serde::Serialize;
 
-use ixi_learning::knowledge::{self, EntityKind, Mention};
+use ixi_learning::knowledge::{self, Entity, EntityKind, Mention};
 
 use crate::Desktop;
 
@@ -37,6 +37,18 @@ const HITS_PER_PAGE: usize = 4;
 
 /// Сколько известных сущностей поднимаем перед чтением.
 const KNOWN_LIMIT: usize = 500;
+
+/// Сколько текста страницы отдаём модели для извлечения тем.
+///
+/// Больше не нужно: темы видны в первом экране текста, а платить за каждый
+/// токен на CPU — секундами ожидания.
+const EXTRACT_CHARS: usize = 4_000;
+
+/// Вопрос к модели: что считать темами страницы.
+///
+/// Форма ответа закрыта (одна тема в строке, без нумерации), потому что
+/// разбор ответа — правило домена, а не догадка оболочки.
+const TOPICS_PROMPT: &str = "Ты выписываешь темы из текста. Ответь от одной до пяти тем, каждая с новой строки, без нумерации, без пояснений и без вводной фразы. Только короткие имена существительные или словосочетания до пяти слов.";
 
 /// Одна прочитанная страница.
 #[derive(Debug, Clone, Serialize)]
@@ -68,6 +80,8 @@ pub struct FeedReport {
     pub entities: usize,
     /// Сколько связей записано.
     pub relations: usize,
+    /// Сколько тем выписала модель (0 — модели не было или она промолчала).
+    pub extracted: usize,
     /// Человеческая строка об итоге.
     pub note: String,
 }
@@ -104,6 +118,7 @@ pub fn knowledge_feed(
             skipped: already,
             entities: 0,
             relations: 0,
+            extracted: 0,
             note,
         });
     }
@@ -117,6 +132,7 @@ pub fn knowledge_feed(
         skipped: already,
         entities: 0,
         relations: 0,
+        extracted: 0,
         note: String::new(),
     };
 
@@ -133,12 +149,33 @@ pub fn knowledge_feed(
                 page.title = title;
                 page.chars = text.chars().count();
                 let at_ms = ixi_memory::now_millis();
-                let (entities, relations) = knowledge::from_reading(&topic, &text, &known, at_ms);
+                let (mut entities, mut relations) =
+                    knowledge::from_reading(&topic, &text, &known, at_ms);
+                // Темы от модели: страница знает и о том, чего в графе ещё
+                // нет. Уровень — `inferred`: это вывод, а не наблюдение.
+                let topic_id = knowledge::entity_id(EntityKind::Topic, &topic);
+                let mut added = 0;
+                for name in extracted_topics(desktop, &text) {
+                    let entity = Entity::new(EntityKind::Topic, name, at_ms);
+                    if entities.iter().any(|known| known.id == entity.id) {
+                        continue;
+                    }
+                    relations.push(knowledge::Relation::new(
+                        topic_id.clone(),
+                        entity.id.clone(),
+                        knowledge::RelationKind::MentionedWith,
+                        knowledge::Tier::Inferred,
+                        at_ms,
+                    ));
+                    entities.push(entity);
+                    added += 1;
+                }
                 db.ingest_knowledge(&entities, &relations, &format!("web:{url}"))
                     .map_err(|error| error.to_string())?;
                 page.relations = relations.len();
                 report.entities += entities.len();
                 report.relations += relations.len();
+                report.extracted += added;
             }
             Err(error) => page.error = Some(error),
         }
@@ -154,8 +191,8 @@ pub fn knowledge_feed(
         "ни одна страница не прочиталась: см. причины ниже".to_string()
     } else {
         format!(
-            "прочитано страниц: {read}, связей добавлено: {}",
-            report.relations
+            "прочитано страниц: {read}, связей добавлено: {}, тем от модели: {}",
+            report.relations, report.extracted
         )
     };
     Ok(report)
@@ -188,6 +225,25 @@ fn empty_note(hits: usize, already: &[String]) -> String {
             "новых страниц нет: всё из выдачи уже прочитано ({})",
             already.len()
         )
+    }
+}
+
+/// Выписать темы страницы моделью.
+///
+/// Молчание вместо ошибки: пополнение графа не должно падать из-за того, что
+/// модели нет или она ответила мусором — тогда работает прежнее правило
+/// «связи только по известным именам».
+fn extracted_topics(desktop: &Arc<Desktop>, text: &str) -> Vec<String> {
+    let Ok(guard) = desktop.runtime.lock() else {
+        return Vec::new();
+    };
+    let Some(runtime) = guard.as_ref() else {
+        return Vec::new();
+    };
+    let trimmed: String = text.chars().take(EXTRACT_CHARS).collect();
+    match runtime.plain_answer(TOPICS_PROMPT, &trimmed) {
+        Ok(answer) => knowledge::topics_from_answer(&answer),
+        Err(_) => Vec::new(),
     }
 }
 

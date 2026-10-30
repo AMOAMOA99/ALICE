@@ -930,6 +930,8 @@ export interface FeedReport {
   entities: number;
   /** Сколько связей записано. */
   relations: number;
+  /** Сколько тем выписала модель (0 — модели не было). */
+  extracted: number;
   /** Человеческая строка об итоге. */
   note: string;
 }
