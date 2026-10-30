@@ -276,6 +276,10 @@ command_registry! {
         [ArgSpec::optional("error", ArgType::String, "Текст ошибки; по умолчанию — последняя запомненная.")],
         false;
 
+    "error_apply" => System, "Применить предложенное исправление: только одно из закрытого списка, по названию.",
+        [ArgSpec::required("action", ArgType::String, "Действие: retry_model, install_ai, components_report, background_off.")],
+        true;
+
     "components_report" => System, "Состав компонентов: движок, модели, битые файлы и лишние GGUF на диске.",
         [],
         false;

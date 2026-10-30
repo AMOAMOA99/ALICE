@@ -40,6 +40,7 @@ import type {
 import type { SectionId } from "../navigation";
 import { bridge } from "../lib/bridge";
 import { CommandInput } from "../components/CommandInput";
+import { ErrorsPanel } from "../components/ErrorsPanel";
 import { EventFeed } from "../components/EventFeed";
 import { Gauge } from "../components/Gauge";
 import { ComponentsPanel } from "../components/ComponentsPanel";
@@ -375,6 +376,7 @@ export function CommandCenter({
         <SetupWizard />
         <KnowledgePanel />
         <ComponentsPanel />
+        <ErrorsPanel />
 
         <HealthPanel />
 

@@ -989,3 +989,53 @@ export interface ComponentsReport {
   /** Человеческая строка об итоге. */
   note: string;
 }
+
+/** Ошибка запроса, которую IXI запомнила. */
+export interface RequestError {
+  /** Нормализованный ключ: по нему считается повторяемость. */
+  key: string;
+  /** Полный текст последнего наблюдения. */
+  summary: string;
+  /** Сколько раз встретилась. */
+  count: number;
+  /** Когда встретилась в последний раз, мс с эпохи. */
+  lastMs: number;
+}
+
+/** Находка по запросу «как исправить». */
+export interface HelpHit {
+  /** Заголовок страницы. */
+  title: string;
+  /** Адрес. */
+  url: string;
+  /** Выдержка. */
+  snippet: string;
+}
+
+/** Что нашлось по ошибке. */
+export interface ErrorHelp {
+  /** Запрос, который ушёл в поиск (уже без путей). */
+  query: string;
+  /** Находки. */
+  hits: HelpHit[];
+  /** Человеческая строка об итоге. */
+  note: string;
+}
+
+/** Предложение исправления: действие из закрытого списка и причина. */
+export interface FixProposal {
+  /** Действие: retry_model, install_ai, components_report, background_off, none. */
+  action: string;
+  /** Почему именно оно — словами модели. */
+  reason: string;
+  /** Человеческая строка об итоге. */
+  note: string;
+}
+
+/** Что сделало применённое исправление. */
+export interface ApplyOutcome {
+  /** Какое действие применили. */
+  action: string;
+  /** Что получилось. */
+  note: string;
+}

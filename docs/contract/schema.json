@@ -22,6 +22,7 @@
         "errors_recent",
         "error_help",
         "error_fix",
+        "error_apply",
         "components_report",
         "send_command",
         "synthesize_speech",
@@ -341,6 +342,25 @@
       "group": "system",
       "mutating": false,
       "name": "error_fix"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "description": "Действие: retry_model, install_ai, components_report, background_off.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "type": "object"
+      },
+      "doc": "Применить предложенное исправление: только одно из закрытого списка, по названию.",
+      "group": "system",
+      "mutating": true,
+      "name": "error_apply"
     },
     {
       "args": {

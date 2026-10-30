@@ -78,6 +78,7 @@ pub async fn dispatch(desktop: &Arc<Desktop>, command: &str, args: Value) -> Res
         "components_report" => to_json(components_report(desktop)),
         "error_help" => to_json(error_help(desktop, opt(&args, "error")?)?),
         "error_fix" => to_json(error_fix(desktop, opt(&args, "error")?)?),
+        "error_apply" => to_json(error_apply(desktop, arg(&args, "action")?)?),
         "send_command" => to_json(
             send_command(
                 desktop,

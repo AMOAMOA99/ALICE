@@ -33,6 +33,10 @@ import type {
   FeedReport,
   ReadingState,
   ComponentsReport,
+  RequestError,
+  ErrorHelp,
+  FixProposal,
+  ApplyOutcome,
   JournalChainView,
   KnowledgeGraphView,
   KnowledgePath,
@@ -275,6 +279,18 @@ export const bridge = {
   /** Пополнить граф знаний по теме: поиск, чтение страниц, связи с источником. */
   knowledgeFeed: (topic: string, pages?: number): Promise<FeedReport> =>
     call<FeedReport>("knowledge_feed", pages ? { topic, pages } : { topic }),
+  /** Ошибки запросов, которые запомнились: повторяемость и последний текст. */
+  errorsRecent: (limit?: number): Promise<RequestError[]> =>
+    call<RequestError[]>("errors_recent", limit ? { limit } : {}),
+  /** Поиск решения по ошибке; без аргумента — по последней. */
+  errorHelp: (error?: string): Promise<ErrorHelp> =>
+    call<ErrorHelp>("error_help", error ? { error } : {}),
+  /** Предложение исправления: модель выбирает одно действие из списка. */
+  errorFix: (error?: string): Promise<FixProposal> =>
+    call<FixProposal>("error_fix", error ? { error } : {}),
+  /** Применить предложенное исправление: только действие из закрытого списка. */
+  errorApply: (action: string): Promise<ApplyOutcome> =>
+    call<ApplyOutcome>("error_apply", { action }),
   /** Состав компонентов: движок, модели, битые файлы и лишние GGUF. */
   componentsReport: (): Promise<ComponentsReport> => call<ComponentsReport>("components_report"),
   /** Фоновое чтение: без аргумента — состояние, с аргументом — включить или выключить. */

@@ -34,7 +34,8 @@ pub use components::{components_report, ComponentModel, ComponentOrphan, Compone
 pub use confirm::{ConfirmationAnswer, Confirmations, PendingConfirmation};
 pub use dispatch::{dispatch, COMMANDS};
 pub use errors::{
-    error_fix, error_help, errors_recent, ErrorHelp, FixProposal, HelpHit, RequestError,
+    error_apply, error_fix, error_help, errors_recent, ApplyOutcome, ErrorHelp, FixProposal,
+    HelpHit, RequestError,
 };
 pub use feed::{knowledge_feed, FeedPage, FeedReport};
 pub use install::DownloadView;

@@ -231,6 +231,25 @@ pub enum FixAction {
 }
 
 impl FixAction {
+    /// Разбор имени действия — строго, по точному имени.
+    ///
+    /// В ответе модели действие ищется как слово внутри строки, а здесь имя
+    /// приходит от вызывающего и должно совпасть целиком: «install_ai» — да,
+    /// «install_ai_extra» — нет.
+    pub fn from_name(value: &str) -> Option<Self> {
+        let value = value
+            .trim()
+            .trim_matches(|ch: char| ch == '"' || ch == '`' || ch == '«' || ch == '»');
+        match value {
+            "retry_model" => Some(Self::RetryModel),
+            "install_ai" => Some(Self::InstallAi),
+            "components_report" => Some(Self::ComponentsReport),
+            "background_off" => Some(Self::BackgroundOff),
+            "none" => Some(Self::None),
+            _ => None,
+        }
+    }
+
     /// Имя действия — то же, что уходит в команду.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -305,6 +324,56 @@ pub fn error_fix(desktop: &Arc<Desktop>, error: Option<String>) -> Result<FixPro
     Ok(FixProposal {
         action: action.as_str().to_string(),
         reason,
+        note,
+    })
+}
+
+/// Что сделало применённое действие.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApplyOutcome {
+    /// Какое действие применили.
+    pub action: String,
+    /// Что получилось.
+    pub note: String,
+}
+
+/// Применить предложенное действие.
+///
+/// Здесь ядро выполняет то, что модель предложила, — но только из закрытого
+/// списка и только по точному имени. Соответствие «действие → команда» живёт в
+/// ядре, а не в интерфейсе: иначе панель знала бы, что `retry_model` — это
+/// `health_fix`, и знание это расползлось бы по оболочке.
+///
+/// Нажатие человека на кнопке и есть подтверждение: отдельного вопроса
+/// поверх нет, иначе действие спрашивалось бы дважды.
+///
+/// # Errors
+/// Неизвестное действие или действие `none`.
+pub fn error_apply(desktop: &Arc<Desktop>, action: String) -> Result<ApplyOutcome, String> {
+    let Some(action) = FixAction::from_name(&action) else {
+        return Err(format!("неизвестное действие: {action}"));
+    };
+    let note = match action {
+        FixAction::RetryModel => {
+            let result = crate::health_fix(desktop, "retry_model".to_string())?;
+            result.note
+        }
+        FixAction::InstallAi => {
+            let result = crate::health_fix(desktop, "install_ai".to_string())?;
+            result.note
+        }
+        FixAction::ComponentsReport => {
+            "файлы компонентов показаны в панели «Файлы компонентов»".to_string()
+        }
+        FixAction::BackgroundOff => {
+            crate::set_reading(desktop, false)?;
+            "фоновое чтение выключено".to_string()
+        }
+        FixAction::None => return Err("предлагать нечего".to_string()),
+    };
+    Ok(ApplyOutcome {
+        action: action.as_str().to_string(),
         note,
     })
 }
@@ -515,5 +584,20 @@ mod tests {
     fn a_similar_word_is_not_an_action() {
         let (action, _) = parse_fix("install_aix: что-то");
         assert_eq!(action, FixAction::None);
+    }
+
+    /// Имя действия разбирается строго: похожее имя — не действие.
+    #[test]
+    fn an_action_name_is_matched_exactly() {
+        assert_eq!(
+            FixAction::from_name("install_ai"),
+            Some(FixAction::InstallAi)
+        );
+        assert_eq!(
+            FixAction::from_name(" install_ai "),
+            Some(FixAction::InstallAi)
+        );
+        assert_eq!(FixAction::from_name("install_ai_extra"), None);
+        assert_eq!(FixAction::from_name("перезапустить"), None);
     }
 }
