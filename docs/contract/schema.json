@@ -21,6 +21,7 @@
         "background_reading",
         "errors_recent",
         "error_help",
+        "error_fix",
         "components_report",
         "send_command",
         "synthesize_speech",
@@ -324,6 +325,22 @@
       "group": "system",
       "mutating": false,
       "name": "error_help"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "description": "Текст ошибки; по умолчанию — последняя запомненная.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "doc": "Предложить исправление ошибки: модель выбирает одно действие из закрытого списка; выполнения нет.",
+      "group": "system",
+      "mutating": false,
+      "name": "error_fix"
     },
     {
       "args": {

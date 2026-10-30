@@ -11,7 +11,7 @@
 /// Версия схемы контракта (совпадает с `ixi_contract::SCHEMA_VERSION`).
 export const SCHEMA_VERSION = 1;
 
-/// Имена команд, разрешённых к вызову из renderer (71 команд).
+/// Имена команд, разрешённых к вызову из renderer (72 команд).
 export const COMMANDS: ReadonlySet<string> = new Set([
   "system_state",
   "telemetry",
@@ -28,6 +28,7 @@ export const COMMANDS: ReadonlySet<string> = new Set([
   "background_reading",
   "errors_recent",
   "error_help",
+  "error_fix",
   "components_report",
   "send_command",
   "synthesize_speech",
@@ -118,6 +119,9 @@ export const COMMAND_ARG_TYPES: CommandArgTypes = {
     limit: "number",
   },
   error_help: {
+    error: "string",
+  },
+  error_fix: {
     error: "string",
   },
   send_command: {

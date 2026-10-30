@@ -33,7 +33,9 @@ mod updates;
 pub use components::{components_report, ComponentModel, ComponentOrphan, ComponentsReport};
 pub use confirm::{ConfirmationAnswer, Confirmations, PendingConfirmation};
 pub use dispatch::{dispatch, COMMANDS};
-pub use errors::{error_help, errors_recent, ErrorHelp, HelpHit, RequestError};
+pub use errors::{
+    error_fix, error_help, errors_recent, ErrorHelp, FixProposal, HelpHit, RequestError,
+};
 pub use feed::{knowledge_feed, FeedPage, FeedReport};
 pub use install::DownloadView;
 pub use onboarding::{
@@ -2019,10 +2021,10 @@ async fn tasks(desktop: &Arc<Desktop>) -> Result<TasksSnapshot, String> {
 ///
 /// Модель на CPU поднимается десятками секунд; ждать дольше — значит держать
 /// человека без ответа там, где он уже должен знать, что что-то не так.
-const READY_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+pub(crate) const READY_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Дождаться, пока ядро появится в слоте.
-fn wait_for_runtime(
+pub(crate) fn wait_for_runtime(
     slot: &std::sync::Mutex<Option<ixi_runtime::Runtime>>,
     limit: std::time::Duration,
 ) -> bool {

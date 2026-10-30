@@ -211,6 +211,194 @@ fn help_query(message: &str) -> String {
     format!("{short} как исправить")
 }
 
+/// Что можно предложить в ответ на ошибку.
+///
+/// Список закрыт намеренно: модель выбирает из действий, которые ядро умеет
+/// выполнять и которые уже прошли свою проверку. Свободный ответ модели здесь
+/// был бы предложением «сделай что-нибудь», а не действием.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FixAction {
+    /// Перезапустить модель (`health_fix retry_model`).
+    RetryModel,
+    /// Докачать компоненты (`health_fix install_ai`).
+    InstallAi,
+    /// Посмотреть файлы компонентов (`components_report`).
+    ComponentsReport,
+    /// Выключить фоновое чтение (`background_reading`).
+    BackgroundOff,
+    /// Предложить нечего.
+    None,
+}
+
+impl FixAction {
+    /// Имя действия — то же, что уходит в команду.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::RetryModel => "retry_model",
+            Self::InstallAi => "install_ai",
+            Self::ComponentsReport => "components_report",
+            Self::BackgroundOff => "background_off",
+            Self::None => "none",
+        }
+    }
+}
+
+/// Предложение исправления.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FixProposal {
+    /// Действие из закрытого списка.
+    pub action: String,
+    /// Почему именно оно — словами модели.
+    pub reason: String,
+    /// Человеческая строка об итоге.
+    pub note: String,
+}
+
+/// Спросить модель, что делать с ошибкой.
+///
+/// Модель только **предлагает**: ничего не выполняется здесь же. Выполнение —
+/// отдельный шаг с подтверждением, потому что «перезапустить модель» и
+/// «докачать 4 ГБ» — разные по цене действия, и решать должен человек.
+///
+/// # Errors
+/// Нет запомненных ошибок, модель не поднята или не ответила.
+pub fn error_fix(desktop: &Arc<Desktop>, error: Option<String>) -> Result<FixProposal, String> {
+    let message = match error {
+        Some(text) if !text.trim().is_empty() => text,
+        _ => errors_recent(desktop, Some(1))?
+            .into_iter()
+            .next()
+            .map(|record| record.summary)
+            .ok_or_else(|| "нет запомненных ошибок: предлагать нечего".to_string())?,
+    };
+
+    // Ждём готовности так же, как `send_command`: ядро поднимается отдельным
+    // потоком, и вопрос, пришедший сразу после старта, — обычное дело, а не
+    // отказ.
+    if !crate::wait_for_runtime(&desktop.runtime, crate::READY_WAIT) {
+        return Err("модель не поднята: предложить исправление некому".to_string());
+    }
+    let guard = desktop
+        .runtime
+        .lock()
+        .map_err(|_| "состояние ядра заблокировано".to_string())?;
+    let runtime = guard
+        .as_ref()
+        .ok_or_else(|| "модель не поднята: предложить исправление некому".to_string())?;
+    let answer = runtime
+        .plain_answer(FIX_PROMPT, &without_paths(&message))
+        .map_err(|error| format!("модель не ответила: {error}"))?;
+    drop(guard);
+
+    let (action, reason) = parse_fix(&answer);
+    let note = if action == FixAction::None {
+        "модель не нашла, что предложить: попробуйте поиск решения".to_string()
+    } else {
+        format!("предложено: {} — {reason}", action.as_str())
+    };
+    // Попытка запоминается: видно, что уже предлагали по этой ошибке, и
+    // повторный вопрос не выглядит первым.
+    if let Ok(db) = ixi_memory::MemoryDb::open(&desktop.memory_path) {
+        let _ = db.record_experience("error_fix", &normalize_error(&message), action.as_str());
+    }
+    Ok(FixProposal {
+        action: action.as_str().to_string(),
+        reason,
+        note,
+    })
+}
+
+/// Вопрос к модели: выбрать одно действие из списка.
+const FIX_PROMPT: &str = "Ты предлагаешь одно действие, чтобы исправить ошибку. Возможные действия: retry_model — перезапустить модель; install_ai — докачать компоненты; components_report — посмотреть файлы компонентов; background_off — выключить фоновое чтение; none — предложить нечего. Ответь ОДНОЙ строкой: имя действия, двоеточие, короткая причина. Ничего не выдумывай и не выполняй.";
+
+/// Разобрать ответ модели: действие и причина.
+///
+/// Правило домена: что считать действием из ответа. Модель любит добавлять
+/// пояснения до и после, поэтому берётся первая строка, в которой названо
+/// известное действие; всё остальное становится причиной.
+fn parse_fix(answer: &str) -> (FixAction, String) {
+    for line in answer.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        // Действие ищется в строке целиком, а не только перед двоеточием:
+        // модель пишет и «install_ai: …», и «install_ai — …», и «вот
+        // install_ai, потому что …». Форма ответа — её дело, а не ядрового.
+        if let Some((action, tail)) = find_action(line) {
+            let reason = clean_reason(tail);
+            return (action, reason);
+        }
+    }
+    // Действия не названо: честно «нечего», а причина — ответ модели, чтобы
+    // человек видел, о чём она говорила.
+    let reason = answer.trim();
+    (
+        FixAction::None,
+        if reason.is_empty() {
+            "модель промолчала".to_string()
+        } else {
+            reason.chars().take(200).collect()
+        },
+    )
+}
+
+/// Найти действие в строке: первое известное имя как отдельное слово.
+fn find_action(line: &str) -> Option<(FixAction, &str)> {
+    let lowered = line.to_lowercase();
+    let mut best: Option<(usize, FixAction)> = None;
+    for action in [
+        FixAction::RetryModel,
+        FixAction::InstallAi,
+        FixAction::ComponentsReport,
+        FixAction::BackgroundOff,
+        FixAction::None,
+    ] {
+        let needle = action.as_str();
+        let mut from = 0;
+        while let Some(offset) = lowered[from..].find(needle) {
+            let begin = from + offset;
+            let end = begin + needle.len();
+            let before_ok = begin == 0
+                || !lowered[..begin]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|ch| ch.is_alphanumeric() || ch == '_');
+            let after_ok = end >= lowered.len()
+                || !lowered[end..]
+                    .chars()
+                    .next()
+                    .is_some_and(|ch| ch.is_alphanumeric() || ch == '_');
+            if before_ok && after_ok {
+                if best.map_or(true, |(position, _)| begin < position) {
+                    best = Some((begin, action));
+                }
+                break;
+            }
+            from = end;
+        }
+    }
+    best.map(|(position, action)| {
+        let tail = &line[position + action.as_str().len()..];
+        (action, tail)
+    })
+}
+
+/// Причина: хвост строки без разделителей и вводных слов.
+fn clean_reason(tail: &str) -> String {
+    let trimmed = tail
+        .trim_start_matches(|ch: char| {
+            ch == ':' || ch == '-' || ch == '—' || ch == '–' || ch == ',' || ch == ' '
+        })
+        .trim();
+    if trimmed.is_empty() {
+        "без пояснения".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
@@ -257,5 +445,75 @@ mod tests {
         assert!(help_query("модель не загружена").starts_with("модель не загружена"));
         assert!(help_query("C:\\Windows\\a.dll").is_empty());
         assert!(help_query("   ").is_empty());
+    }
+
+    /// Ответ модели разбирается в действие и причину.
+    #[test]
+    fn a_model_answer_becomes_an_action() {
+        let (action, reason) = parse_fix("retry_model: модель не загрузилась");
+        assert_eq!(action, FixAction::RetryModel);
+        assert_eq!(reason, "модель не загрузилась");
+    }
+
+    /// Пояснение перед действием не мешает: берётся строка с действием.
+    #[test]
+    fn a_preamble_does_not_hide_the_action() {
+        let (action, _) = parse_fix("Вот что можно сделать:\ninstall_ai: не хватает компонентов");
+        assert_eq!(action, FixAction::InstallAi);
+    }
+
+    /// Неизвестное действие — это «нечего», а не догадка.
+    #[test]
+    fn an_unknown_action_is_not_guessed() {
+        let (action, reason) = parse_fix("перезапусти компьютер");
+        assert_eq!(action, FixAction::None);
+        assert!(reason.contains("перезапусти"), "{reason}");
+    }
+
+    /// Пустой ответ — «нечего» с честной причиной.
+    #[test]
+    fn silence_is_no_proposal() {
+        let (action, reason) = parse_fix("   ");
+        assert_eq!(action, FixAction::None);
+        assert_eq!(reason, "модель промолчала");
+    }
+
+    /// Имена действий совпадают с командами, которые их выполняют.
+    #[test]
+    fn action_names_are_the_command_names() {
+        for (action, name) in [
+            (FixAction::RetryModel, "retry_model"),
+            (FixAction::InstallAi, "install_ai"),
+            (FixAction::ComponentsReport, "components_report"),
+            (FixAction::BackgroundOff, "background_off"),
+        ] {
+            assert_eq!(action.as_str(), name);
+            let (found, _) = parse_fix(&format!("{name}: причина"));
+            assert_eq!(found, action);
+        }
+    }
+
+    /// Действие, написанное через тире, тоже узнаётся.
+    #[test]
+    fn an_action_written_with_a_dash_is_found() {
+        let (action, reason) =
+            parse_fix("install_ai — компоненты не установлены, нужно их докачать");
+        assert_eq!(action, FixAction::InstallAi);
+        assert!(reason.contains("компоненты не установлены"), "{reason}");
+    }
+
+    /// Действие внутри предложения узнаётся, а причина — хвост строки.
+    #[test]
+    fn an_action_inside_a_sentence_is_found() {
+        let (action, reason) = parse_fix("вот install_ai, потому что файлов нет");
+        assert_eq!(action, FixAction::InstallAi);
+        assert!(reason.contains("файлов нет"), "{reason}");
+    }
+
+    /// Слово, похожее на действие, действием не является.
+    #[test]
+    fn a_similar_word_is_not_an_action() {
+        let (action, _) = parse_fix("install_aix: что-то");
+        assert_eq!(action, FixAction::None);
     }
 }

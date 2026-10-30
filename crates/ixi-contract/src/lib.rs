@@ -272,6 +272,10 @@ command_registry! {
         [ArgSpec::optional("error", ArgType::String, "Текст ошибки; по умолчанию — последняя запомненная.")],
         false;
 
+    "error_fix" => System, "Предложить исправление ошибки: модель выбирает одно действие из закрытого списка; выполнения нет.",
+        [ArgSpec::optional("error", ArgType::String, "Текст ошибки; по умолчанию — последняя запомненная.")],
+        false;
+
     "components_report" => System, "Состав компонентов: движок, модели, битые файлы и лишние GGUF на диске.",
         [],
         false;
