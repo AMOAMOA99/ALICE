@@ -114,6 +114,71 @@ impl LocalRuntime {
             .unwrap_or(false)
     }
 
+    /// Что лежит в runtime: движок, модели и лишние файлы.
+    ///
+    /// Проверяются не только наличие, но и содержимое: файл, начинающийся
+    /// не с сигнатуры GGUF, — это не модель (например, страница ошибки,
+    /// сохранённая вместо файла). Существования файла мало: обрезанный или
+    /// чужой файл считается «установленным» только пока его не открыли.
+    ///
+    /// Чего проверка не обещает: целостности по размеру. Точного размера
+    /// файла каталог не знает (в нём оценки RAM/VRAM, а не размер GGUF), и
+    /// выдавать оценку за размер значило бы ловить несуществующие дефекты.
+    pub fn inventory(&self) -> Inventory {
+        let models = crate::catalog::builtin_catalog()
+            .iter()
+            .map(|spec| {
+                let path = self.model_path(spec);
+                let metadata = std::fs::metadata(&path).ok();
+                let present = metadata.as_ref().is_some_and(|meta| meta.is_file());
+                let bytes = metadata.as_ref().map(|meta| meta.len()).unwrap_or(0);
+                ModelFile {
+                    id: spec.id,
+                    file: spec.file,
+                    present,
+                    bytes,
+                    magic_ok: if present { gguf_magic(&path) } else { None },
+                }
+            })
+            .collect();
+        Inventory {
+            server: self.server.is_file(),
+            models,
+            orphans: self.orphans(),
+        }
+    }
+
+    /// Файлы GGUF, которых каталог не знает: занимают место и ничего не дают.
+    fn orphans(&self) -> Vec<OrphanFile> {
+        let known: std::collections::BTreeSet<&str> = crate::catalog::builtin_catalog()
+            .iter()
+            .map(|spec| spec.file)
+            .collect();
+        let mut orphans = Vec::new();
+        let Ok(entries) = std::fs::read_dir(&self.models) else {
+            return orphans;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if known.contains(name.as_str()) {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else { continue };
+            if !meta.is_file() {
+                continue;
+            }
+            if !name.to_lowercase().ends_with(".gguf") {
+                continue;
+            }
+            orphans.push(OrphanFile {
+                file: name,
+                bytes: meta.len(),
+            });
+        }
+        orphans.sort_by(|a, b| a.file.cmp(&b.file));
+        orphans
+    }
+
     /// Требовать наличия модели или честно сообщить, чего не хватает.
     pub fn require_model(&self, spec: &ModelSpec) -> Result<PathBuf> {
         let path = self.model_path(spec);
@@ -130,6 +195,53 @@ impl LocalRuntime {
             ),
         ))
     }
+}
+
+/// Состояние одного файла модели.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelFile {
+    /// Идентификатор из каталога.
+    pub id: &'static str,
+    /// Имя файла.
+    pub file: &'static str,
+    /// Есть ли файл на диске.
+    pub present: bool,
+    /// Размер в байтах.
+    pub bytes: u64,
+    /// Сигнатура GGUF совпала? `None` — файла нет или он не читается.
+    pub magic_ok: Option<bool>,
+}
+
+/// Файл, которого нет в каталоге.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrphanFile {
+    /// Имя файла.
+    pub file: String,
+    /// Размер в байтах.
+    pub bytes: u64,
+}
+
+/// Инвентарь runtime.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Inventory {
+    /// `llama-server` найден.
+    pub server: bool,
+    /// Модели каталога.
+    pub models: Vec<ModelFile>,
+    /// Лишние файлы.
+    pub orphans: Vec<OrphanFile>,
+}
+
+/// Сигнатура GGUF в начале файла.
+///
+/// `None` — прочитать не удалось или файл короче сигнатуры: «не знаю», а не
+/// «повреждён». Утверждать повреждение по ошибке чтения нельзя.
+fn gguf_magic(path: &Path) -> Option<bool> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut magic = [0u8; 4];
+    file.read_exact(&mut magic).ok()?;
+    Some(&magic == b"GGUF")
 }
 
 /// Имя держателя VRAM для языковой модели.
@@ -1528,5 +1640,76 @@ mod tests {
         // Битый файл: без метаданных совместимость не проверить.
         std::fs::write(runtime.model_path(&draft), b"not a gguf").expect("файл");
         assert!(draft_model_for(&spec, &runtime, Some(&info_with_layers(32))).is_none());
+    }
+
+    /// Настоящая модель начинается с сигнатуры GGUF — а страница ошибки нет.
+    #[test]
+    fn a_file_that_is_not_gguf_is_named_as_such() {
+        let temp = tempfile::tempdir().unwrap();
+        let runtime =
+            LocalRuntime::with_paths(temp.path().join("server.exe"), temp.path().join("models"));
+        std::fs::create_dir_all(runtime.models()).unwrap();
+        let spec = crate::catalog::builtin_catalog().remove(0);
+        std::fs::write(runtime.model_path(&spec), "<html>404 Not Found</html>").unwrap();
+
+        let inventory = runtime.inventory();
+        let entry = inventory
+            .models
+            .iter()
+            .find(|model| model.id == spec.id)
+            .unwrap();
+        assert!(entry.present, "файл есть");
+        assert_eq!(entry.magic_ok, Some(false), "но это не GGUF");
+    }
+
+    /// Обрезанный файл сигнатуру сохраняет: проверка честно говорит «GGUF»,
+    /// а не притворяется, что размер сверен.
+    #[test]
+    fn a_truncated_file_still_starts_with_the_signature() {
+        let temp = tempfile::tempdir().unwrap();
+        let runtime =
+            LocalRuntime::with_paths(temp.path().join("server.exe"), temp.path().join("models"));
+        std::fs::create_dir_all(runtime.models()).unwrap();
+        let spec = crate::catalog::builtin_catalog().remove(0);
+        std::fs::write(runtime.model_path(&spec), b"GGUF").unwrap();
+
+        let entry = runtime
+            .inventory()
+            .models
+            .into_iter()
+            .find(|model| model.id == spec.id)
+            .unwrap();
+        assert_eq!(entry.magic_ok, Some(true));
+        assert_eq!(entry.bytes, 4);
+    }
+
+    /// Модели нет — «не знаю», а не «повреждена».
+    #[test]
+    fn a_missing_model_has_no_verdict() {
+        let temp = tempfile::tempdir().unwrap();
+        let runtime =
+            LocalRuntime::with_paths(temp.path().join("server.exe"), temp.path().join("models"));
+        let entry = runtime.inventory().models.into_iter().next().unwrap();
+        assert!(!entry.present);
+        assert_eq!(entry.magic_ok, None, "ошибка чтения — не приговор");
+        assert_eq!(entry.bytes, 0);
+    }
+
+    /// Лишний GGUF виден, а файлы каталога — нет.
+    #[test]
+    fn only_unknown_gguf_files_are_orphans() {
+        let temp = tempfile::tempdir().unwrap();
+        let runtime =
+            LocalRuntime::with_paths(temp.path().join("server.exe"), temp.path().join("models"));
+        std::fs::create_dir_all(runtime.models()).unwrap();
+        let spec = crate::catalog::builtin_catalog().remove(0);
+        std::fs::write(runtime.model_path(&spec), b"GGUF").unwrap();
+        std::fs::write(runtime.models().join("старая-модель.gguf"), b"GGUF....").unwrap();
+        std::fs::write(runtime.models().join("заметка.txt"), "текст").unwrap();
+
+        let orphans = runtime.inventory().orphans;
+        assert_eq!(orphans.len(), 1, "{orphans:?}");
+        assert_eq!(orphans[0].file, "старая-модель.gguf");
+        assert_eq!(orphans[0].bytes, 8);
     }
 }

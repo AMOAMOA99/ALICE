@@ -21,6 +21,7 @@
         "background_reading",
         "errors_recent",
         "error_help",
+        "components_report",
         "send_command",
         "synthesize_speech",
         "transcribe_audio",
@@ -323,6 +324,17 @@
       "group": "system",
       "mutating": false,
       "name": "error_help"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "doc": "Состав компонентов: движок, модели, битые файлы и лишние GGUF на диске.",
+      "group": "system",
+      "mutating": false,
+      "name": "components_report"
     },
     {
       "args": {

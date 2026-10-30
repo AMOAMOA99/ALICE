@@ -20,6 +20,7 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use ixi_fault::health::HealthVerdict;
 use serde::Serialize;
 
+mod components;
 mod confirm;
 mod dispatch;
 mod errors;
@@ -29,6 +30,7 @@ mod onboarding;
 mod reading;
 mod updates;
 
+pub use components::{components_report, ComponentModel, ComponentOrphan, ComponentsReport};
 pub use confirm::{ConfirmationAnswer, Confirmations, PendingConfirmation};
 pub use dispatch::{dispatch, COMMANDS};
 pub use errors::{error_help, errors_recent, ErrorHelp, HelpHit, RequestError};
