@@ -903,3 +903,45 @@ export interface VoiceStreamState {
   /** Итог совпал с гипотезой, по которой стартовали. */
   agreesWithReady: boolean;
 }
+
+/** Прочитанная страница при пополнении графа. */
+export interface FeedPage {
+  /** Адрес. */
+  url: string;
+  /** Заголовок (пустой, если страница его не отдала). */
+  title: string;
+  /** Сколько символов текста получено. */
+  chars: number;
+  /** Сколько связей добавило чтение. */
+  relations: number;
+  /** Почему страница не прочиталась (null — прочиталась). */
+  error: string | null;
+}
+
+/** Итог пополнения графа знаний из сети. */
+export interface FeedReport {
+  /** Тема, по которой читали. */
+  topic: string;
+  /** Прочитанные страницы. */
+  pages: FeedPage[];
+  /** Адреса, пропущенные как уже прочитанные. */
+  skipped: string[];
+  /** Сколько сущностей затронуто. */
+  entities: number;
+  /** Сколько связей записано. */
+  relations: number;
+  /** Человеческая строка об итоге. */
+  note: string;
+}
+
+/** Состояние фонового чтения. */
+export interface ReadingState {
+  /** Включено ли. */
+  enabled: boolean;
+  /** Когда читали в последний раз, мс с эпохи. */
+  lastMs: number | null;
+  /** Через сколько будет следующая попытка, мс. */
+  nextInMs: number | null;
+  /** Чем закончилась прошлая попытка. */
+  note: string;
+}

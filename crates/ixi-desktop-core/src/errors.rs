@@ -30,6 +30,7 @@ const HELP_HITS: usize = 5;
 
 /// Ошибка, которую запомнили.
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RequestError {
     /// Нормализованный ключ (по нему считается повторяемость).
     pub key: String,
@@ -43,6 +44,7 @@ pub struct RequestError {
 
 /// Находка по запросу «как исправить».
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct HelpHit {
     /// Заголовок страницы.
     pub title: String,
@@ -54,6 +56,7 @@ pub struct HelpHit {
 
 /// Что нашлось по ошибке.
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ErrorHelp {
     /// Запрос, который ушёл в поиск (уже без путей).
     pub query: String,

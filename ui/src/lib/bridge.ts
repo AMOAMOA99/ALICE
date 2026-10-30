@@ -30,6 +30,8 @@ import type {
   HealthState,
   OnboardingResult,
   OnboardingState,
+  FeedReport,
+  ReadingState,
   JournalChainView,
   KnowledgeGraphView,
   KnowledgePath,
@@ -269,6 +271,12 @@ export const bridge = {
   /** Скачать модели одним нажатием: установщик докачивает с места обрыва. */
   onboardingModels: (model: string): Promise<OnboardingResult> =>
     call<OnboardingResult>("onboarding_models", { model }),
+  /** Пополнить граф знаний по теме: поиск, чтение страниц, связи с источником. */
+  knowledgeFeed: (topic: string, pages?: number): Promise<FeedReport> =>
+    call<FeedReport>("knowledge_feed", pages ? { topic, pages } : { topic }),
+  /** Фоновое чтение: без аргумента — состояние, с аргументом — включить или выключить. */
+  backgroundReading: (enabled?: boolean): Promise<ReadingState> =>
+    call<ReadingState>("background_reading", enabled === undefined ? {} : { enabled }),
   weather: (): Promise<WeatherState> => call<WeatherState>("weather"),
   /** Проверить наличие новой версии на GitHub. */
   updateCheck: (): Promise<UpdateCheck> => call<UpdateCheck>("update_check"),

@@ -43,6 +43,7 @@ import { CommandInput } from "../components/CommandInput";
 import { EventFeed } from "../components/EventFeed";
 import { Gauge } from "../components/Gauge";
 import { HealthPanel } from "../components/HealthPanel";
+import { KnowledgePanel } from "../components/KnowledgePanel";
 import { NeuralCore, type CoreVisual } from "../components/NeuralCore";
 import { Panel, StatusPill } from "../components/Panel";
 import { SetupWizard } from "../components/SetupWizard";
@@ -371,6 +372,7 @@ export function CommandCenter({
         </Panel>
 
         <SetupWizard />
+        <KnowledgePanel />
 
         <HealthPanel />
 

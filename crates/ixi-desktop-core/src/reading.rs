@@ -48,6 +48,7 @@ const TOPICS_LIMIT: usize = 50;
 
 /// Состояние фонового чтения — то, что видит человек.
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ReadingState {
     /// Включено ли.
     pub enabled: bool,

@@ -40,6 +40,7 @@ const KNOWN_LIMIT: usize = 500;
 
 /// Одна прочитанная страница.
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FeedPage {
     /// Адрес.
     pub url: String,
@@ -55,6 +56,7 @@ pub struct FeedPage {
 
 /// Итог пополнения.
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FeedReport {
     /// Тема, по которой читали.
     pub topic: String,

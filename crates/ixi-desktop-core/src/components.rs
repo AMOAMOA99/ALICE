@@ -18,6 +18,7 @@ use crate::Desktop;
 
 /// Одна модель каталога.
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ComponentModel {
     /// Идентификатор из каталога.
     pub id: String,
@@ -35,6 +36,7 @@ pub struct ComponentModel {
 
 /// Лишний файл в каталоге моделей.
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ComponentOrphan {
     /// Имя файла.
     pub file: String,
@@ -44,6 +46,7 @@ pub struct ComponentOrphan {
 
 /// Состав компонентов.
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ComponentsReport {
     /// `llama-server` найден.
     pub server: bool,

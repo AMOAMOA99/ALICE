@@ -4203,6 +4203,90 @@ html[data-motion="off"] *::after {
   margin-top: 8px;
 }
 
+/* ---------- Знания ---------- */
+
+.knowledge__form {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.knowledge__input {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-2, rgba(255, 255, 255, 0.03));
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+
+.knowledge__input:focus-visible {
+  outline: 2px solid var(--accent, #60a5fa);
+  outline-offset: 1px;
+}
+
+.knowledge__hint {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.knowledge__report {
+  margin-top: 10px;
+}
+
+.knowledge__note {
+  margin: 0 0 8px;
+  font-size: 13px;
+}
+
+.knowledge__pages {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.knowledge__page {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+}
+
+.knowledge__title {
+  font-size: 13px;
+  color: var(--text);
+}
+
+.knowledge__meta {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.knowledge__url {
+  font-size: 11px;
+  color: var(--muted);
+  word-break: break-all;
+  text-decoration: none;
+}
+
+.knowledge__url:hover {
+  text-decoration: underline;
+}
+
+.button--active {
+  border-color: var(--accent, #60a5fa);
+  color: var(--accent, #60a5fa);
+}
+
 /* ---------- Настройки интерфейса ---------- */
 
 .prefs {
