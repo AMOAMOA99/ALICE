@@ -945,3 +945,45 @@ export interface ReadingState {
   /** Чем закончилась прошлая попытка. */
   note: string;
 }
+
+/** Одна модель каталога в составе компонентов. */
+export interface ComponentModel {
+  /** Идентификатор из каталога. */
+  id: string;
+  /** Имя файла. */
+  file: string;
+  /** Есть ли файл. */
+  present: boolean;
+  /** Размер в МиБ. */
+  sizeMib: number;
+  /** Сигнатура GGUF совпала (null — проверить не удалось). */
+  magicOk: boolean | null;
+  /** Что не так (null — всё в порядке). */
+  problem: string | null;
+}
+
+/** Лишний файл в каталоге моделей. */
+export interface ComponentOrphan {
+  /** Имя файла. */
+  file: string;
+  /** Размер в МиБ. */
+  sizeMib: number;
+}
+
+/** Состав компонентов: что лежит на диске. */
+export interface ComponentsReport {
+  /** Движок найден. */
+  server: boolean;
+  /** Модели каталога. */
+  models: ComponentModel[];
+  /** Лишние файлы. */
+  orphans: ComponentOrphan[];
+  /** Сколько моделей на месте. */
+  installed: number;
+  /** Сколько файлов не похожи на модели. */
+  broken: number;
+  /** Сколько места занимают лишние файлы, МиБ. */
+  orphanMib: number;
+  /** Человеческая строка об итоге. */
+  note: string;
+}

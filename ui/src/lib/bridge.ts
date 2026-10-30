@@ -32,6 +32,7 @@ import type {
   OnboardingState,
   FeedReport,
   ReadingState,
+  ComponentsReport,
   JournalChainView,
   KnowledgeGraphView,
   KnowledgePath,
@@ -274,6 +275,8 @@ export const bridge = {
   /** Пополнить граф знаний по теме: поиск, чтение страниц, связи с источником. */
   knowledgeFeed: (topic: string, pages?: number): Promise<FeedReport> =>
     call<FeedReport>("knowledge_feed", pages ? { topic, pages } : { topic }),
+  /** Состав компонентов: движок, модели, битые файлы и лишние GGUF. */
+  componentsReport: (): Promise<ComponentsReport> => call<ComponentsReport>("components_report"),
   /** Фоновое чтение: без аргумента — состояние, с аргументом — включить или выключить. */
   backgroundReading: (enabled?: boolean): Promise<ReadingState> =>
     call<ReadingState>("background_reading", enabled === undefined ? {} : { enabled }),

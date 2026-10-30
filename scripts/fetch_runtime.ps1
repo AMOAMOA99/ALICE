@@ -260,34 +260,46 @@ if ($Check) {
 $script:report = $true
 
 # ---------------------------------------------------------------------------
+# Готовые сборки llama.cpp лежат только в ночных сборках: последний «релиз»
+# (v0.8.0) содержит один файл nightly-tag.txt и никаких бинарников. Раньше
+# здесь брался releases/latest, и установщик честно сообщал «не найден архив»,
+# хотя архив есть — в ночной сборке. Проверено 2026-10-30.
+$nightlies = @()
+try {
+    $nightlies = Invoke-RestMethod -Uri "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=8" -TimeoutSec 60 |
+        Where-Object { $_.tag_name -match '^b\d+$' }
+} catch {
+    Write-Host "  не удалось получить список сборок: $($_.Exception.Message)" -ForegroundColor Yellow
+}
+$nightly = $nightlies | Select-Object -First 1
+
 if (-not $checks["llama-server"]) {
     Write-Step "llama.cpp (CPU)"
-    # Готовые сборки llama.cpp: берём последний релиз.
-    $release = Invoke-RestMethod -Uri "https://api.github.com/repos/ggml-org/llama.cpp/releases/latest" -TimeoutSec 60
-    $asset = $release.assets | Where-Object { $_.name -match 'win-cpu-x64.*\.zip$' } | Select-Object -First 1
+    $asset = $null
+    if ($nightly) {
+        $asset = $nightly.assets | Where-Object { $_.name -match 'win-cpu-x64.*\.zip$' } | Select-Object -First 1
+    }
     if (-not $asset) {
-        Write-Host "  не найден архив для Windows x64; скачайте llama.cpp вручную" -ForegroundColor Red
+        Write-Host "  не найден архив для Windows x64; скачайте llama.cpp вручную в $Root\cpu" -ForegroundColor Red
     } else {
         $zip = Join-Path $Root "llama-cpu.zip"
         Get-Remote $asset.browser_download_url $zip 0 | Out-Null
         if (Test-Path $zip) {
             Expand-Archive -Path $zip -DestinationPath (Join-Path $Root "cpu") -Force
+            Remove-Item -Force $zip -ErrorAction SilentlyContinue
             Write-Host "  распаковано в cpu\" -ForegroundColor Green
         }
     }
 }
 
-if (-not $checks["llama-server CUDA"]) {
+# CUDA-сборка нужна только там, где есть NVIDIA: на машине без неё это
+# полтора гигабайта, которые не запустятся ни разу. Проверка — по наличию
+# nvidia-smi, того же признака, которым пользуется ядро.
+$hasNvidia = $null -ne (Get-Command "nvidia-smi" -ErrorAction SilentlyContinue)
+if (-not $checks["llama-server CUDA"] -and $hasNvidia) {
     Write-Step "llama.cpp (CUDA)"
     # CUDA-сборка лежит только в ночных сборках: релиз содержит исходники.
     # На ночной сборке prompt processing в ~22 раза быстрее, чем на Vulkan.
-    $nightly = $null
-    try {
-        $releases = Invoke-RestMethod -Uri "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=5" -TimeoutSec 60
-        $nightly = $releases | Where-Object { $_.tag_name -match '^b\d+$' } | Select-Object -First 1
-    } catch {
-        Write-Host "  не удалось получить список сборок: $($_.Exception.Message)" -ForegroundColor Yellow
-    }
     if (-not $nightly) {
         Write-Host "  ночная сборка не найдена; поставьте llama.cpp CUDA вручную в $Root\cuda" -ForegroundColor Yellow
     } else {

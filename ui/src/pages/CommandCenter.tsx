@@ -42,6 +42,7 @@ import { bridge } from "../lib/bridge";
 import { CommandInput } from "../components/CommandInput";
 import { EventFeed } from "../components/EventFeed";
 import { Gauge } from "../components/Gauge";
+import { ComponentsPanel } from "../components/ComponentsPanel";
 import { HealthPanel } from "../components/HealthPanel";
 import { KnowledgePanel } from "../components/KnowledgePanel";
 import { NeuralCore, type CoreVisual } from "../components/NeuralCore";
@@ -373,6 +374,7 @@ export function CommandCenter({
 
         <SetupWizard />
         <KnowledgePanel />
+        <ComponentsPanel />
 
         <HealthPanel />
 
