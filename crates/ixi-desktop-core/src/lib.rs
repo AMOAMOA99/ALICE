@@ -2015,6 +2015,30 @@ async fn tasks(desktop: &Arc<Desktop>) -> Result<TasksSnapshot, String> {
     Ok(TasksSnapshot { items, note })
 }
 
+/// Сколько ждём подъёма ядра, прежде чем отказать.
+///
+/// Модель на CPU поднимается десятками секунд; ждать дольше — значит держать
+/// человека без ответа там, где он уже должен знать, что что-то не так.
+const READY_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Дождаться, пока ядро появится в слоте.
+fn wait_for_runtime(
+    slot: &std::sync::Mutex<Option<ixi_runtime::Runtime>>,
+    limit: std::time::Duration,
+) -> bool {
+    let deadline = Instant::now() + limit;
+    loop {
+        let ready = slot.lock().map(|guard| guard.is_some()).unwrap_or(false);
+        if ready {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(150));
+    }
+}
+
 async fn send_command(
     desktop: &Arc<Desktop>,
     text: String,
@@ -2036,6 +2060,15 @@ async fn send_command(
     let worker = Arc::clone(&desktop);
     let began = Instant::now();
     let outcome = tokio::task::spawn_blocking(move || {
+        // Команда, пришедшая во время загрузки модели, — нормальный случай, а
+        // не ошибка: интерфейс уже на экране, а модель ещё поднимается. Ждём
+        // готовности ограниченное время и только потом честно отказываем.
+        if !wait_for_runtime(&worker.runtime, READY_WAIT) {
+            return Err(format!(
+                "Ядро не поднялось за {} с: дождитесь состояния READY или проверьте журнал",
+                READY_WAIT.as_secs()
+            ));
+        }
         let runtime = worker
             .runtime
             .lock()
@@ -3374,23 +3407,28 @@ fn boot_runtime(desktop: Arc<Desktop>) {
             move || match ixi_runtime::Runtime::start(&config, &profile) {
                 Ok(runtime) => {
                     let degraded = runtime.is_degraded();
-                    worker.event(
-                        "core_ready",
-                        "runtime",
-                        format!(
-                            "Ядро готово, профиль {}{}",
-                            runtime.profile(),
-                            if degraded {
-                                " (ограничения)"
-                            } else {
-                                ""
-                            }
-                        ),
-                        if degraded { "warn" } else { "info" },
+                    let message = format!(
+                        "Ядро готово, профиль {}{}",
+                        runtime.profile(),
+                        if degraded {
+                            " (ограничения)"
+                        } else {
+                            ""
+                        }
                     );
+                    // Слот заполняется ДО события: клиент, который ждёт
+                    // `core_ready` и сразу шлёт команду, получал «ядро ещё не
+                    // готово» — событие опережало состояние, о котором оно
+                    // сообщало.
                     if let Ok(mut slot) = worker.runtime.lock() {
                         *slot = Some(runtime);
                     }
+                    worker.event(
+                        "core_ready",
+                        "runtime",
+                        message,
+                        if degraded { "warn" } else { "info" },
+                    );
                 }
                 Err(error) => {
                     worker.event(
