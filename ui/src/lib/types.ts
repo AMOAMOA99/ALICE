@@ -1003,6 +1003,38 @@ export interface ComponentsReport {
   note: string;
 }
 
+/** Одна модель в проверке обновлений. */
+export interface ModelUpdate {
+  /** Идентификатор из манифеста. */
+  id: string;
+  /** Имя файла из манифеста. */
+  file: string;
+  /** Размер в манифесте, байт. */
+  remoteBytes: number;
+  /** Размер установленного файла, байт. */
+  installedBytes: number | null;
+  /** `current`, `missing`, `different`, `broken` или `unknown`. */
+  status: string;
+  /** Есть ли модель в каталоге этой сборки. */
+  known: boolean;
+  /** Нужно ли скачивать. */
+  needsDownload: boolean;
+}
+
+/** Итог проверки обновлений моделей по манифесту релиза. */
+export interface ModelUpdatesReport {
+  /** Откуда читался манифест. */
+  source: string;
+  /** Тег релиза, если источник ответил. */
+  release: string | null;
+  /** `current`, `updates`, `unavailable` или `empty`. */
+  status: string;
+  /** Человеческая строка об итоге. */
+  note: string;
+  /** Модели релиза. */
+  models: ModelUpdate[];
+}
+
 /** Ошибка запроса, которую IXI запомнила. */
 export interface RequestError {
   /** Нормализованный ключ: по нему считается повторяемость. */

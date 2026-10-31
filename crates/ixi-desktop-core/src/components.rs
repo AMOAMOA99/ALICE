@@ -71,6 +71,14 @@ const MIB: u64 = 1024 * 1024;
 /// Если runtime не найден, это не ошибка команды: «не установлено» — такой же
 /// ответ, как и «установлено». Ошибкой было бы молчать.
 pub fn components_report(_desktop: &Arc<Desktop>) -> ComponentsReport {
+    from_inventory(inventory())
+}
+
+/// Инвентарь диска: модели из каталога, лишние GGUF и наличие движка.
+///
+/// Общий для состава компонентов и проверки обновлений: два разных чтения
+/// диска разошлись бы в том, что считать установленным.
+fn inventory() -> ixi_ai::local::Inventory {
     // `discover()` ищет движок и без него отказывает целиком. Для состава
     // компонентов это неверно: «модели скачаны, движка нет» — реальное и
     // полезное состояние, и молчать о нём значило бы врать про диск.
@@ -81,7 +89,7 @@ pub fn components_report(_desktop: &Arc<Desktop>) -> ComponentsReport {
             .unwrap_or_else(|| root.join("models"));
         ixi_ai::LocalRuntime::with_paths(root.join("llama-server.exe"), models)
     });
-    from_inventory(runtime.inventory())
+    runtime.inventory()
 }
 
 /// Превратить инвентарь домена в ответ для человека.
@@ -150,6 +158,127 @@ fn problem_of(present: bool, magic_ok: Option<bool>) -> Option<String> {
             Some("файл не похож на модель GGUF: возможно, скачалась страница ошибки".to_string())
         }
         _ => None,
+    }
+}
+
+/// Одна модель в ответе проверки обновлений.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelUpdate {
+    /// Идентификатор из манифеста.
+    pub id: String,
+    /// Имя файла из манифеста.
+    pub file: String,
+    /// Размер в манифесте, байт.
+    pub remote_bytes: u64,
+    /// Размер установленного файла, байт (`null` — файла нет).
+    pub installed_bytes: Option<u64>,
+    /// `current`, `missing`, `different`, `broken` или `unknown`.
+    pub status: String,
+    /// Есть ли такая модель в каталоге этой сборки.
+    pub known: bool,
+    /// Нужно ли скачивать (всё, кроме `current`).
+    pub needs_download: bool,
+}
+
+/// Итог проверки обновлений моделей.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelUpdatesReport {
+    /// Откуда читался манифест.
+    pub source: String,
+    /// Тег релиза, если источник ответил.
+    pub release: Option<String>,
+    /// `current`, `updates`, `unavailable` или `empty`.
+    pub status: String,
+    /// Человеческая строка об итоге.
+    pub note: String,
+    /// Модели релиза.
+    pub models: Vec<ModelUpdate>,
+}
+
+/// Проверить, что новее установленного, по `models.json` последнего релиза.
+///
+/// Сеть здесь спрашивается по явному нажатию, а не при каждом опросе панели:
+/// проверка обновлений — действие, а не фоновый шум. Нет релиза или сети —
+/// честное «источник недоступен», а не «всё актуально».
+pub fn models_update(_desktop: &Arc<Desktop>) -> ModelUpdatesReport {
+    let source = ixi_platform::update_source::UpdateSource::default();
+    let source_url = format!(
+        "https://api.github.com/repos/{}/releases/latest",
+        ixi_platform::update_source::DEFAULT_REPOSITORY
+    );
+    match ixi_platform::model_manifest::fetch(&source) {
+        Ok((release, manifest)) => from_manifest(&inventory(), &release, &manifest, source_url),
+        Err(error) => ModelUpdatesReport {
+            source: source_url,
+            release: None,
+            status: "unavailable".to_string(),
+            note: format!("обновления моделей: {error}"),
+            models: Vec::new(),
+        },
+    }
+}
+
+/// Сопоставить манифест с тем, что лежит на диске.
+///
+/// Отдельно от сети: правило «это обновление или нет» проверяется на
+/// подставном инвентаре, без GitHub.
+fn from_manifest(
+    inventory: &ixi_ai::local::Inventory,
+    release: &str,
+    manifest: &ixi_platform::model_manifest::ModelsManifest,
+    source: String,
+) -> ModelUpdatesReport {
+    let models: Vec<ModelUpdate> = manifest
+        .models
+        .iter()
+        .map(|remote| {
+            let installed = inventory
+                .models
+                .iter()
+                .find(|local| local.id == remote.id || local.file == remote.file);
+            let (status, known) = match installed {
+                None => ("unknown", false),
+                Some(local) if !local.present => ("missing", true),
+                Some(local) if local.magic_ok == Some(false) => ("broken", true),
+                Some(local) if local.bytes != remote.size_bytes => ("different", true),
+                Some(_) => ("current", true),
+            };
+            ModelUpdate {
+                id: remote.id.clone(),
+                file: remote.file.clone(),
+                remote_bytes: remote.size_bytes,
+                installed_bytes: installed
+                    .filter(|local| local.present)
+                    .map(|local| local.bytes),
+                status: status.to_string(),
+                known,
+                needs_download: status != "current",
+            }
+        })
+        .collect();
+
+    let pending = models.iter().filter(|model| model.needs_download).count();
+    let status = if pending == 0 { "current" } else { "updates" };
+    let note = if pending == 0 {
+        format!(
+            "модели соответствуют релизу {release}: {} из {}",
+            models.len(),
+            models.len()
+        )
+    } else {
+        format!(
+            "в релизе {release} новых или отличающихся файлов: {pending} из {}",
+            models.len()
+        )
+    };
+    ModelUpdatesReport {
+        source,
+        release: Some(release.to_string()),
+        status: status.to_string(),
+        note,
+        models,
     }
 }
 
@@ -234,5 +363,80 @@ mod tests {
         });
         assert_eq!(report.note, "каталог моделей пуст");
         assert!(!report.server);
+    }
+
+    fn release(id: &str, file: &str, bytes: u64) -> ixi_platform::model_manifest::ModelRelease {
+        ixi_platform::model_manifest::ModelRelease {
+            id: id.to_string(),
+            file: file.to_string(),
+            size_bytes: bytes,
+            url: format!("https://example.test/{file}"),
+            sha256: "0".repeat(64),
+        }
+    }
+
+    #[test]
+    fn an_installed_file_of_the_right_size_is_current() {
+        let report = from_manifest(
+            &Inventory {
+                server: true,
+                models: vec![model("qwen3-9b", true, 100, Some(true))],
+                orphans: Vec::new(),
+            },
+            "v0.13.0",
+            &ixi_platform::model_manifest::ModelsManifest {
+                version: 1,
+                models: vec![release("qwen3-9b", "qwen.gguf", 100)],
+            },
+            "https://example.test/releases/latest".to_string(),
+        );
+        assert_eq!(report.status, "current");
+        assert_eq!(report.models[0].status, "current");
+        assert!(!report.models[0].needs_download);
+    }
+
+    #[test]
+    fn a_different_size_is_an_update_not_a_corruption_claim() {
+        let report = from_manifest(
+            &Inventory {
+                server: true,
+                models: vec![model("qwen3-9b", true, 50, Some(true))],
+                orphans: Vec::new(),
+            },
+            "v0.13.0",
+            &ixi_platform::model_manifest::ModelsManifest {
+                version: 1,
+                models: vec![release("qwen3-9b", "qwen.gguf", 100)],
+            },
+            "source".to_string(),
+        );
+        assert_eq!(report.status, "updates");
+        assert_eq!(report.models[0].status, "different");
+        assert!(report.models[0].needs_download);
+    }
+
+    #[test]
+    fn missing_and_unknown_are_different_states() {
+        let report = from_manifest(
+            &Inventory {
+                server: true,
+                models: vec![model("qwen3-9b", false, 0, None)],
+                orphans: Vec::new(),
+            },
+            "v0.13.0",
+            &ixi_platform::model_manifest::ModelsManifest {
+                version: 1,
+                models: vec![
+                    release("qwen3-9b", "qwen.gguf", 100),
+                    release("future-27b", "future.gguf", 200),
+                ],
+            },
+            "source".to_string(),
+        );
+        assert_eq!(report.models[0].status, "missing");
+        assert!(report.models[0].known);
+        assert_eq!(report.models[1].status, "unknown");
+        assert!(!report.models[1].known);
+        assert!(report.note.contains("2 из 2"));
     }
 }

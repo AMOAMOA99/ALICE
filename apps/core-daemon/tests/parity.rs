@@ -1,4 +1,4 @@
-//! Паритет команд: каждая из 74 команд доступна через процесс ядра.
+//! Паритет команд: каждая из 75 команд доступна через процесс ядра.
 //!
 //! Тест поднимает настоящий `ixi-core-daemon` с изолированным `LOCALAPPDATA`
 //! и проверяет JSON-контракт: те же имена, те же аргументы `camelCase`, те же
@@ -130,10 +130,10 @@ fn array_len(value: &Value) -> usize {
 fn every_command_answers_over_json_rpc() {
     let mut daemon = Daemon::start();
 
-    // Служебный статус: ровно 74 команды.
+    // Служебный статус: ровно 75 команд.
     let status = daemon.ok("core_status", json!({}));
     assert_eq!(status["state"], "ready");
-    assert_eq!(array_len(&status["commands"]), 74);
+    assert_eq!(array_len(&status["commands"]), 75);
     assert_eq!(status["version"], env!("CARGO_PKG_VERSION"));
 
     // Снимки и журналы.

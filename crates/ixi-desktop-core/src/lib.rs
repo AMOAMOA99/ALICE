@@ -30,7 +30,10 @@ mod onboarding;
 mod reading;
 mod updates;
 
-pub use components::{components_report, ComponentModel, ComponentOrphan, ComponentsReport};
+pub use components::{
+    components_report, models_update, ComponentModel, ComponentOrphan, ComponentsReport,
+    ModelUpdate, ModelUpdatesReport,
+};
 pub use confirm::{ConfirmationAnswer, Confirmations, PendingConfirmation};
 pub use dispatch::{dispatch, COMMANDS};
 pub use errors::{
@@ -1973,7 +1976,7 @@ fn journal_recent(
     desktop: &Arc<Desktop>,
     limit: Option<usize>,
 ) -> Result<Vec<serde_json::Value>, String> {
-    let db = ixi_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
     let chains = db
         .journal_recent_chains(limit.unwrap_or(20))
         .map_err(|e| e.to_string())?;
@@ -1988,7 +1991,7 @@ fn journal_chain(desktop: &Arc<Desktop>, id: String) -> Result<serde_json::Value
     if id.trim().is_empty() {
         return Err("нужен идентификатор цепочки".to_string());
     }
-    let db = ixi_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
     let chain = db.journal_chain(&id).map_err(|e| e.to_string())?;
     // Пустая цепочка означает «такой просьбы не было», а не «просьба без
     // шагов»: цепочка появляется вместе с первым событием. Пустой ответ
@@ -2515,7 +2518,7 @@ fn experiment_json(experiment: &ixi_learning::Experiment) -> serde_json::Value {
 
 /// Правила с версиями и активной версией (для оценки).
 fn learning_rules(desktop: &Arc<Desktop>) -> Result<Vec<serde_json::Value>, String> {
-    let db = ixi_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
     let names = db.rule_names().map_err(|e| e.to_string())?;
     let mut rules = Vec::new();
     for name in names {
@@ -2536,7 +2539,7 @@ fn learning_evaluate_rule(
     desktop: &Arc<Desktop>,
     name: String,
 ) -> Result<serde_json::Value, String> {
-    let db = ixi_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
     let (outcome, experiment) = db
         .evaluate_rule_from_corrections(&name)
         .map_err(|e| e.to_string())?;
@@ -2577,7 +2580,7 @@ fn performance_metrics(desktop: &Arc<Desktop>) -> serde_json::Value {
 
 /// Навыки Learning Core из памяти (только факты, без выдуманных метрик).
 fn learning_skills(desktop: &Arc<Desktop>) -> Result<Vec<serde_json::Value>, String> {
-    let db = ixi_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
     let skills = db.list_skills().map_err(|e| e.to_string())?;
     Ok(skills
         .iter()
@@ -2590,7 +2593,7 @@ fn learning_skills(desktop: &Arc<Desktop>) -> Result<Vec<serde_json::Value>, Str
 
 /// Эксперименты Learning Core: гипотеза, база, кандидат, решение.
 fn learning_experiments(desktop: &Arc<Desktop>) -> Result<Vec<serde_json::Value>, String> {
-    let db = ixi_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
     let experiments = db.list_experiments().map_err(|e| e.to_string())?;
     Ok(experiments.iter().map(experiment_json).collect())
 }
@@ -2603,7 +2606,7 @@ pub(crate) const RELIABILITY_KIND: &str = "reliability_confirmed";
 
 /// Снимок Evolution Engine для панели (профиль, навыки, квесты).
 fn evolution_snapshot(desktop: &Arc<Desktop>) -> Result<serde_json::Value, String> {
-    let db = ixi_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
     let snap = ixi_memory::evolution_query::snapshot(&db).map_err(|e| e.to_string())?;
 
     // RPG-экономика (addendum §16): очки начисляются только за подтверждённые
@@ -2683,7 +2686,7 @@ fn evolution_snapshot(desktop: &Arc<Desktop>) -> Result<serde_json::Value, Strin
 
 /// Кандидаты в обучение: только метаданные, без значений памяти.
 fn learning_candidates(desktop: &Arc<Desktop>) -> Result<Vec<serde_json::Value>, String> {
-    let db = ixi_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
     let candidates = db.training_candidates().map_err(|e| e.to_string())?;
     Ok(candidates
         .into_iter()
@@ -2712,7 +2715,7 @@ fn learning_dataset(
     desktop: &Arc<Desktop>,
     limit: Option<usize>,
 ) -> Result<Vec<serde_json::Value>, String> {
-    let db = ixi_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
     let limit = limit.unwrap_or(500).clamp(1, 5000);
     let samples = db
         .training_dataset(limit)
@@ -2749,7 +2752,7 @@ fn source_json(source: &ixi_learning::LearningSource) -> serde_json::Value {
 
 /// Реестр источников автономного обучения.
 fn learning_sources(desktop: &Arc<Desktop>) -> Result<Vec<serde_json::Value>, String> {
-    let db = ixi_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
     let sources = db.list_sources().map_err(|e| e.to_string())?;
     Ok(sources.iter().map(source_json).collect())
 }
@@ -2763,7 +2766,7 @@ fn learning_source_add(
     license: String,
     trust: String,
 ) -> Result<serde_json::Value, String> {
-    let db = ixi_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
     let trust = match trust.as_str() {
         "fact" => ixi_learning::Trust::Fact,
         "hypothesis" => ixi_learning::Trust::Hypothesis,
@@ -2784,7 +2787,7 @@ fn learning_source_add(
 
 /// Удалить источник из реестра.
 fn learning_source_remove(desktop: &Arc<Desktop>, id: i64) -> Result<bool, String> {
-    let db = ixi_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
     db.remove_source(id).map_err(|e| e.to_string())
 }
 
@@ -2794,7 +2797,7 @@ fn learning_source_set_status(
     id: i64,
     status: String,
 ) -> Result<serde_json::Value, String> {
-    let db = ixi_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
     let source = db
         .set_source_status(id, &status)
         .map_err(|e| e.to_string())?
@@ -2808,7 +2811,7 @@ fn learning_index_source(
     id: i64,
     max_bytes: Option<usize>,
 ) -> Result<serde_json::Value, String> {
-    let db = ixi_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
     let report = match db.index_source(id, max_bytes.unwrap_or(2 * 1024 * 1024)) {
         Ok(report) => report,
         Err(error) => {
@@ -2843,7 +2846,7 @@ fn learning_search(
     query: String,
     limit: Option<usize>,
 ) -> Result<Vec<serde_json::Value>, String> {
-    let db = ixi_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
     let chunks = db
         .search_chunks(&query, limit.unwrap_or(20))
         .map_err(|e| e.to_string())?;
@@ -2871,7 +2874,7 @@ fn learning_experience(
     desktop: &Arc<Desktop>,
     limit: Option<usize>,
 ) -> Result<serde_json::Value, String> {
-    let db = ixi_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
     let summary = db
         .experience_summary(limit.unwrap_or(50))
         .map_err(|e| e.to_string())?;
@@ -2891,7 +2894,7 @@ fn knowledge_graph(
     desktop: &Arc<Desktop>,
     limit: Option<usize>,
 ) -> Result<serde_json::Value, String> {
-    let db = ixi_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
     let limit = limit.unwrap_or(50).clamp(1, 200);
     let entities = db.knowledge_entities(limit).map_err(|e| e.to_string())?;
     // Связей читается больше, чем узлов: у одного инструмента их несколько, и
@@ -2933,7 +2936,7 @@ fn knowledge_path(
     to: String,
     depth: Option<usize>,
 ) -> Result<serde_json::Value, String> {
-    let db = ixi_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
     let depth = depth.unwrap_or(3).clamp(1, 6);
     let graph = db.knowledge_graph(2000, 20000).map_err(|e| e.to_string())?;
     let path = graph.path(&from, &to, depth);
@@ -2959,7 +2962,7 @@ fn knowledge_path(
 /// Запускается вручную или по таймеру в простое; возвращает число записанных
 /// паттернов, выведенные навыки и текущую сводку опыта.
 fn learning_idle_maintenance(desktop: &Arc<Desktop>) -> Result<serde_json::Value, String> {
-    let db = ixi_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
     let written = db.learn_from_task_history(500).map_err(|e| e.to_string())?;
     let derived = derive_skills(&db).map_err(|e| e.to_string())?;
     let stats = db.experience_stats().map_err(|e| e.to_string())?;
@@ -3073,7 +3076,7 @@ fn feedback_record(
 ) -> Result<serde_json::Value, String> {
     let verdict = ixi_learning::Verdict::parse(&verdict)
         .ok_or_else(|| format!("неизвестная оценка «{verdict}»: ожидается up или down"))?;
-    let db = ixi_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
     let saved = store_feedback(&db, &chain_id, verdict, comment.as_deref().unwrap_or(""))?;
     Ok(feedback_json(&saved))
 }
@@ -3124,7 +3127,7 @@ fn feedback_recent(
     desktop: &Arc<Desktop>,
     limit: Option<usize>,
 ) -> Result<Vec<serde_json::Value>, String> {
-    let db = ixi_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
     let items = db
         .feedback_recent(limit.unwrap_or(20))
         .map_err(|e| e.to_string())?;
@@ -3149,7 +3152,7 @@ fn learning_skill_transition(
     id: String,
     action: String,
 ) -> Result<serde_json::Value, String> {
-    let db = ixi_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
     let skill = db.skill(&id).map_err(|e| e.to_string())?;
     // Состояние до перевода нужно журналу: после сохранения в базе останется
     // только новое, и «из чего перевели» пропадёт.
@@ -3229,7 +3232,7 @@ fn learning_skill_rollback(
     desktop: &Arc<Desktop>,
     id: String,
 ) -> Result<serde_json::Value, String> {
-    let db = ixi_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
     let before = db.skill(&id).map_err(|e| e.to_string())?;
     let restored = db.rollback_skill(&id).map_err(|e| e.to_string())?;
     let _ = record_skill_transition(&db, &before, &restored, "rollback");
@@ -3250,7 +3253,7 @@ fn learning_record_experiment(
     if hypothesis.trim().is_empty() || metric.trim().is_empty() {
         return Err("нужны гипотеза и метрика".to_string());
     }
-    let db = ixi_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
     let id = format!("exp-{}", ixi_memory::now_millis());
     let mut experiment = ixi_learning::Experiment::new(
         id,
@@ -3838,7 +3841,7 @@ fn memory_entries(
     include_disabled: Option<bool>,
     limit: Option<usize>,
 ) -> Result<Vec<MemoryEntryState>, String> {
-    let db = ixi_memory::MemoryDb::open(&desktop.memory_path)
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path)
         .map_err(|error| format!("База памяти недоступна: {error}"))?;
     memory_entries_from_db(
         &db,
@@ -3855,7 +3858,7 @@ fn memory_similar(
     query: String,
     limit: Option<usize>,
 ) -> Result<Vec<serde_json::Value>, String> {
-    let db = ixi_memory::MemoryDb::open(&desktop.memory_path)
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path)
         .map_err(|error| format!("База памяти недоступна: {error}"))?;
     let hits = db
         .semantic_search(&query, limit.unwrap_or(50))
@@ -3877,7 +3880,7 @@ fn memory_remember(
     key: String,
     value: String,
 ) -> Result<MemoryEntryState, String> {
-    let db = ixi_memory::MemoryDb::open(&desktop.memory_path)
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path)
         .map_err(|error| format!("База памяти недоступна: {error}"))?;
     db.remember(&category, &key, &value, "command-center")
         .map_err(|error| format!("Не удалось сохранить запись: {error}"))?;
@@ -3895,7 +3898,7 @@ fn memory_remember(
 }
 
 fn memory_forget(desktop: &Arc<Desktop>, id: i64) -> Result<bool, String> {
-    let db = ixi_memory::MemoryDb::open(&desktop.memory_path)
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path)
         .map_err(|error| format!("База памяти недоступна: {error}"))?;
     let removed = db
         .forget_entry(id)
@@ -3916,7 +3919,7 @@ fn memory_set_entry_disabled(
     id: i64,
     disabled: bool,
 ) -> Result<bool, String> {
-    let db = ixi_memory::MemoryDb::open(&desktop.memory_path)
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path)
         .map_err(|error| format!("База памяти недоступна: {error}"))?;
     let changed = db
         .set_entry_disabled(id, disabled)
@@ -3949,7 +3952,7 @@ fn memory_set_domain(
     if domain == ixi_memory::Domain::Settings {
         return Err("Домен settings системный: его нельзя отключать из оболочки".to_string());
     }
-    let db = ixi_memory::MemoryDb::open(&desktop.memory_path)
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path)
         .map_err(|error| format!("База памяти недоступна: {error}"))?;
     if enabled {
         db.enable_domain(domain)
@@ -3993,7 +3996,7 @@ fn memory_import_json(
     let before_bytes = std::fs::metadata(&desktop.memory_path)
         .ok()
         .map(|metadata| metadata.len());
-    let db = ixi_memory::MemoryDb::open(&desktop.memory_path)
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path)
         .map_err(|error| format!("База памяти недоступна: {error}"))?;
     // Резервная копия создаётся и для merge, и для replace: импорт может
     // обновить существующие ключи, поэтому откат должен быть возможен.
@@ -4048,7 +4051,7 @@ fn memory_prune(desktop: &Arc<Desktop>, days: u32) -> Result<MemoryPruneState, S
     let before_bytes = std::fs::metadata(&desktop.memory_path)
         .ok()
         .map(|metadata| metadata.len());
-    let db = ixi_memory::MemoryDb::open(&desktop.memory_path)
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path)
         .map_err(|error| format!("База памяти недоступна: {error}"))?;
     // Без резервной копии разрушительную очистку не начинаем.
     let backup = db
@@ -4083,7 +4086,7 @@ fn memory_prune(desktop: &Arc<Desktop>, days: u32) -> Result<MemoryPruneState, S
 }
 
 fn memory_export_json(desktop: &Arc<Desktop>) -> Result<String, String> {
-    let db = ixi_memory::MemoryDb::open(&desktop.memory_path)
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path)
         .map_err(|error| format!("База памяти недоступна: {error}"))?;
     db.export_json()
         .map_err(|error| format!("Не удалось экспортировать память: {error}"))
@@ -4228,7 +4231,7 @@ struct MemoryDedupState {
 
 /// Найти кандидатов на дубликаты (без удаления — решение за пользователем).
 fn memory_duplicates(desktop: &Arc<Desktop>) -> Result<MemoryDedupState, String> {
-    let db = ixi_memory::MemoryDb::open(&desktop.memory_path)
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path)
         .map_err(|error| format!("База памяти недоступна: {error}"))?;
     let report = db
         .find_duplicates()
@@ -4258,7 +4261,7 @@ fn memory_duplicates(desktop: &Arc<Desktop>) -> Result<MemoryDedupState, String>
 
 fn memory_snapshot(path: &std::path::Path) -> MemoryState {
     let size_bytes = std::fs::metadata(path).ok().map(|metadata| metadata.len());
-    match ixi_memory::MemoryDb::open(path) {
+    match ixi_memory::MemoryDb::open_secure(path) {
         Ok(db) => match db.overview() {
             Ok(items) => {
                 let entries = items.iter().map(|item| item.count).sum();
@@ -4386,7 +4389,7 @@ fn record_experience_for_actions(
     actions: &[String],
     chain_id: &str,
 ) -> Result<(), String> {
-    let db = ixi_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
     let patterns = experience_patterns_from_actions(actions);
     for (kind, key, summary) in &patterns {
         let _ = db.record_experience(kind, key, summary);

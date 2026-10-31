@@ -101,12 +101,13 @@ pub fn knowledge_feed(
     let topic = checked_topic(&topic)?;
     let limit = pages.unwrap_or(DEFAULT_PAGES).clamp(1, MAX_PAGES);
 
-    let db = ixi_memory::MemoryDb::open(&desktop.memory_path).map_err(|error| error.to_string())?;
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path)
+        .map_err(|error| error.to_string())?;
     // Своя цепочка на пополнение: у просьбы «прочитай про X» есть начало,
     // действия и итог, и всё это должно быть видно в журнале. Без цепочки
     // оставалось бы событие без привязки — шум, а не история.
-    let journal =
-        ixi_memory::MemoryDb::open(&desktop.memory_path).map_err(|error| error.to_string())?;
+    let journal = ixi_memory::MemoryDb::open_secure(&desktop.memory_path)
+        .map_err(|error| error.to_string())?;
     let chain = Chain::new(ixi_memory::new_correlation_id(), Arc::new(journal));
     let _ = chain.record(
         &JournalNote::new(

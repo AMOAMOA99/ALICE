@@ -9,6 +9,7 @@
 //! пользовательские правила, история задач, результаты инструментов,
 //! статистика, версии адаптивных правил.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
@@ -40,6 +41,13 @@ pub type QuestRow = (String, String, String, String, String, u64);
 /// запись из второго процесса (desktop + CLI) выглядит как отказ базы.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// Сериализует перенос открытой базы в зашифрованную.
+///
+/// Команды ядра открывают базу параллельно. Без замка два первых запроса
+/// одновременно увидят открытый файл и станут переносить его в два временных
+/// файла; второй `rename` проиграет и вернёт ошибку на ровном месте.
+static MIGRATION_LOCK: Mutex<()> = Mutex::new(());
+
 /// Ошибка работы с базой памяти.
 #[derive(Debug, thiserror::Error)]
 pub enum DbError {
@@ -55,6 +63,9 @@ pub enum DbError {
     /// Ошибка логики памяти (валидация, состояние).
     #[error("{0}")]
     Logic(String),
+    /// Ошибка ключа шифрования базы (Фаза 7).
+    #[error("ключ базы: {0}")]
+    Key(String),
 }
 
 /// Домены памяти (Шаг 8.1): категории хранения и их отключаемость (8.7).
@@ -543,11 +554,17 @@ CREATE INDEX IF NOT EXISTS feedback_verdict
 pub struct MemoryDb {
     conn: Mutex<Connection>,
     path: Option<PathBuf>,
+    /// Ключ SQLCipher, если база зашифрована. `None` — открытая база (тесты,
+    /// перенос и режим без DPAPI на не-Windows).
+    key: Option<Vec<u8>>,
 }
 
 impl MemoryDb {
     /// Открыть базу по пути: создать каталог, включить WAL, мигрировать,
     /// проверить целостность.
+    ///
+    /// Это открытая (незашифрованная) база — так открываются тесты, перенос
+    /// и режим без DPAPI. Продуктовый путь — [`MemoryDb::open_secure`].
     ///
     /// # Errors
     /// Ошибки файловой системы, SQLite или несовместимой схемы.
@@ -557,7 +574,67 @@ impl MemoryDb {
             std::fs::create_dir_all(parent)?;
         }
         let conn = Connection::open(&path)?;
-        Self::prepare(conn, Some(path))
+        Self::prepare(conn, Some(path), None)
+    }
+
+    /// Открыть зашифрованную базу с готовым ключом.
+    ///
+    /// Ключ передаётся вызывающим явно: [`MemoryDb`] не решает, откуда он
+    /// взялся. Для продуктового пути есть [`MemoryDb::open_secure`].
+    ///
+    /// # Errors
+    /// Ошибки файловой системы, SQLite, неверный ключ (`SQLITE_NOTADB`).
+    pub fn open_with_key(path: impl AsRef<Path>, key: &[u8]) -> Result<Self, DbError> {
+        if key.len() != ixi_platform::db_key::KEY_LEN {
+            return Err(DbError::Key(format!(
+                "длина ключа {} вместо {}",
+                key.len(),
+                ixi_platform::db_key::KEY_LEN
+            )));
+        }
+        let path = path.as_ref().to_path_buf();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let conn = open_with_key(&path, key)?;
+        Self::prepare(conn, Some(path), Some(key.to_vec()))
+    }
+
+    /// Открыть базу так, как это делает приложение: зашифрованной, с ключом
+    /// из DPAPI. Открытая база прежней версии переносится в зашифрованную
+    /// один раз, с резервной копией.
+    ///
+    /// На не-Windows DPAPI отсутствует, и честный ответ — открытая база:
+    /// приложение продолжает работать, но не делает вид, что зашифровано.
+    ///
+    /// # Errors
+    /// Ошибки файловой системы, SQLite, DPAPI или переноса.
+    pub fn open_secure(path: impl AsRef<Path>) -> Result<Self, DbError> {
+        #[cfg(not(windows))]
+        {
+            let _ = path;
+            return Self::open(path);
+        }
+        #[cfg(windows)]
+        {
+            let path = path.as_ref().to_path_buf();
+            let data_dir = path
+                .parent()
+                .ok_or_else(|| DbError::Key(format!("у базы нет каталога: {}", path.display())))?;
+            let key = ixi_platform::db_key::load_or_create(data_dir)
+                .map_err(|error| DbError::Key(error.to_string()))?;
+            if path.is_file() && is_plaintext_sqlite(&path)? {
+                // Проверка внутри замка, а не только снаружи: пока ждали
+                // очередь, перенос мог сделать другой поток.
+                let _guard = MIGRATION_LOCK
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if path.is_file() && is_plaintext_sqlite(&path)? {
+                    migrate_to_encrypted(&path, key.as_bytes())?;
+                }
+            }
+            Self::open_with_key(&path, key.as_bytes())
+        }
     }
 
     /// Открыть in-memory базу (для тестов и эфемерного режима).
@@ -566,10 +643,14 @@ impl MemoryDb {
     /// Ошибки SQLite.
     pub fn open_in_memory() -> Result<Self, DbError> {
         let conn = Connection::open_in_memory()?;
-        Self::prepare(conn, None)
+        Self::prepare(conn, None, None)
     }
 
-    fn prepare(conn: Connection, path: Option<PathBuf>) -> Result<Self, DbError> {
+    fn prepare(
+        conn: Connection,
+        path: Option<PathBuf>,
+        key: Option<Vec<u8>>,
+    ) -> Result<Self, DbError> {
         // Ждать освобождения блокировки, а не падать сразу с SQLITE_BUSY.
         conn.busy_timeout(BUSY_TIMEOUT)?;
         // WAL даёт устойчивость к падениям на слабых машинах (ADR-0003).
@@ -581,6 +662,7 @@ impl MemoryDb {
         let db = Self {
             conn: Mutex::new(conn),
             path,
+            key,
         };
         // Резервная копия перед применением миграций.
         if db.path.is_some() {
@@ -932,7 +1014,8 @@ impl MemoryDb {
         })
     }
 
-    /// Сделать резервную копию сейчас (`VACUUM INTO` — согласованный снимок).
+    /// Сделать резервную копию сейчас (согласованный снимок:
+    /// `sqlcipher_export` для зашифрованной базы, `VACUUM INTO` — для открытой).
     /// Хранится не более [`MAX_BACKUPS`] копий, старые вытесняются.
     ///
     /// # Errors
@@ -943,11 +1026,22 @@ impl MemoryDb {
         })?;
         std::fs::create_dir_all(&dir)?;
         let target = dir.join(format!("memory-{}.sqlite", now_millis()));
-        // VACUUM INTO не поддерживает параметры-биндинги одинаково во всех
-        // сборках; путь формируется с экранированием кавычек.
+        // Путь формируется с экранированием кавычек: `ATTACH`/`VACUUM INTO`
+        // не принимают параметры-биндинги одинаково во всех сборках.
         let escaped = target.display().to_string().replace('\'', "''");
         let conn = self.lock();
-        conn.execute_batch(&format!("VACUUM INTO '{escaped}'"))?;
+        if let Some(key) = &self.key {
+            // `VACUUM INTO` у SQLCipher не спрашивает ключ для цели, поэтому
+            // копия делается экспортом в присоединённую зашифрованную базу.
+            conn.execute_batch(&format!(
+                "ATTACH DATABASE '{escaped}' AS backup KEY \"x'{}'\";\n\
+                 SELECT sqlcipher_export('backup');\n\
+                 DETACH DATABASE backup;",
+                hex_bytes(key)
+            ))?;
+        } else {
+            conn.execute_batch(&format!("VACUUM INTO '{escaped}'"))?;
+        }
         drop(conn);
         self.prune_backups(&dir)?;
         Ok(target)
@@ -997,9 +1091,13 @@ impl MemoryDb {
                 backup.display()
             )));
         }
-        // 1. Проверяем копию отдельным соединением.
+        // 1. Проверяем копию отдельным соединением — с тем же ключом, если
+        // база зашифрована: иначе проверка читала бы шифротекст как мусор.
         {
-            let check = Connection::open(&backup)?;
+            let check = match &self.key {
+                Some(key) => open_with_key(&backup, key)?,
+                None => Connection::open(&backup)?,
+            };
             let answer: String = check.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
             if !answer.eq_ignore_ascii_case("ok") {
                 return Err(DbError::Integrity(format!("копия повреждена: {answer}")));
@@ -1019,12 +1117,131 @@ impl MemoryDb {
         let _ = std::fs::remove_file(target.with_extension("sqlite-wal"));
         let _ = std::fs::remove_file(target.with_extension("sqlite-shm"));
         // 4. Открываем заново и проверяем.
-        let conn = Connection::open(&target)?;
+        let conn = match &self.key {
+            Some(key) => open_with_key(&target, key)?,
+            None => Connection::open(&target)?,
+        };
         conn.pragma_update(None, "journal_mode", "WAL").ok();
         *self.lock() = conn;
         self.integrity_check()?;
         Ok(())
     }
+}
+
+/// Каталог резервных копий рядом с базой (`<файл>.backups`).
+fn backup_dir_for(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".backups");
+    path.with_file_name(name)
+}
+
+/// Hex без внешних зависимостей: ключ уходит в `PRAGMA key` как blob-литерал.
+fn hex_bytes(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut text = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        // `write!` в `String` не падает; ошибка записи в строку невозможна.
+        let _ = write!(text, "{byte:02x}");
+    }
+    text
+}
+
+/// Открыть соединение и применить ключ.
+///
+/// `PRAGMA key` обязан быть первой командой соединения, иначе SQLCipher
+/// прочитает заголовок как данные. Проверочный запрос отделяет «ключ не
+/// подошёл» от «база повреждена»: обе ошибки приходят от SQLite, но
+/// означают разное.
+fn open_with_key(path: &Path, key: &[u8]) -> Result<Connection, DbError> {
+    let conn = Connection::open(path)?;
+    conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", hex_bytes(key)))?;
+    conn.query_row("SELECT count(*) FROM sqlite_master", [], |row| {
+        row.get::<_, i64>(0)
+    })?;
+    Ok(conn)
+}
+
+/// Файл начинается с заголовка обычного SQLite?
+///
+/// Это единственный надёжный способ отличить открытую базу от зашифрованной:
+/// у SQLCipher заголовка `SQLite format 3` нет, а попытка открыть открытую
+/// базу с ключом отвечает той же ошибкой, что и повреждённая.
+fn is_plaintext_sqlite(path: &Path) -> Result<bool, DbError> {
+    let mut file = std::fs::File::open(path)?;
+    let mut header = [0u8; 16];
+    let read = file.read(&mut header)?;
+    Ok(read == header.len() && &header == b"SQLite format 3\0")
+}
+
+/// Экспортировать базу в зашифрованный файл `target`.
+///
+/// `sqlcipher_export` создаёт полноценную копию схемы и данных; цель
+/// присоединяется со своим ключом, поэтому копия сразу зашифрована.
+fn export_encrypted(source: &Path, target: &Path, key: &[u8]) -> Result<(), DbError> {
+    let _ = std::fs::remove_file(target);
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let escaped = target.display().to_string().replace('\'', "''");
+    let conn = Connection::open(source)?;
+    conn.execute_batch(&format!(
+        "ATTACH DATABASE '{escaped}' AS encrypted KEY \"x'{}'\";\n\
+         SELECT sqlcipher_export('encrypted');\n\
+         DETACH DATABASE encrypted;",
+        hex_bytes(key)
+    ))?;
+    drop(conn);
+
+    let check = open_with_key(target, key)?;
+    let answer: String = check.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+    if !answer.eq_ignore_ascii_case("ok") {
+        let _ = std::fs::remove_file(target);
+        return Err(DbError::Integrity(format!(
+            "зашифрованная копия повреждена: {answer}"
+        )));
+    }
+    Ok(())
+}
+
+/// Перенести открытую базу в зашифрованную, сохранив копию.
+///
+/// Копия делается **до** подмены и сразу зашифрованной: иначе рядом с
+/// защищённой базой осталась бы открытая копия всех личных данных. Подмена —
+/// переименование готового файла, а не запись поверх: сбой посреди переноса
+/// не должен оставить половину базы.
+fn migrate_to_encrypted(path: &Path, key: &[u8]) -> Result<(), DbError> {
+    let dir = backup_dir_for(path);
+    std::fs::create_dir_all(&dir)?;
+    let backup = dir.join(format!("memory-{}.sqlite", now_millis()));
+    let temp = path.with_file_name(format!(
+        "{}.encrypting",
+        path.file_name().unwrap_or_default().to_string_lossy()
+    ));
+    let _ = std::fs::remove_file(&temp);
+
+    if let Err(error) = export_encrypted(path, &temp, key) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(error);
+    }
+    if let Err(error) = std::fs::copy(&temp, &backup) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(error.into());
+    }
+
+    // WAL прежней базы больше не относится к новому файлу: оставленный, он
+    // выглядел бы как незавершённая запись.
+    let _ = std::fs::remove_file(path.with_extension("sqlite-wal"));
+    let _ = std::fs::remove_file(path.with_extension("sqlite-shm"));
+    if let Err(error) = std::fs::rename(&temp, path) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(error.into());
+    }
+    tracing::info!(
+        path = %path.display(),
+        backup = %backup.display(),
+        "база памяти перенесена в зашифрованную"
+    );
+    Ok(())
 }
 
 /// Текущее время в мс Unix.
@@ -1127,6 +1344,140 @@ mod tests {
             "повреждённый файл — ошибка, а не паника"
         );
         std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn encrypted_database_opens_only_with_its_key() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("memory.sqlite");
+        let key = [9u8; 32];
+        {
+            let db = MemoryDb::open_with_key(&path, &key).unwrap();
+            db.set_setting("secret", "value").unwrap();
+            db.integrity_check().unwrap();
+        }
+        assert!(
+            !is_plaintext_sqlite(&path).unwrap(),
+            "на диске не должно быть заголовка открытого SQLite"
+        );
+        let db = MemoryDb::open_with_key(&path, &key).unwrap();
+        assert_eq!(db.get_setting("secret").unwrap().as_deref(), Some("value"));
+        assert!(
+            MemoryDb::open_with_key(&path, &[8u8; 32]).is_err(),
+            "чужой ключ не открывает базу"
+        );
+        assert!(
+            MemoryDb::open(&path).is_err(),
+            "без ключа зашифрованная база не читается"
+        );
+    }
+
+    #[test]
+    fn plaintext_database_is_migrated_and_backup_is_encrypted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("memory.sqlite");
+        {
+            let db = MemoryDb::open(&path).unwrap();
+            db.set_setting("legacy", "kept").unwrap();
+        }
+        assert!(is_plaintext_sqlite(&path).unwrap());
+        let key = [3u8; 32];
+        migrate_to_encrypted(&path, &key).unwrap();
+
+        assert!(!is_plaintext_sqlite(&path).unwrap());
+        let db = MemoryDb::open_with_key(&path, &key).unwrap();
+        assert_eq!(db.get_setting("legacy").unwrap().as_deref(), Some("kept"));
+
+        let backups: Vec<PathBuf> = std::fs::read_dir(backup_dir_for(&path))
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|entry| {
+                entry
+                    .extension()
+                    .map(|ext| ext == "sqlite")
+                    .unwrap_or(false)
+            })
+            .collect();
+        assert!(!backups.is_empty(), "копия перед переносом должна остаться");
+        for backup in backups {
+            assert!(
+                !is_plaintext_sqlite(&backup).unwrap(),
+                "копия личных данных не должна остаться открытой: {}",
+                backup.display()
+            );
+            let check = MemoryDb::open_with_key(&backup, &key).unwrap();
+            check.integrity_check().unwrap();
+        }
+    }
+
+    #[test]
+    fn encrypted_backup_is_encrypted_and_restorable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("memory.sqlite");
+        let key = [5u8; 32];
+        let mut db = MemoryDb::open_with_key(&path, &key).unwrap();
+        db.set_setting("state", "before").unwrap();
+        let backup = db.backup_now().unwrap();
+        assert!(!is_plaintext_sqlite(&backup).unwrap());
+
+        db.set_setting("state", "after").unwrap();
+        db.restore_from(&backup).unwrap();
+        assert_eq!(db.get_setting("state").unwrap().as_deref(), Some("before"));
+        db.integrity_check().unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn secure_open_creates_dpapi_key_and_encrypts_legacy_database() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("memory.sqlite");
+        {
+            let db = MemoryDb::open(&path).unwrap();
+            db.set_setting("legacy", "kept").unwrap();
+        }
+        assert!(is_plaintext_sqlite(&path).unwrap());
+
+        {
+            let db = MemoryDb::open_secure(&path).unwrap();
+            assert_eq!(db.get_setting("legacy").unwrap().as_deref(), Some("kept"));
+        }
+        assert!(
+            ixi_platform::db_key::key_path(tmp.path()).is_file(),
+            "ключ лежит рядом с базой"
+        );
+        assert!(!is_plaintext_sqlite(&path).unwrap());
+        assert!(MemoryDb::open(&path).is_err());
+        let reopened = MemoryDb::open_secure(&path).unwrap();
+        assert_eq!(
+            reopened.get_setting("legacy").unwrap().as_deref(),
+            Some("kept")
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn concurrent_secure_opens_migrate_the_database_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("memory.sqlite");
+        {
+            let db = MemoryDb::open(&path).unwrap();
+            db.set_setting("legacy", "kept").unwrap();
+        }
+
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    MemoryDb::open_secure(&path).map(|db| db.get_setting("legacy").unwrap())
+                })
+            })
+            .collect();
+        for handle in handles {
+            let value = handle.join().unwrap().unwrap();
+            assert_eq!(value.as_deref(), Some("kept"));
+        }
+        assert!(!is_plaintext_sqlite(&path).unwrap());
     }
 
     #[test]

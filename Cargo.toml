@@ -20,7 +20,11 @@ serde_json = "1"
 toml = "0.8"
 thiserror = "1"
 async-trait = "0.1"
-rusqlite = { version = "0.40", features = ["bundled"] }
+# SQLCipher вместо обычного SQLite: страницы базы шифруются AES-256, ключ
+# держит приложение, на диске лежит только DPAPI-обёртка (Фаза 7).
+# OpenSSL собирается из исходников вместе с SQLCipher — иначе на Windows
+# пришлось бы искать системную сборку, которой нет.
+rusqlite = { version = "0.40", features = ["bundled-sqlcipher-vendored-openssl"] }
 regex = "1"
 
 # Жёсткие правила кода ядра (README.md)

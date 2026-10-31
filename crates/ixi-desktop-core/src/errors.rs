@@ -74,7 +74,7 @@ pub fn record_request_error(desktop: &Desktop, message: &str) {
     if key.is_empty() {
         return;
     }
-    let Ok(db) = ixi_memory::MemoryDb::open(&desktop.memory_path) else {
+    let Ok(db) = ixi_memory::MemoryDb::open_secure(&desktop.memory_path) else {
         return;
     };
     let _ = db.record_experience(ERROR_KIND, &key, message);
@@ -89,7 +89,7 @@ pub fn errors_recent(
     limit: Option<u32>,
 ) -> Result<Vec<RequestError>, String> {
     let limit = limit.unwrap_or(10).clamp(1, 50) as usize;
-    let db = ixi_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
     let records = db
         .experience_summary(limit * 4)
         .map_err(|e| e.to_string())?;
@@ -318,7 +318,7 @@ pub fn error_fix(desktop: &Arc<Desktop>, error: Option<String>) -> Result<FixPro
     };
     // Попытка запоминается: видно, что уже предлагали по этой ошибке, и
     // повторный вопрос не выглядит первым.
-    if let Ok(db) = ixi_memory::MemoryDb::open(&desktop.memory_path) {
+    if let Ok(db) = ixi_memory::MemoryDb::open_secure(&desktop.memory_path) {
         let _ = db.record_experience("error_fix", &normalize_error(&message), action.as_str());
     }
     Ok(FixProposal {
@@ -379,7 +379,7 @@ pub fn error_apply(
     // Применение запоминается: без него подтвердить улучшение нечем, а
     // подтверждение без применения — это просто «помогло» без основания.
     if let Some(error) = error.filter(|text| !text.trim().is_empty()) {
-        if let Ok(db) = ixi_memory::MemoryDb::open(&desktop.memory_path) {
+        if let Ok(db) = ixi_memory::MemoryDb::open_secure(&desktop.memory_path) {
             let _ = db.record_experience(APPLY_KIND, &normalize_error(&error), action.as_str());
         }
     }
@@ -421,7 +421,8 @@ pub fn error_confirm(
             .ok_or_else(|| "нет запомненных ошибок: нечего подтверждать".to_string())?,
     };
     let key = normalize_error(&message);
-    let db = ixi_memory::MemoryDb::open(&desktop.memory_path).map_err(|error| error.to_string())?;
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path)
+        .map_err(|error| error.to_string())?;
     let records = db
         .experience_summary(200)
         .map_err(|error| error.to_string())?;

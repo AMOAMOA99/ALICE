@@ -210,7 +210,7 @@ fn augment_with_learning(request: &mut ChatRequest, text: &str, memory_path: Opt
     let Some(path) = memory_path else {
         return;
     };
-    let Ok(db) = ixi_memory::MemoryDb::open(path) else {
+    let Ok(db) = ixi_memory::MemoryDb::open_secure(path) else {
         return;
     };
     let Ok(chunks) = db.search_chunks(text, 5) else {
@@ -861,6 +861,11 @@ mod tests {
             .add_source(&uri, "local_file", "Заметки", "", ixi_learning::Trust::Fact)
             .expect("источник");
         db.index_source(source.id, 64 * 1024).expect("индексация");
+        // Закрыть открытую базу до продуктового открытия: перенос в
+        // зашифрованную — это `rename` файла, а Windows не переименует файл,
+        // который кто-то держит открытым. В приложении открытая база к этому
+        // моменту уже закрыта, поэтому тест повторяет именно этот порядок.
+        drop(db);
         let _ = std::fs::remove_file(&note_path);
 
         let mut request = agent_request("расскажи про память");

@@ -65,7 +65,8 @@ pub struct ReadingState {
 /// # Errors
 /// Ошибка открытия или чтения хранилища.
 pub fn reading_state(desktop: &Arc<Desktop>) -> Result<ReadingState, String> {
-    let db = ixi_memory::MemoryDb::open(&desktop.memory_path).map_err(|error| error.to_string())?;
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path)
+        .map_err(|error| error.to_string())?;
     let enabled = parse_switch(
         db.get_setting(SWITCH_KEY)
             .map_err(|e| e.to_string())?
@@ -96,7 +97,8 @@ pub fn reading_state(desktop: &Arc<Desktop>) -> Result<ReadingState, String> {
 /// # Errors
 /// Ошибка записи настройки.
 pub fn set_reading(desktop: &Arc<Desktop>, enabled: bool) -> Result<ReadingState, String> {
-    let db = ixi_memory::MemoryDb::open(&desktop.memory_path).map_err(|error| error.to_string())?;
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path)
+        .map_err(|error| error.to_string())?;
     db.set_setting(SWITCH_KEY, if enabled { "on" } else { "off" })
         .map_err(|error| error.to_string())?;
     reading_state(desktop)
@@ -133,7 +135,7 @@ pub fn spawn_loop(desktop: Arc<Desktop>) {
 
 /// Один шаг цикла: проверить настройку, при необходимости прочитать одну тему.
 fn tick(desktop: &Arc<Desktop>) -> Result<(), String> {
-    let db = ixi_memory::MemoryDb::open(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
     let enabled = parse_switch(
         db.get_setting(SWITCH_KEY)
             .map_err(|e| e.to_string())?

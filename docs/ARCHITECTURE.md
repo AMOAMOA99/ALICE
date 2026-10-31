@@ -59,15 +59,15 @@
 - **Голосовой ввод**: waveIn → VAD → asr_worker → partial_ready → (матчер | 9B) → TTS → WAV → воспроизведение *(цель «первый звук ≤ 800 мс»)*
 - **Действие на компьютере**: запрос → Plan/ActionStep → PDP → инструмент (UIA/OCR/ввод) → verify → Partial/Ok *(цикл восприятия ~1 с (цель 150–250 мс))*
 - **Память и обучение**: запись → дедуп → FTS5+hashing+граф → опыт → навык → XP *(FTS5 0,124 мс, hashing 41 мс)*
-- **Обновления**: update_check → GitHub Releases → SHA-256+подпись → staging → migrate → activate → health_check *(—)*
+- **Обновления**: update_check → GitHub Releases → SHA-256+подпись → staging → migrate → activate → health_check *(—)*; models_update → models.json релиза → размер+SHA-256 → сравнение с диском *(по нажатию)*
 
 ### Хранилище
 | Путь | Содержимое | Безопасность |
 |---|---|---|
-| %LOCALAPPDATA%\IXI\memory.sqlite | Память, навыки, опыт, граф, источники, отзывы (схема v8→v11) | цель — SQLCipher + DPAPI |
+| %LOCALAPPDATA%\IXI\memory.sqlite | Память, навыки, опыт, граф, источники, отзывы (схема v8→v11) | SQLCipher (AES-256); ключ — в DPAPI |
 | %LOCALAPPDATA%\IXI\config\ | ixi.toml, ui-state, профили | секреты — отдельный secrets.toml (ADR-0007) |
 | %LOCALAPPDATA%\IXI\runtime\ | Модели, TTS, Vosk, Tesseract (~19,5 ГБ) | вне репозитория, качаются отдельно |
-| %LOCALAPPDATA%\IXI\secure\db.key | DPAPI-обёрнутый ключ БД | CryptProtectData, привязка к учётке |
+| %LOCALAPPDATA%\IXI\secure\db.key | DPAPI-обёрнутый ключ БД | CryptProtectData, привязка к учётке; создаётся при первом запуске |
 | logs\ixi.log.<дата> | Журнал ядра | без секретов; цель — структурные JSON-логи |
 
 ### Модель отказов
@@ -77,7 +77,7 @@
 | Падение llama-server | HTTP-ошибка / тайм-аут | CircuitBreaker + рестарт; провайдер Unavailable со всеми причинами |
 | Падение ядра | stdio закрылся | Electron уведомление + watchdog-дамп; renderer показывает «ядро перезапускается» |
 | Нет VRAM под модель | CUDA OOM / бюджет | VramArbiter: вытеснение TTS/драфта; admission control отклоняет запуск с причиной |
-| Повреждение БД | integrity_check при старте | Восстановление из последнего VACUUM INTO; честный отказ если нет бэкапа |
+| Повреждение БД | integrity_check при старте | Восстановление из последнего шифрованного бэкапа (`ATTACH ... KEY` + `sqlcipher_export`); честный отказ если нет бэкапа. Открытая старая база мигрирует один раз, с бэкапом |
 | Сеть недоступна | тайм-аут провайдера | Базовые функции работают офлайн (C-01); «не проверить обновление» — не ошибка |
 
 ### Границы безопасности (зоны доверия)

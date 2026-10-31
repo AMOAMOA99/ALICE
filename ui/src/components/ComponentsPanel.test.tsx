@@ -1,12 +1,13 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ComponentsPanel } from "./ComponentsPanel";
-import type { ComponentsReport } from "../lib/types";
+import type { ComponentsReport, ModelUpdatesReport } from "../lib/types";
 
 const TEST_TIMEOUT = 3000;
 
 const mocks = vi.hoisted(() => ({
   componentsReport: vi.fn(),
+  modelsUpdate: vi.fn(),
 }));
 
 vi.mock("../lib/bridge", () => ({
@@ -18,7 +19,26 @@ afterEach(() => cleanup());
 
 beforeEach(() => {
   mocks.componentsReport.mockReset();
+  mocks.modelsUpdate.mockReset();
 });
+
+const updates: ModelUpdatesReport = {
+  source: "https://api.github.com/repos/example/releases/latest",
+  release: "v0.13.0",
+  status: "updates",
+  note: "в релизе v0.13.0 новых или отличающихся файлов: 1 из 1",
+  models: [
+    {
+      id: "qwen3-9b",
+      file: "Qwen3.5-9B-Q4_K_M.gguf",
+      remoteBytes: 6442450944,
+      installedBytes: null,
+      status: "missing",
+      known: true,
+      needsDownload: true,
+    },
+  ],
+};
 
 const clean: ComponentsReport = {
   server: true,
@@ -113,6 +133,28 @@ describe("ComponentsPanel", () => {
       fireEvent.click(screen.getByText("проверить"));
 
       expect(mocks.componentsReport.mock.calls.length).toBeGreaterThanOrEqual(2);
+    },
+    TEST_TIMEOUT,
+  );
+
+  it(
+    "обновления спрашиваются по нажатию и называют причину, а не код",
+    async () => {
+      mocks.componentsReport.mockResolvedValue(clean);
+      mocks.modelsUpdate.mockResolvedValue(updates);
+      render(<ComponentsPanel />);
+      await screen.findByText("моделей на месте: 1 из 1");
+      expect(mocks.modelsUpdate).not.toHaveBeenCalled();
+
+      fireEvent.click(screen.getByText("обновления"));
+
+      expect(
+        await screen.findByText("в релизе v0.13.0 новых или отличающихся файлов: 1 из 1"),
+      ).toBeTruthy();
+      expect(screen.getByText("Qwen3.5-9B-Q4_K_M.gguf")).toBeTruthy();
+      expect(
+        screen.getByText("файла нет · в релизе 6442450944 байт"),
+      ).toBeTruthy();
     },
     TEST_TIMEOUT,
   );

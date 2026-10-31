@@ -25,6 +25,7 @@
         "error_apply",
         "error_confirm",
         "components_report",
+        "models_update",
         "send_command",
         "synthesize_speech",
         "transcribe_audio",
@@ -393,6 +394,17 @@
       "group": "system",
       "mutating": false,
       "name": "components_report"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "doc": "Проверить по models.json последнего релиза, какие модели новее или отсутствуют.",
+      "group": "system",
+      "mutating": false,
+      "name": "models_update"
     },
     {
       "args": {

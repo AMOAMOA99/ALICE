@@ -190,7 +190,7 @@ fn collect(memory_path: &std::path::Path) -> Metrics {
         .unwrap_or(0);
     metrics.apps = platform.apps().list().len();
 
-    if let Ok(db) = ixi_memory::MemoryDb::open(memory_path) {
+    if let Ok(db) = ixi_memory::MemoryDb::open_secure(memory_path) {
         if let Ok(items) = db.overview() {
             metrics.memory_domains = items.len();
             metrics.memory_entries = items.iter().map(|item| item.count).sum();

@@ -33,6 +33,7 @@ import type {
   FeedReport,
   ReadingState,
   ComponentsReport,
+  ModelUpdatesReport,
   RequestError,
   ErrorHelp,
   FixProposal,
@@ -297,6 +298,8 @@ export const bridge = {
     call<ConfirmOutcome>("error_confirm", error ? { error } : {}),
   /** Состав компонентов: движок, модели, битые файлы и лишние GGUF. */
   componentsReport: (): Promise<ComponentsReport> => call<ComponentsReport>("components_report"),
+  /** Проверить по манифесту релиза, какие модели новее или отсутствуют. */
+  modelsUpdate: (): Promise<ModelUpdatesReport> => call<ModelUpdatesReport>("models_update"),
   /** Фоновое чтение: без аргумента — состояние, с аргументом — включить или выключить. */
   backgroundReading: (enabled?: boolean): Promise<ReadingState> =>
     call<ReadingState>("background_reading", enabled === undefined ? {} : { enabled }),

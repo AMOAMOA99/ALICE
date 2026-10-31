@@ -3,11 +3,22 @@ import { useCallback, useState } from "react";
 import { bridge } from "../lib/bridge";
 import { usePolled } from "../hooks/usePolled";
 import { messageOf } from "../lib/format";
+import type { ModelUpdatesReport } from "../lib/types";
 import { Panel } from "./Panel";
 
 // Файлы меняются только при установке и удалении, поэтому редкий опрос
 // достаточен: чаще — значит читать диск ради самого чтения.
 const POLL_MS = 60_000;
+
+// Статусы приходят из ядра по-английски (так они же лежат в JSON), а человеку
+// нужен русский текст: сырое «different» рядом с «МиБ» читается как сбой.
+const STATUS_LABEL: Record<string, string> = {
+  missing: "файла нет",
+  different: "размер отличается",
+  broken: "файл повреждён",
+  unknown: "нет в каталоге этой сборки",
+  current: "актуально",
+};
 
 /**
  * Панель файлов компонентов: что лежит на диске и что с этим не так.
@@ -22,6 +33,7 @@ const POLL_MS = 60_000;
 export function ComponentsPanel() {
   const { data, error, refresh } = usePolled(() => bridge.componentsReport(), POLL_MS);
   const [failure, setFailure] = useState<string | null>(null);
+  const [updates, setUpdates] = useState<ModelUpdatesReport | null>(null);
 
   const check = useCallback(async () => {
     setFailure(null);
@@ -33,8 +45,20 @@ export function ComponentsPanel() {
     }
   }, [refresh]);
 
+  // Проверка обновлений ходит в сеть, поэтому только по нажатию: опрос панели
+  // не должен превращаться в фоновый запрос к GitHub каждую минуту.
+  const checkUpdates = useCallback(async () => {
+    setFailure(null);
+    try {
+      setUpdates(await bridge.modelsUpdate());
+    } catch (cause) {
+      setFailure(messageOf(cause));
+    }
+  }, []);
+
   const problems = (data?.models ?? []).filter((model) => model.problem !== null);
   const orphans = data?.orphans ?? [];
+  const pending = (updates?.models ?? []).filter((model) => model.needsDownload);
 
   return (
     <Panel
@@ -42,9 +66,14 @@ export function ComponentsPanel() {
       icon={<HardDrive size={16} />}
       aside={
         data ? (
-          <button type="button" className="link" onClick={() => void check()}>
-            проверить
-          </button>
+          <span className="knowledge__aside">
+            <button type="button" className="link" onClick={() => void check()}>
+              проверить
+            </button>
+            <button type="button" className="link" onClick={() => void checkUpdates()}>
+              обновления
+            </button>
+          </span>
         ) : null
       }
     >
@@ -80,6 +109,25 @@ export function ComponentsPanel() {
                 </li>
               ))}
             </ul>
+          ) : null}
+          {updates ? (
+            <>
+              <p className="knowledge__note">{updates.note}</p>
+              {pending.length > 0 ? (
+                <ul className="knowledge__pages">
+                  {pending.map((model) => (
+                    <li key={model.id} className="knowledge__page">
+                      <span className="knowledge__title">{model.file}</span>
+                      <span className="knowledge__meta">
+                        {model.known
+                          ? `${STATUS_LABEL[model.status] ?? model.status} · в релизе ${model.remoteBytes} байт`
+                          : "нет в каталоге этой сборки"}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+            </>
           ) : null}
         </>
       ) : null}

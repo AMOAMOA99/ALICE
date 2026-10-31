@@ -46,7 +46,7 @@ Workspace: 23 крейт + `apps/core-daemon` (воспроизводимое я
 | `ixi-resources` | `SystemSnapshot`, бюджеты компонентов, профили, `ResourceManager`, `WorkerSupervisor`, `MetricsLedger` |
 | `ixi-telemetry` | Фоновый сэмплер CPU/RAM/диска/GPU для интерфейса |
 | `ixi-fault` | Health, `run_chain`, `CircuitBreaker`, восстановление |
-| `ixi-memory` | SQLite, миграции, домены, FTS5, hashing-поиск, хранилище навыков и опыта |
+| `ixi-memory` | SQLite/SQLCipher, DPAPI-ключ, миграции, домены, FTS5, hashing-поиск, хранилище навыков и опыта |
 | `ixi-learning` | Домен обучения без SQL: навыки и их публикация, эксперименты, опыт, нарезка источников, оценка правил, эволюция и XP |
 | `ixi-intent` | Правила, слоты, уверенность, контекст, исправления (крейт собран, но не подключён: потребителей нет) |
 | `ixi-matcher` | Детерминированный матчер частых команд: словарь регэкспов в JSON, нормализация фразы, ответ без модели (Фаза 5) |
@@ -62,7 +62,7 @@ Workspace: 23 крейт + `apps/core-daemon` (воспроизводимое я
 | `apps/electron` | Electron-оболочка: main, sandbox-preload, IPC-контракт; ядро отдельным процессом |
 | `apps/core-daemon` | Процесс ядра: JSON-RPC 2.0 по stdio, общий `dispatch` |
 | `ixi-contract` | Реестр команд ядра: имена, аргументы, типы; генерация TS-контракта и JSON Schema (Фаза 1) |
-| `ixi-desktop-core` | Состояние оболочки и 74 команд без Electron (этап 13 + 18) |
+| `ixi-desktop-core` | Состояние оболочки и 75 команд без Electron (этап 13 + 18) |
 
 Правило зависимостей: только вниз по слоям, без циклов. `ui → runtime → {ai,
 autonomy, memory, resources, tools, core}`; обратных зависимостей нет.
@@ -74,7 +74,7 @@ autonomy, memory, resources, tools, core}`; обратных зависимос�
 `null`; ошибка — `{ "ok": false, "error": "..." }`.
 
 Единый `dispatch` из `ixi-desktop-core` используется обоими процессами:
-`apps/core-daemon` (JSON-RPC по stdio) и Electron IPC. Набор (74 команд) —
+`apps/core-daemon` (JSON-RPC по stdio) и Electron IPC. Набор (75 команд) —
 реестр `ixi-contract::COMMANDS`; из него генерируется белый список IPC в
 `apps/electron/src/core-contract.ts`, поэтому renderer не может вызвать ничего
 вне него, а расхождение списков ломает сборку, а не работу у пользователя.
@@ -118,7 +118,7 @@ TypeScript-контракте, в тесте паритета и текстом 
 | Sentinel | `sentinel_history`, `sentinel_integrity`, `sentinel_defender`, `sentinel_policy` |
 | Обучение | `learning_skills`, `learning_experiments`, `learning_candidates`, `evolution_snapshot`, `learning_dataset`, `learning_skill_transition`, `learning_skill_rollback`, `learning_rules`, `learning_evaluate_rule`, `learning_record_experiment`, `learning_sources`, `learning_source_add`, `learning_source_remove`, `learning_source_set_status`, `learning_index_source`, `learning_search`, `learning_experience`, `learning_idle_maintenance`, `feedback_record`, `feedback_recent`, `knowledge_graph`, `knowledge_path` |
 | Метрики | `performance_metrics` |
-| Обновления | `update_check`, `update_install` |
+| Обновления | `update_check`, `update_install`, `models_update` |
 | Медиа/погода | `media_now_playing`, `weather` |
 | Безопасность | `permission_history`, `permission_clear`, `guard_metrics`, `guard_classify`, `permission_pending`, `permission_answer` |
 
@@ -148,7 +148,7 @@ TypeScript-контракте, в тесте паритета и текстом 
 `ixi-core-daemon`; Electron не запускает Rust внутри себя.
 
 - `crates/ixi-desktop-core` — состояние `Desktop`, снимки, голос, память,
-  Sentinel, обучение, медиа и погода; 74 команд, аргументы `camelCase`.
+  Sentinel, обучение, медиа и погода; 75 команд, аргументы `camelCase`.
 - `apps/core-daemon` — JSON-RPC 2.0 поверх stdio: одна строка — запрос, одна
   строка — ответ; в stdout только протокол, диагностика в stderr. Запросы
   выполняются параллельно; при закрытии stdin ядро дожидается ответов и
@@ -161,7 +161,7 @@ TypeScript-контракте, в тесте паритета и текстом 
   `nodeIntegration=false`, `webviewTag=false`, меню убрано;
 - `ui/dist` раздаётся по схеме `ixi://app/`; CSP ставится заголовком на каждый
   ответ, `file://` не используется;
-- IPC: `ixi:invoke` проверяет имя команды по белему списку (73) и отклоняет
+- IPC: `ixi:invoke` проверяет имя команды по белому списку (75) и отклоняет
   неизвестную; ответ — `{ok:true,value}` / `{ok:false,error}`, поэтому renderer
   получает чистый текст ошибки;
 - навигация и новые окна запрещены, браузерные разрешения (микрофон, камера,
@@ -187,7 +187,7 @@ TypeScript-контракте, в тесте паритета и текстом 
   падает, если страница пуста или показала `.notice--error`. В отчёт входит
   `shell: {tray, shortcut, notifications}` и `walk: {pages, failures}`.
 - `apps/core-daemon/tests/parity.rs` — паритет команд: поднимает настоящий
-  daemon с изолированным `LOCALAPPDATA`, проверяет все 74 команд по JSON-RPC
+  daemon с изолированным `LOCALAPPDATA`, проверяет все 75 команд по JSON-RPC
   (формы ответов, память round-trip, импорт с подтверждением, обучение, голос,
   отказ неизвестной команде и неверным аргументам). Живые `send_command` и
   `synthesize_speech` в тесте не вызываются: им нужны модель и Qwen-TTS.
@@ -311,14 +311,18 @@ Electron использует тот же `ui/dist` и те же данные
   `logs\ixi.log.<дата>` относительно рабочего каталога ядра. При запуске из
   корня репозитория это `logs\ixi.log.YYYY-MM-DD` (проверено: файлы
   2026-10-19/20/22); `RUST_LOG=debug` повышает подробность.
-- Память: `%LOCALAPPDATA%\IXI\memory.sqlite`; согласованные копии —
+- Память: `%LOCALAPPDATA%\IXI\memory.sqlite` — SQLCipher (AES-256);
+  ключ — `%LOCALAPPDATA%\IXI\secure\db.key` в обёртке DPAPI (создаётся при
+  первом запуске и привязан к учётной записи Windows). Согласованные копии —
   `%LOCALAPPDATA%\IXI\memory.sqlite.backups\memory-<мс>.sqlite` (создаются
-  импортом/очисткой, хранится ограниченное число). Восстановление — закрыть
-  приложение, сохранить текущий файл, заменить `memory.sqlite` копией.
+  импортом/очисткой, хранится ограниченное число, тоже шифрованы). Восстановление —
+  закрыть приложение, сохранить текущий файл, заменить `memory.sqlite` копией;
+  без `secure\db.key` копия не читается.
 - Sentinel: `%LOCALAPPDATA%\IXI\runtime\sentinel\sentinel.db`.
 - Настройки: `%LOCALAPPDATA%\IXI\config\ixi.toml`, `ui-state.txt`. Копия
-  каталога `config` и `memory.sqlite*` — достаточный бэкап пользовательских
-  данных; `runtime` (модели) можно не копировать, он восстанавливается скриптом.
+  каталога `config`, `memory.sqlite*` и `secure\db.key` — достаточный бэкап
+  пользовательских данных; `runtime` (модели) можно не копировать, он
+  восстанавливается скриптом.
 
 **Проверка после изменений.**
 
@@ -794,10 +798,16 @@ OBSERVE → INTERPRET → PLAN → VALIDATE → EXECUTE → VERIFY → (RECOVER)
 
 ### 7.1. Хранилище
 
-- SQLite, `bundled`, WAL, `synchronous=NORMAL`, `busy_timeout` 5 с.
+- SQLCipher (`bundled-sqlcipher-vendored-openssl`), WAL, `synchronous=NORMAL`,
+  `busy_timeout` 5 с; ключ — 32 случайных байта, обёрнутых DPAPI
+  (`secure/db.key`). `MemoryDb::open` остаётся открытым для тестов,
+  `open_with_key` — явный ключ, `open_secure` — продуктовый путь.
 - Миграции версионируются; текущая схема — v11.
 - `PRAGMA integrity_check` при открытии.
-- Бэкапы `VACUUM INTO`, `MAX_BACKUPS=5`.
+- Открытая база мигрирует один раз: `sqlcipher_export` во временный файл,
+  проверка целостности, затем `rename`; копия перед миграцией сразу шифруется.
+- Бэкапы — `ATTACH ... KEY` + `sqlcipher_export` (а не `VACUUM INTO`: на
+  шифрованной базе он пишет открытый файл), `MAX_BACKUPS=5`.
 
 Таблицы: `settings`, `memory_entries`, `memory_entry_history`, `notes`,
 `task_history`, `tool_results`, `statistics`, `corrections`, `adaptive_rules`,
@@ -1463,6 +1473,24 @@ PowerShell-синтез, проверка Defender) и инструментам,
   `invalid`, `unconfigured`, `unavailable`), чтобы отказ был виден до
   скачивания.
 
+### 10.6. Манифест моделей
+
+Код и модели обновляются разными путями: код — по подписи minisign, модели —
+по манифесту `models.json` в том же релизе. Подпись кода здесь не подменяется:
+манифест меняет файлы моделей, а не исполняемый код.
+
+- Источник — последний GitHub-релиз; команда `models_update` (проверка по
+  кнопке, не фоновый опрос) сопоставляет манифест с диском.
+- Обязательны `sizeBytes` и `sha256` (64 hex), ссылка только `https://`;
+  имя файла — без каталогов, `..` и `:`. Иначе манифест отвергается целиком.
+- Статусы: `current`, `missing`, `different` (размер не совпал), `broken`
+  (файл не GGUF), `unknown` (модели нет в каталоге этой сборки). Итог отчёта:
+  `current`, `updates`, `unavailable`.
+- Нет релиза, сети или `models.json` — `unavailable` с причиной, а не
+  «всё актуально»: честность важнее зелёной строки.
+- Скачивание по манифесту само не запускается: отчёт показывает, что
+  отличается, решение остаётся за человеком.
+
 Пример подписи релиза:
 
 ```powershell
@@ -1475,7 +1503,9 @@ minisign -S -s ixi-update.key -m ixi-update.json
 
 | Путь | Содержимое |
 |---|---|
-| `%LOCALAPPDATA%\IXI\memory.sqlite` | Память, статистика, правила, learning |
+| `%LOCALAPPDATA%\IXI\memory.sqlite` | Память, статистика, правила, learning; SQLCipher (AES-256) |
+| `%LOCALAPPDATA%\IXI\secure\db.key` | Ключ базы в обёртке DPAPI (привязан к учётной записи Windows) |
+| `%LOCALAPPDATA%\IXI\memory.sqlite.backups\` | Согласованные шифрованные копии базы |
 | `%LOCALAPPDATA%\IXI\ui-state.txt` | Настройки интерфейса и голоса |
 | `%LOCALAPPDATA%\IXI\runtime\` | Модели, `llama-server`, Vosk, Tesseract, Qwen3-TTS |
 | `%LOCALAPPDATA%\IXI\runtime\sentinel\sentinel.db` | События Sentinel |

@@ -459,7 +459,11 @@ fn open_asset(
 }
 
 /// Скачать небольшое вложение в память (манифест и его подпись).
-fn download_bytes(source: &UpdateSource, asset: &ReleaseAsset, limit: u64) -> Result<Vec<u8>> {
+pub(crate) fn download_bytes(
+    source: &UpdateSource,
+    asset: &ReleaseAsset,
+    limit: u64,
+) -> Result<Vec<u8>> {
     use std::io::Read as _;
 
     if asset.size > limit {

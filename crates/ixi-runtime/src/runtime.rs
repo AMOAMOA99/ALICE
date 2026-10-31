@@ -269,7 +269,7 @@ impl Runtime {
             }
         });
         let memory = Arc::new(
-            ixi_memory::MemoryDb::open(&memory_path)
+            ixi_memory::MemoryDb::open_secure(&memory_path)
                 .map_err(|error| format!("память {}: {error}", memory_path.display()))?,
         );
         let bridge = agent::build_tool_bridge()?;
