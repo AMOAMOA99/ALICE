@@ -19,6 +19,7 @@ use std::sync::Arc;
 
 use serde::Serialize;
 
+use ixi_core::journal::{Chain, JournalKind, JournalNote};
 use ixi_learning::knowledge::{self, Entity, EntityKind, Mention};
 
 use crate::Desktop;
@@ -82,6 +83,8 @@ pub struct FeedReport {
     pub relations: usize,
     /// Сколько тем выписала модель (0 — модели не было или она промолчала).
     pub extracted: usize,
+    /// Цепочка журнала: по ней видно, что просили и чем кончилось.
+    pub chain_id: String,
     /// Человеческая строка об итоге.
     pub note: String,
 }
@@ -99,6 +102,22 @@ pub fn knowledge_feed(
     let limit = pages.unwrap_or(DEFAULT_PAGES).clamp(1, MAX_PAGES);
 
     let db = ixi_memory::MemoryDb::open(&desktop.memory_path).map_err(|error| error.to_string())?;
+    // Своя цепочка на пополнение: у просьбы «прочитай про X» есть начало,
+    // действия и итог, и всё это должно быть видно в журнале. Без цепочки
+    // оставалось бы событие без привязки — шум, а не история.
+    let journal =
+        ixi_memory::MemoryDb::open(&desktop.memory_path).map_err(|error| error.to_string())?;
+    let chain = Chain::new(ixi_memory::new_correlation_id(), Arc::new(journal));
+    let _ = chain.record(
+        &JournalNote::new(
+            JournalKind::Request,
+            "user",
+            "пополнить граф",
+            "ok",
+            "trusted",
+        )
+        .with_payload(serde_json::json!({ "topic": topic, "pages": limit })),
+    );
     let topic_id = knowledge::entity_id(EntityKind::Topic, &topic);
     let already = read_sources(
         &db.knowledge_mentions(&topic_id, 200)
@@ -112,6 +131,22 @@ pub fn knowledge_feed(
     let urls = urls_to_read(&hits, &already, limit as usize);
     if urls.is_empty() {
         let note = empty_note(hits.len(), &already);
+        // Отказ тоже шаг истории: «поискал и читать нечего» — это ответ, а не
+        // отсутствие ответа, и в журнале он должен быть виден.
+        let _ = chain.record(
+            &JournalNote::new(
+                JournalKind::Verify,
+                "core",
+                "пополнение графа",
+                "ok",
+                "trusted",
+            )
+            .with_payload(serde_json::json!({
+                "pages": 0,
+                "skipped": already.len(),
+                "note": note,
+            })),
+        );
         return Ok(FeedReport {
             topic,
             pages: Vec::new(),
@@ -119,6 +154,7 @@ pub fn knowledge_feed(
             entities: 0,
             relations: 0,
             extracted: 0,
+            chain_id: chain.correlation_id().to_string(),
             note,
         });
     }
@@ -133,6 +169,7 @@ pub fn knowledge_feed(
         entities: 0,
         relations: 0,
         extracted: 0,
+        chain_id: String::new(),
         note: String::new(),
     };
 
@@ -172,6 +209,22 @@ pub fn knowledge_feed(
                 }
                 db.ingest_knowledge(&entities, &relations, &format!("web:{url}"))
                     .map_err(|error| error.to_string())?;
+                let _ = chain.record(
+                    &JournalNote::new(
+                        JournalKind::Action,
+                        "core",
+                        "чтение страницы",
+                        "ok",
+                        "untrusted",
+                    )
+                    .with_payload(serde_json::json!({
+                        "url": url,
+                        "chars": page.chars,
+                        "entities": entities.len(),
+                        "relations": relations.len(),
+                        "extracted": added,
+                    })),
+                );
                 page.relations = relations.len();
                 report.entities += entities.len();
                 report.relations += relations.len();
@@ -187,6 +240,23 @@ pub fn knowledge_feed(
         .iter()
         .filter(|page| page.error.is_none())
         .count();
+    // Проверка: что осталось в графе после пополнения.
+    let _ = chain.record(
+        &JournalNote::new(
+            JournalKind::Verify,
+            "core",
+            "пополнение графа",
+            "ok",
+            "trusted",
+        )
+        .with_payload(serde_json::json!({
+            "pages": read,
+            "entities": report.entities,
+            "relations": report.relations,
+            "extracted": report.extracted,
+        })),
+    );
+    report.chain_id = chain.correlation_id().to_string();
     report.note = if read == 0 {
         "ни одна страница не прочиталась: см. причины ниже".to_string()
     } else {

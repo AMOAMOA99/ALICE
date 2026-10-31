@@ -98,6 +98,17 @@ def main():
     except Exception as error:
         send({"type": "error", "message": f"playwright недоступен: {error}"})
         return 1
+    # Импорт — ещё не готовность: sync-API тянет greenlet с C-расширением, и
+    # без него первый же поиск падает уже после «ready», где оболочка его не
+    # ждёт и не может заменить интерпретатор. Проверяем, что драйвер стартует.
+    try:
+        from playwright.sync_api import sync_playwright
+
+        probe = sync_playwright().start()
+        probe.stop()
+    except Exception as error:
+        send({"type": "error", "message": f"playwright не работает: {error}"})
+        return 1
     send({"type": "ready", "version": "playwright"})
 
     browser = Browser()

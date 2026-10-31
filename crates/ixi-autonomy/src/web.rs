@@ -96,9 +96,10 @@ fn python_candidates() -> Vec<OsString> {
     }
     candidates.push(OsString::from("python"));
     candidates.push(OsString::from("python3"));
-    // Лончер `py` на Windows знает про все установленные версии и часто
-    // приводит к тому самому Python, где зависимости действительно есть.
-    candidates.push(OsString::from("py"));
+    // Лончер `py` сюда НЕ входит: он выбирает свою «любимую» версию (на этой
+    // машине — free-threaded 3.14), где playwright импортируется, а greenlet
+    // без C-расширения. Готовность такого воркера обманывает: проверено
+    // 2026-10-31, поиск падал на `No module named 'greenlet._greenlet'`.
     candidates
 }
 

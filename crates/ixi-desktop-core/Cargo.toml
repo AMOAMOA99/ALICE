@@ -9,6 +9,7 @@ authors.workspace = true
 
 [dependencies]
 ixi-ai = { path = "../ixi-ai" }
+ixi-core = { path = "../ixi-core" }
 ixi-runtime = { path = "../ixi-runtime" }
 ixi-telemetry = { path = "../ixi-telemetry" }
 ixi-tasks = { path = "../ixi-tasks" }
