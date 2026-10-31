@@ -37,8 +37,9 @@ use crate::verify::{wait_for_visual_change, Observation, Verification};
 ///
 /// Выдаются мостом явно: без них `ToolBridge` отклонит вызов, даже если
 /// модель его предложила.
-pub const VISION_PERMISSIONS: [&str; 5] = [
+pub const VISION_PERMISSIONS: [&str; 6] = [
     "screen.capture",
+    "media.control",
     "uia.read",
     "input.control",
     "window.control",
@@ -1436,6 +1437,213 @@ impl ContractedTool for WindowFocusTool {
     }
 }
 
+// ─── 7. скриншот в файл ────────────────────────────────────────────────────
+
+/// Инструмент «снимок экрана в файл».
+///
+/// `screen.see` возвращает распознанный текст — его читает модель. Человеку
+/// иногда нужен сам снимок: «сделай скриншот» — и файл, который можно
+/// открыть или вставить в письмо. Снимок пишется в каталог данных IXI
+/// (`screens`), а не куда попало: инструмент не трогает чужие каталоги.
+pub struct ScreenShotTool;
+
+impl ScreenShotTool {
+    const NAME: &'static str = "screen.capture";
+}
+
+impl ToolExecutor for ScreenShotTool {
+    fn name(&self) -> &str {
+        Self::NAME
+    }
+
+    fn execute(
+        &self,
+        args: &str,
+        cancel: &CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = OperationResult<String>> + Send>> {
+        let args = args.to_string();
+        let cancel = cancel.clone();
+        boxed(async move {
+            let _ = args_or_fail(&args)?;
+            if cancel.is_cancelled() {
+                return Err(OperationResult::cancelled("снимок отменён"));
+            }
+            let platform = shared_platform()?;
+            let capture = platform
+                .screen()
+                .capture(&CaptureTarget::Primary)
+                .map_err(|error| {
+                    OperationResult::unavailable("экран не снят", error.to_string())
+                })?;
+            let png = ixi_platform::encode_png(&capture).map_err(|error| {
+                OperationResult::failure(
+                    "не удалось закодировать снимок в PNG",
+                    error.to_string(),
+                )
+            })?;
+            let dir = ixi_platform::data_dir::data_dir().join("screens");
+            std::fs::create_dir_all(&dir).map_err(|error| {
+                OperationResult::failure(
+                    "не удалось подготовить каталог снимков",
+                    error.to_string(),
+                )
+            })?;
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let path = dir.join(format!("screen-{stamp}.png"));
+            std::fs::write(&path, &png).map_err(|error| {
+                OperationResult::failure(
+                    "не удалось записать снимок",
+                    error.to_string(),
+                )
+            })?;
+            Ok(OperationResult::success(format!(
+                "скриншот сохранён: {} ({}×{}, {} КБ)",
+                path.display(),
+                capture.width,
+                capture.height,
+                png.len() / 1024
+            )))
+        })
+    }
+}
+
+impl ContractedTool for ScreenShotTool {
+    fn contract(&self) -> ToolContract {
+        contract(
+            Self::NAME,
+            "сделать снимок экрана и сохранить его файлом в каталоге данных IXI (screens)",
+            "подтверждение: путь к файлу, размеры снимка и размер в килобайтах",
+            &[],
+            &["screen.capture"],
+            RiskLevel::Low,
+            true,
+        )
+    }
+
+    fn describe_action(&self, _args: &str) -> String {
+        "БУДЕТ снят экран и сохранён снимок в каталоге screens".to_string()
+    }
+}
+
+// ─── 8. медиаклавиши ───────────────────────────────────────────────────────
+
+/// Инструмент «управление воспроизведением».
+///
+/// Глобальные медиаклавиши Windows: их понимает любой плеер и браузер,
+/// и они не печатают текст в чужое окно — «пауза» не может ввести
+/// команду в терминал, поэтому ввод идёт без цели.
+pub struct MediaControlTool;
+
+impl MediaControlTool {
+    const NAME: &'static str = "media.control";
+
+    /// Действие → виртуальный код медиаклавиши.
+    const KEYS: &[(&str, u16)] = &[
+        ("play_pause", 0xB3), // VK_MEDIA_PLAY_PAUSE
+        ("next", 0xB0),       // VK_MEDIA_NEXT_TRACK
+        ("prev", 0xB1),       // VK_MEDIA_PREV_TRACK
+        ("stop", 0xB2),       // VK_MEDIA_STOP
+    ];
+
+    /// Человекочитаемое имя действия для ответа.
+    fn label(action: &str) -> String {
+        match action {
+            "play_pause" => "пауза или продолжить".to_string(),
+            "next" => "следующий трек".to_string(),
+            "prev" => "предыдущий трек".to_string(),
+            "stop" => "остановить воспроизведение".to_string(),
+            other => other.to_string(),
+        }
+    }
+}
+
+impl ToolExecutor for MediaControlTool {
+    fn name(&self) -> &str {
+        Self::NAME
+    }
+
+    fn execute(
+        &self,
+        args: &str,
+        cancel: &CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = OperationResult<String>> + Send>> {
+        let args = args.to_string();
+        let cancel = cancel.clone();
+        boxed(async move {
+            let map = args_or_fail(&args)?;
+            let Some(action) = text_field(&map, "action") else {
+                return Err(OperationResult::failure(
+                    "не указано действие воспроизведения",
+                    "нет поля 'action'",
+                ));
+            };
+            // Разбор до системного вызова: неизвестное действие — отказ,
+            // а не «нажала что попало».
+            let key = Self::KEYS
+                .iter()
+                .find(|(name, _)| *name == action)
+                .map(|(_, code)| *code)
+                .ok_or_else(|| {
+                    OperationResult::failure(
+                        "неизвестное действие воспроизведения",
+                        format!(
+                            "действие '{action}': есть play_pause, next, prev, stop"
+                        ),
+                    )
+                })?;
+            if cancel.is_cancelled() {
+                return Err(OperationResult::cancelled(
+                    "нажатие медиаклавиши отменено",
+                ));
+            }
+            let platform = shared_platform()?;
+            platform
+                .input()
+                .perform(&InputAction::KeyPress { key })
+                .map_err(|error| {
+                    OperationResult::failure(
+                        "система не приняла медиаклавишу",
+                        error.to_string(),
+                    )
+                })?;
+            Ok(OperationResult::success(format!(
+                "нажата медиаклавиша: {}",
+                Self::label(action)
+            )))
+        })
+    }
+}
+
+impl ContractedTool for MediaControlTool {
+    fn contract(&self) -> ToolContract {
+        contract(
+            Self::NAME,
+            "управлять воспроизведением медиаклавишей: 'play_pause', 'next', 'prev', 'stop' — \
+             понимают плеер и браузер, текст никуда не вводится",
+            "подтверждение нажатия медиаклавиши",
+            &[("action", true)],
+            &["media.control"],
+            RiskLevel::Low,
+            false,
+        )
+    }
+
+    fn describe_action(&self, args: &str) -> String {
+        match args_or_fail(args) {
+            Ok(map) => match text_field(&map, "action") {
+                Some(action) => {
+                    format!("БУДЕТ нажата медиаклавиша: {}", Self::label(action))
+                }
+                None => "БУДЕТ нажата медиаклавиша (действие не указано)".to_string(),
+            },
+            Err(_) => "БУДЕТ нажата медиаклавиша (аргументы повреждены)".to_string(),
+        }
+    }
+}
+
 // ─── сборка ────────────────────────────────────────────────────────────────
 
 /// Инструменты зрения и управления для модели: то, чем IXI «видит» экран
@@ -1443,6 +1651,8 @@ impl ContractedTool for WindowFocusTool {
 pub fn vision_contracted_tools() -> Vec<Arc<dyn ContractedTool>> {
     vec![
         Arc::new(ScreenSeeTool::default()),
+        Arc::new(ScreenShotTool),
+        Arc::new(MediaControlTool),
         Arc::new(UiFindTool),
         Arc::new(UiClickTool),
         Arc::new(UiTypeTool),
@@ -1465,6 +1675,76 @@ mod tests {
     /// Верхняя граница времени на одну проверку.
     const LIMIT: Duration = Duration::from_secs(5);
 
+    /// Системный вызов в тесте недопустим: проверяем только отказы,
+    /// которые случаются до обращения к платформе.
+    fn refuse(name: &str, args: &str) -> String {
+        let tool: Arc<dyn ContractedTool> = if name == "media.control" {
+            Arc::new(MediaControlTool)
+        } else {
+            Arc::new(ScreenShotTool)
+        };
+        let executor: &dyn ToolExecutor = tool.as_ref();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("однопоточный рантайм");
+        let error = runtime
+            .block_on(executor.execute(args, &CancellationToken::new()));
+        assert_eq!(
+            error.status,
+            OperationStatus::Fail,
+            "ожидается отказ до системного вызова, получено: {error:?}"
+        );
+        format!(
+            "{}: {}",
+            error.user_message.as_deref().unwrap_or(""),
+            error.technical_reason.as_deref().unwrap_or("")
+        )
+    }
+
+    #[test]
+    fn media_control_refuses_unknown_action_before_touching_the_system() {
+        let refusal = refuse(
+            "media.control",
+            r#"{"action": "rewind"}"#,
+        );
+        assert!(
+            refusal.contains("неизвестное действие") && refusal.contains("rewind"),
+            "{refusal}"
+        );
+        assert!(refusal.contains("play_pause"), "должен назвать возможное: {refusal}");
+    }
+
+    #[test]
+    fn media_control_refuses_missing_action() {
+        let refusal = refuse("media.control", "{}");
+        assert!(refusal.contains("не указано действие"), "{refusal}");
+    }
+
+    #[test]
+    fn media_control_declares_only_media_permission() {
+        let tool = MediaControlTool;
+        let contract = tool.contract();
+        assert_eq!(contract.name, "media.control");
+        assert_eq!(contract.permissions, ["media.control"]);
+        assert_eq!(contract.risk, RiskLevel::Low);
+        assert!(!contract.external_output, "клавиша ничего не читает извне");
+    }
+
+    #[test]
+    fn screenshot_tool_declares_where_it_writes() {
+        let tool = ScreenShotTool;
+        let contract = tool.contract();
+        assert_eq!(contract.name, "screen.capture");
+        // Пиксели экрана — внешний контент: их результат не может вести
+        // к опасному действию без подтверждения.
+        assert!(contract.external_output);
+        // Запись идёт только в каталог данных IXI, отдельного разрешения
+        // на чужие файлы инструмент не просит.
+        assert_eq!(contract.permissions, ["screen.capture"]);
+        // Описание действия честно называет каталог.
+        assert!(tool.describe_action("{}").contains("screens"));
+    }
+
     #[test]
     fn vision_tools_have_unique_names_and_declare_permissions() {
         let started = Instant::now();
@@ -1473,7 +1753,7 @@ mod tests {
         names.sort();
         names.dedup();
         assert_eq!(names.len(), tools.len());
-        assert_eq!(vision_contracted_tools().len(), 7);
+        assert_eq!(vision_contracted_tools().len(), 9);
         for tool in &tools {
             let contract = tool.contract();
             assert!(

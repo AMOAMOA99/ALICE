@@ -147,6 +147,76 @@
       "risk": "safe",
       "reversible": true,
       "priority": 20
+    },
+    {
+      "id": "screen.shot",
+      "patterns": [
+        "^сделай скриншот(?: экрана)?$",
+        "^сфотографируй экран$",
+        "^снимок экрана$"
+      ],
+      "tool": "screen.capture",
+      "reply": "{result}.",
+      "risk": "safe",
+      "reversible": true,
+      "priority": 20
+    },
+    {
+      "id": "media.pause",
+      "patterns": [
+        "^поставь на паузу$",
+        "^на паузу$",
+        "^продолж(?:ь|ай) (?:воспроизведение|музыку|видео)$",
+        "^включи обратно (?:музыку|видео)$"
+      ],
+      "tool": "media.control",
+      "args": { "action": "play_pause" },
+      "reply": "{result}.",
+      "risk": "safe",
+      "reversible": true,
+      "priority": 20
+    },
+    {
+      "id": "media.next",
+      "patterns": [
+        "^(?:включи |поставь )?следующий трек$",
+        "^переключи дальше$",
+        "^дальше по треку$",
+        "^следующая песня$"
+      ],
+      "tool": "media.control",
+      "args": { "action": "next" },
+      "reply": "{result}.",
+      "risk": "safe",
+      "reversible": true,
+      "priority": 20
+    },
+    {
+      "id": "media.prev",
+      "patterns": [
+        "^(?:включи )?предыдущий трек$",
+        "^предыдущая песня$",
+        "^верни предыдущую песню$"
+      ],
+      "tool": "media.control",
+      "args": { "action": "prev" },
+      "reply": "{result}.",
+      "risk": "safe",
+      "reversible": true,
+      "priority": 20
+    },
+    {
+      "id": "media.stop",
+      "patterns": [
+        "^останови (?:музыку|воспроизведение|видео|трек)$",
+        "^хватит музыку$"
+      ],
+      "tool": "media.control",
+      "args": { "action": "stop" },
+      "reply": "{result}.",
+      "risk": "safe",
+      "reversible": true,
+      "priority": 20
     }
   ]
 }

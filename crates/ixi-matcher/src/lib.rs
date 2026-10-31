@@ -257,6 +257,39 @@ mod tests {
         assert_eq!(hit.args["seconds"], serde_json::json!("30"));
     }
 
+    #[test]
+    fn the_builtin_dictionary_understands_a_screenshot_and_media_keys() {
+        let matcher = Matcher::from_rules(RuleSet::builtin().expect("вшитый словарь"));
+        let hit = matcher
+            .recognize("Сделай скриншот")
+            .expect("скриншот");
+        assert_eq!(hit.rule, "screen.shot");
+        assert_eq!(hit.tool.as_deref(), Some("screen.capture"));
+        assert_eq!(hit.args, serde_json::json!({}), "скриншоту аргументы не нужны");
+
+        let hit = matcher
+            .recognize("поставь на паузу")
+            .expect("пауза");
+        assert_eq!(hit.rule, "media.pause");
+        assert_eq!(hit.args["action"], serde_json::json!("play_pause"));
+
+        let hit = matcher
+            .recognize("следующий трек")
+            .expect("следующий трек");
+        assert_eq!(hit.rule, "media.next");
+        assert_eq!(hit.args["action"], serde_json::json!("next"));
+
+        let hit = matcher
+            .recognize("останови музыку")
+            .expect("стоп");
+        assert_eq!(hit.rule, "media.stop");
+        assert_eq!(hit.args["action"], serde_json::json!("stop"));
+
+        // Голое «дальше» в разговоре значит «продолжай», а не «следующий
+        // трек»: без контекста воспроизведения правило не должно совпадать.
+        assert!(matcher.recognize("дальше").is_none());
+    }
+
     /// Правило, ссылающееся на инструмент, бесполезно, если инструмента нет:
     /// матчер тогда молча уходит на модель. Этот тест держит словарь и
     /// реестр инструментов вместе — но проверяется он там, где реестр виден

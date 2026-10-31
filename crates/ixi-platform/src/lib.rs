@@ -83,7 +83,8 @@ pub use files::SandboxFileService;
 pub use input::{UnavailableClipboardService, UnavailableInputService};
 pub use network::TcpNetworkService;
 pub use platform::{
-    alarm_sound, local_date_label, local_time_label, ContractStatus, Platform, DEFAULT_MAX_READ,
+    alarm_sound, encode_png, local_date_label, local_time_label, ContractStatus, Platform,
+    DEFAULT_MAX_READ,
 };
 pub use remote::{
     ConnectionMethod, ConnectionState, HostRecord, RemoteHostRegistry, RemoteHostService,

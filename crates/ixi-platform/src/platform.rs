@@ -152,6 +152,25 @@ pub fn alarm_sound() -> Result<()> {
         .map_err(|error| PlatformError::unavailable("сигнал терминала", error.to_string()))
 }
 
+/// Кодировать снимок экрана в PNG.
+///
+/// # Errors
+/// [`PlatformError`], если система не смогла закодировать изображение или
+/// платформа не Windows.
+#[cfg(windows)]
+pub fn encode_png(capture: &crate::traits::ScreenCapture) -> Result<Vec<u8>> {
+    crate::windows::encode_png(capture)
+}
+
+/// Кодирование снимка экрана в PNG.
+#[cfg(not(windows))]
+pub fn encode_png(_capture: &crate::traits::ScreenCapture) -> Result<Vec<u8>> {
+    Err(PlatformError::unavailable(
+        "кодирование PNG",
+        "кодирование изображений для этой ОС не реализовано",
+    ))
+}
+
 /// Состояние одного контракта на текущей платформе.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ContractStatus {

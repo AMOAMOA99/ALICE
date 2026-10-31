@@ -13,6 +13,7 @@ mod input;
 pub mod job;
 pub mod now_playing;
 mod ocr_chain;
+pub mod png;
 pub mod qwen_tts;
 mod rapid_ocr;
 mod screen;
@@ -28,6 +29,7 @@ pub use input::{
 };
 pub use job::ModelJob;
 pub use ocr_chain::OcrChain;
+pub use png::encode_png;
 pub use qwen_tts::QwenSpeechService;
 pub use rapid_ocr::RapidOcrService;
 pub use screen::Win32ScreenService;
