@@ -26,10 +26,15 @@ cargo run --release -p ixi-memory --example memory_bench -- 10000
   схеме `ixi://app/`.
 - CSP: `default-src 'self'`; `media-src`/`img-src` разрешают `blob:`/`data:` для
   озвучки и иконок; `connect-src` — только IPC.
-- Установщик `scripts/ixi.iss` пока собирает **легаси `ixi-ui.exe`**
-  (версия в нём 0.7.0). Переключение установщика на Electron + daemon — этап 14
-  (ADR-0021/0022). Tauri/egui-код удалён из репозитория; установщик остаётся
-  старым до этапа 14.
+- Установщик `scripts/ixi.iss` (версия 0.12.0) ставит Electron-раскладку из
+  `dist\IXI` (`scripts/package_electron.ps1`): оболочку `IXI.exe`, ядро
+  (`resources\core`), интерфейс (`ui\dist`), службы и скрипты докачки
+  (`services\*`, `__pycache__` исключён), документацию. Сборка:
+  `ISCC.exe scripts/ixi.iss` → `dist\IXI-Setup-0.12.0.exe`. Подпись релиза —
+  minisign: ключи в `secure/ixi-update.{pub,key}` (секрет не коммитится),
+  `minisign -S -s secure/ixi-update.key -m <файл>`, проверка —
+  `minisign -V -p secure/ixi-update.pub`; открытый ключ вшивается в сборку
+  через `IXI_UPDATE_PUBLIC_KEY` (§10.5).
 - Модели, Vosk, Tesseract, Qwen3-TTS и `llama-server` в репозиторий не входят.
 
 ## 2. Крейты
