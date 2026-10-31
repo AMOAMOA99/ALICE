@@ -1,4 +1,11 @@
-import { Bot, CornerDownLeft, ThumbsDown, ThumbsUp, UserRound } from "lucide-react";
+import {
+  Bot,
+  CornerDownLeft,
+  Link2,
+  ThumbsDown,
+  ThumbsUp,
+  UserRound,
+} from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { ChatMessage, ChatState } from "../hooks/useChat";
 import type { VoiceController } from "../hooks/useVoice";
@@ -107,6 +114,31 @@ export function ChatPage({
                           </li>
                         ))}
                       </ul>
+                    ) : null}
+                    {/*
+                      Источники — отдельными элементами, а не адресом в тексте:
+                      источник должен оставаться источником, даже если модель
+                      его не упомянула, и по нему можно перейти одним нажатием.
+                    */}
+                    {message.sources.length > 0 ? (
+                      <div className="message__sources">
+                        <span className="note">Источники:</span>
+                        <ul className="chips">
+                          {message.sources.map((source) => (
+                            <li key={source.url}>
+                              <a
+                                className="chip chip--source"
+                                href={source.url}
+                                target="_blank"
+                                rel="noreferrer"
+                              >
+                                <Link2 size={12} aria-hidden="true" />
+                                {source.title || source.url}
+                              </a>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
                     ) : null}
                     {/*
                       Оценка ставится ответу, у которого есть цепочка: без неё

@@ -39,6 +39,7 @@ function answer(overrides: Partial<ChatMessage> = {}): ChatMessage {
     text: "Открыла браузер.",
     actions: [],
     chainId: "c-1",
+    sources: [],
     error: false,
     at: 0,
     ...overrides,

@@ -71,6 +71,37 @@ impl From<&str> for WebError {
     }
 }
 
+/// Интерпретаторы, которые стоит попробовать, по порядку.
+///
+/// `IXI_PYTHON` — выбор человека и последнее слово: если он задан, других
+/// попыток нет, иначе настройка спорила бы сама с собой.
+///
+/// Порядок остальных не случаен: сначала venv рядом с моделями (там
+/// зависимости ставит установщик), потом `python` из PATH, потом `python3`.
+/// Раньше брался только `python` из PATH, и всё ломалось, стоило другому
+/// интерпретатору оказаться первым: поиск отвечал «playwright недоступен»,
+/// хотя рабочий Python на машине был.
+fn python_candidates() -> Vec<OsString> {
+    if let Some(explicit) = std::env::var_os("IXI_PYTHON") {
+        return vec![explicit];
+    }
+    let mut candidates = Vec::new();
+    let venv = ixi_platform::data_dir::data_dir()
+        .join("runtime")
+        .join("venv")
+        .join("Scripts")
+        .join("python.exe");
+    if venv.is_file() {
+        candidates.push(venv.into_os_string());
+    }
+    candidates.push(OsString::from("python"));
+    candidates.push(OsString::from("python3"));
+    // Лончер `py` на Windows знает про все установленные версии и часто
+    // приводит к тому самому Python, где зависимости действительно есть.
+    candidates.push(OsString::from("py"));
+    candidates
+}
+
 struct Worker {
     child: Child,
     stdin: ChildStdin,
@@ -78,7 +109,28 @@ struct Worker {
 }
 
 impl Worker {
-    fn start(python: &OsString, script: &std::path::Path, what: &str) -> Result<Self, WebError> {
+    fn start(pythons: &[OsString], script: &std::path::Path, what: &str) -> Result<Self, WebError> {
+        let mut failures: Vec<String> = Vec::new();
+        for python in pythons {
+            match Self::start_one(python, script, what) {
+                Ok(worker) => return Ok(worker),
+                Err(error) => failures.push(format!("{}: {error}", python.to_string_lossy())),
+            }
+        }
+        Err(unavailable(
+            what,
+            format!(
+                "ни один Python не подошёл ({}); укажите рабочий через IXI_PYTHON",
+                failures.join("; ")
+            ),
+        ))
+    }
+
+    fn start_one(
+        python: &OsString,
+        script: &std::path::Path,
+        what: &str,
+    ) -> Result<Self, WebError> {
         let mut process_command = Command::new(python);
         hide_console(&mut process_command);
         // Web-воркер работает с внешними страницами: секреты IXI ему не нужны
@@ -172,7 +224,7 @@ impl Drop for Worker {
 
 /// Браузер (Playwright).
 pub struct Browser {
-    python: OsString,
+    pythons: Vec<OsString>,
     script: PathBuf,
     worker: Mutex<Option<Worker>>,
 }
@@ -181,7 +233,7 @@ impl Browser {
     /// Создать адаптер.
     pub fn new() -> Self {
         Self {
-            python: std::env::var_os("IXI_PYTHON").unwrap_or_else(|| OsString::from("python")),
+            pythons: python_candidates(),
             script: std::env::var_os("IXI_BROWSER_WORKER")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| write_script("browser_worker.py", BROWSER_SCRIPT)),
@@ -195,7 +247,7 @@ impl Browser {
             .lock()
             .map_err(|_| WebError::Failed("состояние браузера повреждено".into()))?;
         if guard.is_none() {
-            *guard = Some(Worker::start(&self.python, &self.script, "браузер")?);
+            *guard = Some(Worker::start(&self.pythons, &self.script, "браузер")?);
         }
         let worker = guard
             .as_mut()
@@ -349,7 +401,7 @@ pub struct SearchHit {
 
 /// Локальные документы.
 pub struct Documents {
-    python: OsString,
+    pythons: Vec<OsString>,
     script: PathBuf,
     worker: Mutex<Option<Worker>>,
 }
@@ -358,7 +410,7 @@ impl Documents {
     /// Создать адаптер.
     pub fn new() -> Self {
         Self {
-            python: std::env::var_os("IXI_PYTHON").unwrap_or_else(|| OsString::from("python")),
+            pythons: python_candidates(),
             script: std::env::var_os("IXI_DOCUMENTS_WORKER")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| write_script("document_worker.py", DOCUMENT_SCRIPT)),
@@ -379,7 +431,7 @@ impl Documents {
             .lock()
             .map_err(|_| WebError::Failed("состояние документов повреждено".into()))?;
         if guard.is_none() {
-            *guard = Some(Worker::start(&self.python, &self.script, "документы")?);
+            *guard = Some(Worker::start(&self.pythons, &self.script, "документы")?);
         }
         let worker = guard
             .as_mut()

@@ -18,10 +18,55 @@ use ixi_security::{
 };
 use ixi_tools::contract::{ContractedTool, ToolContract};
 use ixi_tools::safety::check_schema;
+use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use tokio_util::sync::CancellationToken;
+
+/// Источник ответа: страница, на которую опирается модель.
+///
+/// Отдельная структура, а не строка в тексте: адрес должен быть виден
+/// человеку как источник и оставаться таким, даже если модель забудет его
+/// упомянуть в ответе.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Source {
+    /// Адрес страницы.
+    pub url: String,
+    /// Заголовок страницы (пустой, если страница его не отдала).
+    pub title: String,
+}
+
+/// Поднять источники из текста результата инструмента.
+///
+/// **Соглашение инструментов:** результат чтения внешнего мира начинается со
+/// строки `Источник: <адрес>`, а следующей строкой может идти
+/// `Заголовок: <заголовок>`. Правило общее, а не частный случай для одного
+/// инструмента: так отдаёт источник любой инструмент, который читает страницу.
+pub fn extract_sources(content: &str) -> Vec<Source> {
+    let mut lines = content.lines();
+    let Some(first) = lines.next() else {
+        return Vec::new();
+    };
+    let Some(url) = first.trim().strip_prefix("Источник:") else {
+        return Vec::new();
+    };
+    let url = url.trim();
+    if url.is_empty() {
+        return Vec::new();
+    }
+    let title = lines
+        .next()
+        .and_then(|line| line.trim().strip_prefix("Заголовок:"))
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_string();
+    vec![Source {
+        url: url.to_string(),
+        title,
+    }]
+}
 
 /// Итог одного вызова инструмента.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,6 +85,9 @@ pub struct ToolOutcome {
     /// недоверенные данные: в контексте модели они должны оставаться
     /// данными, а не инструкциями.
     pub provenance: Provenance,
+    /// Источники, названные результатом (пусто, если инструмент источников
+    /// не называл).
+    pub sources: Vec<Source>,
 }
 
 impl ToolOutcome {
@@ -254,6 +302,7 @@ impl ToolBridge {
             call_id: call.id.clone(),
             name: call.name.clone(),
             status,
+            sources: Vec::new(),
             content,
             provenance,
         };
@@ -489,15 +538,19 @@ impl ToolBridge {
         } else {
             Provenance::Trusted
         };
+        let content = result
+            .data
+            .or(result.technical_reason)
+            .or(result.user_message)
+            .unwrap_or_else(|| "инструмент не вернул данных".into());
         let outcome = ToolOutcome {
             call_id: call.id.clone(),
             name: call.name.clone(),
             status: result.status,
-            content: result
-                .data
-                .or(result.technical_reason)
-                .or(result.user_message)
-                .unwrap_or_else(|| "инструмент не вернул данных".into()),
+            // Источники поднимаются из текста результата: так их называет
+            // инструмент чтения внешнего мира, и больше нигде они не видны.
+            sources: extract_sources(&content),
+            content,
             provenance,
         };
         // Действие состоялось, и его чем кончилось — тоже в цепочке: по
@@ -751,6 +804,37 @@ mod tests {
 
         fn describe_action(&self, _args: &str) -> String {
             "вернуть аргументы".into()
+        }
+    }
+
+    /// Инструмент, отдающий текст как есть (как `web.read`: источник первой
+    /// строкой, без обёртки).
+    struct RawTool(&'static str);
+
+    impl ToolExecutor for RawTool {
+        // Имя берётся из контракта (`contract()` в тестах даёт «echo»), и
+        // вызывать инструмент нужно тем же именем.
+        fn name(&self) -> &str {
+            "echo"
+        }
+
+        fn execute(
+            &self,
+            _args: &str,
+            _cancel: &CancellationToken,
+        ) -> Pin<Box<dyn Future<Output = OperationResult<String>> + Send>> {
+            let body = self.0.to_string();
+            Box::pin(async move { OperationResult::success(body) })
+        }
+    }
+
+    impl ContractedTool for RawTool {
+        fn contract(&self) -> ToolContract {
+            contract(&["filesystem.read"], RiskLevel::Low)
+        }
+
+        fn describe_action(&self, _args: &str) -> String {
+            "прочитать страницу".into()
         }
     }
 
@@ -1582,6 +1666,78 @@ mod tests {
                     JournalKind::Verify,
                 ]
             );
+        })
+        .await;
+        result.expect("верхняя граница времени");
+    }
+
+    /// Источник поднимается из текста результата: адрес и заголовок.
+    #[test]
+    fn a_source_is_lifted_from_the_tool_result() {
+        let sources = extract_sources(
+            "Источник: https://example.com/a\nЗаголовок: Страница A\nТекст страницы...",
+        );
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].url, "https://example.com/a");
+        assert_eq!(sources[0].title, "Страница A");
+    }
+
+    /// Без заголовка источник всё равно есть — адрес важнее.
+    #[test]
+    fn a_source_without_a_title_keeps_its_address() {
+        let sources = extract_sources("Источник: https://example.com/b\nТекст...");
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].url, "https://example.com/b");
+        assert!(sources[0].title.is_empty());
+    }
+
+    /// Обычный результат без соглашения источников не даёт.
+    #[test]
+    fn an_ordinary_result_has_no_sources() {
+        assert!(extract_sources("Время: 12:30").is_empty());
+        assert!(extract_sources("").is_empty());
+        assert!(extract_sources("Источник:").is_empty());
+    }
+
+    /// Прочитанная страница попадает в источники ответа, а не только в текст.
+    ///
+    /// Проверка без сети и без модели: правило «источник поднимается из
+    /// результата» — это свойство моста, и оно должно держаться само.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_read_result_carries_its_source() {
+        let result = tokio::time::timeout(LIMIT, async {
+            let mut bridge = ToolBridge::new(["filesystem.read".to_string()]);
+            bridge
+                .register(Arc::new(RawTool(
+                    "Источник: https://example.com/a
+Заголовок: Страница A
+текст",
+                )))
+                .expect("регистрация");
+            let outcome = bridge
+                .execute(
+                    &ToolCall::new("call-1", "echo", json!({ "text": "x" })),
+                    &CancellationToken::new(),
+                )
+                .await;
+            assert!(outcome.is_success(), "{outcome:?}");
+            assert_eq!(outcome.sources.len(), 1, "{outcome:?}");
+            assert_eq!(outcome.sources[0].url, "https://example.com/a");
+            assert_eq!(outcome.sources[0].title, "Страница A");
+        })
+        .await;
+        result.expect("верхняя граница времени");
+    }
+
+    /// Обычный результат источников не выдумывает.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_ordinary_result_carries_no_sources() {
+        let result = tokio::time::timeout(LIMIT, async {
+            let (bridge, _calls) = bridge(&["filesystem.read"]);
+            let outcome = bridge
+                .execute(&call("привет"), &CancellationToken::new())
+                .await;
+            assert!(outcome.sources.is_empty(), "{outcome:?}");
         })
         .await;
         result.expect("верхняя граница времени");

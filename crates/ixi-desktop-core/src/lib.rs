@@ -386,6 +386,9 @@ struct CommandResult {
     /// Цепочка журнала: по ней интерфейс оценивает ответ и открывает историю
     /// просьбы. Без неё отзыв было бы не к чему привязать.
     chain_id: String,
+    /// Страницы, на которые ответ опирается: интерфейс показывает их
+    /// отдельными элементами нити, а не ищет адрес в тексте.
+    sources: Vec<ixi_ai::tools::Source>,
     error: Option<String>,
     duration_ms: u64,
 }
@@ -2120,6 +2123,7 @@ async fn send_command(
                 text: answer.text,
                 actions: answer.actions,
                 chain_id: answer.chain_id,
+                sources: answer.sources,
                 error: None,
                 duration_ms,
             })
@@ -2138,6 +2142,7 @@ async fn send_command(
                 ok: false,
                 text: String::new(),
                 actions: Vec::new(),
+                sources: Vec::new(),
                 // Runtime не отдаёт идентификатор цепочки вместе с ошибкой,
                 // а выдумывать его нельзя: отзыв привязался бы к просьбе,
                 // которой не было.

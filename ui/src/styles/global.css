@@ -4203,6 +4203,29 @@ html[data-motion="off"] *::after {
   margin-top: 8px;
 }
 
+/* ---------- Источники ответа ---------- */
+
+.message__sources {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.chip--source {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  text-decoration: none;
+  color: var(--text);
+}
+
+.chip--source:hover {
+  border-color: var(--accent, #60a5fa);
+  color: var(--accent, #60a5fa);
+}
+
 /* ---------- Знания ---------- */
 
 .knowledge__form {

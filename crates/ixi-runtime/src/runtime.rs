@@ -44,6 +44,11 @@ pub struct Answer {
     /// Идентификатор цепочки журнала: по нему находится история запроса —
     /// что решили, что сделали и чем кончилось.
     pub chain_id: String,
+    /// Страницы, на которые ответ опирается.
+    ///
+    /// Отдельным списком, а не строкой в тексте: источник должен оставаться
+    /// источником, даже если модель не упомянула адрес.
+    pub sources: Vec<ixi_ai::tools::Source>,
 }
 
 /// Что должно обслуживать запрос.
@@ -707,6 +712,7 @@ impl Runtime {
                 text,
                 actions,
                 chain_id: chain.correlation_id().to_string(),
+                sources: Vec::new(),
             });
         }
         let model = self.resident_model_for(Target::Exact(ixi_ai::VOICE_MODEL_ID))?;
@@ -717,11 +723,12 @@ impl Runtime {
         let outcome =
             agent::run_agent_voice(resident.ai.server.provider(), text, confirmer, &chain);
         resident.ai.server.mark_idle();
-        let (text, actions) = outcome?;
+        let outcome = outcome?;
         Ok(Answer {
-            text,
-            actions,
+            text: outcome.text,
+            actions: outcome.actions,
             chain_id: chain.correlation_id().to_string(),
+            sources: outcome.sources,
         })
     }
 
@@ -757,11 +764,12 @@ impl Runtime {
         confirmer: Option<Arc<dyn Confirmer>>,
         chain: &Chain,
     ) -> Result<Answer, String> {
-        let (text, actions) = agent::run_agent_with(provider, text, confirmer, chain)?;
+        let outcome = agent::run_agent_with(provider, text, confirmer, chain)?;
         Ok(Answer {
-            text,
-            actions,
+            text: outcome.text,
+            actions: outcome.actions,
             chain_id: chain.correlation_id().to_string(),
+            sources: outcome.sources,
         })
     }
 

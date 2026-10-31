@@ -291,10 +291,7 @@ pub fn voice_request(text: &str, time: Option<&str>, date: Option<&str>) -> Chat
 ///
 /// Цепочки нет: шаги запроса негде писать. Пишущий путь —
 /// [`run_agent_with`].
-pub fn run_agent(
-    provider: &dyn ixi_ai::AiProvider,
-    text: &str,
-) -> Result<(String, Vec<String>), String> {
+pub fn run_agent(provider: &dyn ixi_ai::AiProvider, text: &str) -> Result<AgentOutcome, String> {
     run_agent_with(provider, text, None, &Chain::detached())
 }
 
@@ -302,12 +299,29 @@ pub fn run_agent(
 ///
 /// `chain` — цепочка журнала: план, решения, действия и проверки пишутся в
 /// неё. Без приёмника цепочка ничего не пишет и не мешает.
+///
+/// Итог агентского цикла: текст, действия и источники.
+///
+/// Отдельная структура вместо кортежа: источники — полноправная часть
+/// ответа, а не деталь реализации, и через пару позиций они терялись бы при
+/// первом же изменении порядка.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AgentOutcome {
+    /// Текст ответа.
+    pub text: String,
+    /// Выполненные действия.
+    pub actions: Vec<String>,
+    /// Страницы, на которые ответ опирается.
+    pub sources: Vec<ixi_ai::tools::Source>,
+}
+
+/// Выполнить просьбу с подтверждением рискованных действий.
 pub fn run_agent_with(
     provider: &dyn ixi_ai::AiProvider,
     text: &str,
     confirmer: Option<Arc<dyn ixi_ai::tools::Confirmer>>,
     chain: &Chain,
-) -> Result<(String, Vec<String>), String> {
+) -> Result<AgentOutcome, String> {
     run_request(provider, agent_request(text), confirmer, chain)
 }
 
@@ -317,7 +331,7 @@ pub fn run_agent_voice(
     text: &str,
     confirmer: Option<Arc<dyn ixi_ai::tools::Confirmer>>,
     chain: &Chain,
-) -> Result<(String, Vec<String>), String> {
+) -> Result<AgentOutcome, String> {
     let time = ixi_platform::local_time_label();
     // Дату подставляем только на вопрос о ней: иначе модель читает её вслух
     // вместе со временем, и ответ становится длиннее на ~4 с звука.
@@ -346,7 +360,7 @@ fn run_request(
     request: ChatRequest,
     confirmer: Option<Arc<dyn ixi_ai::tools::Confirmer>>,
     chain: &Chain,
-) -> Result<(String, Vec<String>), String> {
+) -> Result<AgentOutcome, String> {
     // Просьбу пользователя запоминаем до отправки: она нужна, чтобы отличить
     // «ответ на вопрос» от «действия, которое не произошло».
     let asked = request
@@ -382,14 +396,19 @@ fn run_request(
                 serde_json::json!({ "url": target }),
                 chain,
             ) {
-                return Ok((
-                    format!("Открыла {target}."),
-                    vec![format!("url.open: {text}")],
-                ));
+                return Ok(AgentOutcome {
+                    text: format!("Открыла {target}."),
+                    actions: vec![format!("url.open: {text}")],
+                    sources: Vec::new(),
+                });
             }
         } else if !local_app_word(&target) {
             if let Some(actions) = open_via_search(&bridge, &runtime, &target, chain) {
-                return Ok((format!("Открыла «{target}» через поиск."), actions));
+                return Ok(AgentOutcome {
+                    text: format!("Открыла «{target}» через поиск."),
+                    actions,
+                    sources: Vec::new(),
+                });
             }
         }
     }
@@ -399,6 +418,17 @@ fn run_request(
         ))
         .map_err(|error| format!("модель: {error}"))?;
 
+    // Источники ответа: страницы, которые модель прочитала. Отдельной
+    // структурой, а не строкой в тексте: адрес должен остаться источником,
+    // даже если модель забудет его упомянуть.
+    let mut sources: Vec<ixi_ai::tools::Source> = Vec::new();
+    for result in &outcome.tool_results {
+        for source in &result.sources {
+            if !sources.iter().any(|known| known.url == source.url) {
+                sources.push(source.clone());
+            }
+        }
+    }
     let actions: Vec<String> = outcome
         .tool_results
         .iter()
@@ -419,17 +449,33 @@ fn run_request(
         } else {
             format!("{answer} (но {note})")
         };
-        return Ok((answer, actions));
+        return Ok(AgentOutcome {
+            text: answer,
+            actions,
+            sources: Vec::new(),
+        });
     }
     if answer.is_empty() && !actions.is_empty() {
-        return Ok(("Готово.".to_string(), actions));
+        return Ok(AgentOutcome {
+            text: "Готово.".to_string(),
+            actions,
+            sources: Vec::new(),
+        });
     }
     // Просили действие, но ни один инструмент не сработал: нельзя отдавать
     // «я открыла» как факт. Честная пометка важнее гладкой фразы модели.
     if wanted_action && actions.is_empty() && !answer.is_empty() {
-        return Ok((format!("Не выполнено: {answer}"), actions));
+        return Ok(AgentOutcome {
+            text: format!("Не выполнено: {answer}"),
+            actions,
+            sources,
+        });
     }
-    Ok((answer, actions))
+    Ok(AgentOutcome {
+        text: answer,
+        actions,
+        sources,
+    })
 }
 
 /// Выполнить инструмент и вернуть текст результата, если он не провалился.

@@ -1,6 +1,6 @@
 import { useCallback, useState } from "react";
 import { bridge, hasCore } from "../lib/bridge";
-import type { CommandResult } from "../lib/types";
+import type { CommandResult, Source } from "../lib/types";
 
 export interface ChatMessage {
   id: number;
@@ -12,6 +12,8 @@ export interface ChatMessage {
    * оценка без цепочки не привязана ни к чему и научить ничему не может.
    */
   chainId?: string;
+  /** Страницы, на которые ответ опирается. */
+  sources: Source[];
   error: boolean;
   at: number;
 }
@@ -59,6 +61,7 @@ export function useChat(onAnswer?: (text: string) => void): ChatState {
         role: "user",
         text: clean,
         actions: [],
+        sources: [],
         error: false,
         at: Date.now(),
       });
@@ -68,6 +71,7 @@ export function useChat(onAnswer?: (text: string) => void): ChatState {
           role: "system",
           text: "Ядро недоступно: интерфейс открыт вне оболочки Electron.",
           actions: [],
+          sources: [],
           error: true,
           at: Date.now(),
         });
@@ -85,6 +89,7 @@ export function useChat(onAnswer?: (text: string) => void): ChatState {
           role: result.ok ? "ixi" : "system",
           text: result.ok ? result.text : (result.error ?? "Команда не выполнена"),
           actions: result.actions,
+          sources: result.sources ?? [],
           // Оценивать можно только удавшуюся просьбу: у неудачной цепочки нет.
           chainId: result.ok ? result.chainId : undefined,
           error: !result.ok,
@@ -101,6 +106,7 @@ export function useChat(onAnswer?: (text: string) => void): ChatState {
           ok: false,
           text: "",
           actions: [],
+          sources: [],
           chainId: "",
           error: message,
           durationMs: Date.now() - began,
@@ -109,6 +115,7 @@ export function useChat(onAnswer?: (text: string) => void): ChatState {
           role: "system",
           text: message,
           actions: [],
+          sources: [],
           error: true,
           at: Date.now(),
         });
@@ -139,6 +146,7 @@ export function useChat(onAnswer?: (text: string) => void): ChatState {
         role: "user",
         text: clean,
         actions: [],
+        sources: [],
         error: false,
         at: Date.now(),
       });
@@ -146,6 +154,7 @@ export function useChat(onAnswer?: (text: string) => void): ChatState {
         role: "ixi",
         text,
         actions: [],
+        sources: [],
         error: false,
         at: Date.now(),
       });

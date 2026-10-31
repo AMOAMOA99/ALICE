@@ -679,6 +679,14 @@ export interface TasksSnapshot {
   note: string | null;
 }
 
+/** Страница, на которую ответ опирается. */
+export interface Source {
+  /** Адрес страницы. */
+  url: string;
+  /** Заголовок страницы (пустой, если страница его не отдала). */
+  title: string;
+}
+
 export interface CommandResult {
   ok: boolean;
   text: string;
@@ -689,6 +697,11 @@ export interface CommandResult {
    * бы отзыв к просьбе, которой не было.
    */
   chainId: string;
+  /**
+   * Страницы, на которые ответ опирается. Показываются отдельными
+   * элементами нити, а не ищутся в тексте ответа.
+   */
+  sources: Source[];
   error: string | null;
   durationMs: number;
 }
