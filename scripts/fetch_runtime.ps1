@@ -219,6 +219,9 @@ if ($VoiceModel -ne "none") {
 $checks["Vosk libvosk"] = Test-Path (Join-Path $Root "vosk\wheel\vosk\libvosk.dll")
 $checks["Vosk модель $VoskModel"] = Test-Path (Join-Path $Root "vosk\$($voskSpec.Dir)")
 $checks["Silero v5_5"] = Test-Path (Join-Path $Root "silero\v5_5_ru.pt")
+# venv для воркеров: поиск и чтение страниц идут через playwright, и он должен
+# жить рядом с runtime, а не в том Python, который случайно первый в PATH.
+$checks["venv воркеров"] = Test-Path (Join-Path $Root "venv\Scripts\python.exe")
 $checks["Piper"] = Test-Path (Join-Path $Root "piper\piper\piper.exe")
 # Tesseract обычно ставится системно, а tessdata лежит в runtime.
 $tessExe = @(
@@ -410,10 +413,42 @@ if (-not $SkipOptional) {
 }
 
 # ---------------------------------------------------------------------------
+# Воркеры (поиск, чтение страниц, документы) работают на Python с playwright.
+# Ставим зависимости в venv рядом с runtime: приложение не должно зависеть от
+# того, какой python первым оказался в PATH. Именно так поиск и ломался —
+# «playwright недоступен» при рабочем Python на машине (2026-10-31).
+$venvDir = Join-Path $Root "venv"
+$venvPython = Join-Path $venvDir "Scripts\python.exe"
+if (-not $checks["venv воркеров"]) {
+    if (-not $pythonOk) {
+        Write-Step "Python-зависимости воркеров"
+        Write-Host "  Python не найден: установите python.org 3.12+ и повторите" -ForegroundColor Yellow
+    } else {
+        Write-Step "Python-зависимости воркеров (playwright)"
+        & $python -m venv $venvDir 2>&1 | Out-Null
+        if (Test-Path $venvPython) {
+            & $venvPython -m pip install --disable-pip-version-check --quiet --upgrade pip 2>&1 | Out-Null
+            & $venvPython -m pip install --disable-pip-version-check --quiet playwright greenlet 2>&1 | Out-Null
+            # Проверяем не импорт, а драйвер: импорт проходит и на сломанном
+            # greenlet, а падал бы первый же поиск.
+            & $venvPython -c "from playwright.sync_api import sync_playwright; p = sync_playwright().start(); p.stop()" 2>&1 | Out-Null
+            if ($LASTEXITCODE -eq 0) {
+                Write-Host "  готово: $venvPython" -ForegroundColor Green
+            } else {
+                Write-Host "  зависимости не заработали: $venvPython -m pip install playwright greenlet" -ForegroundColor Yellow
+            }
+        } else {
+            Write-Host "  venv не создан; проверьте python -m venv" -ForegroundColor Yellow
+        }
+    }
+}
+
+# ---------------------------------------------------------------------------
 Write-Step "Итог"
 
 $ok = (Test-Path (Join-Path $Root "cpu\llama-server.exe")) -and
-      (Test-Path (Join-Path $Root "models\$($models[$Model].File)"))
+      (Test-Path (Join-Path $Root "models\$($models[$Model].File)")) -and
+      (Test-Path $venvPython)
 
 if ($ok) {
     Write-Host "Готово. Модель: $($models[$Model].File)" -ForegroundColor Green
