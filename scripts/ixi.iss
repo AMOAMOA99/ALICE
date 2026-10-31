@@ -3,7 +3,7 @@
 ; Пользовательская установка, без обязательных прав администратора.
 
 #define AppName "IXI"
-#define AppVersion "0.7.0"
+#define AppVersion "0.12.0"
 #define AppPublisher "IXI project"
 #define AppExe "ixi-ui.exe"
 

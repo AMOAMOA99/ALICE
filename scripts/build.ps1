@@ -41,6 +41,12 @@ if (-not $iscc) {
 & $iscc "scripts\ixi.iss"
 if ($LASTEXITCODE -ne 0) { throw "iscc" }
 $version = ([regex]::Match((Get-Content "Cargo.toml" -Raw), '(?m)^\[workspace\.package\][\s\S]*?^version\s*=\s*"([^"]+)"')).Groups[1].Value
+# Версия установщика и версия сборки расходятся молча: .iss уже отставал
+# (0.7.0 против 0.12.0), и установщик назвал бы себя старой версией.
+$issVersion = ([regex]::Match((Get-Content "scripts\ixi.iss" -Raw), '#define AppVersion "([^"]+)"')).Groups[1].Value
+if ($issVersion -ne $version) {
+    throw "версия установщика ($issVersion) не совпадает с версией сборки ($version): поправьте scripts\ixi.iss"
+}
 $setup = "dist\IXI-Setup-$version.exe"
 if (-not (Test-Path $setup)) { throw "установщик не появился: $setup" }
 Write-Host "Готово: $setup"
