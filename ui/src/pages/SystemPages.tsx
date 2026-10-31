@@ -71,6 +71,7 @@ import type {
   ExperienceSummary,
 } from "../lib/types";
 import { Panel, StatusPill } from "../components/Panel";
+import { ComponentsPanel } from "../components/ComponentsPanel";
 import { UnavailableCard } from "../components/UnavailableCard";
 import type { UiPreferences } from "../lib/preferences";
 
@@ -738,6 +739,8 @@ export function ModelsPage({ state }: { state: SystemState | null }) {
           <p>Ключи провайдеров не попадают в клиентскую сборку.</p>
         </div>
       </div>
+
+      <ComponentsPanel />
     </div>
   );
 }

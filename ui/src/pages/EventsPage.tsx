@@ -9,6 +9,7 @@ import type {
   JournalStep,
 } from "../lib/types";
 import { EventFeed } from "../components/EventFeed";
+import { ErrorsPanel } from "../components/ErrorsPanel";
 import { Panel } from "../components/Panel";
 
 const FILTERS: Array<{ id: "all" | EventLevel; label: string }> = [
@@ -74,6 +75,8 @@ export function EventsPage({ events }: { events: AppEvent[] }) {
       </Panel>
 
       <ChainsPanel />
+
+      <ErrorsPanel />
     </div>
   );
 }

@@ -39,7 +39,15 @@ const POLL_BUSY_MS = 2_000;
  * Когда всё на месте, мастер сворачивается в одну строку: постоянно
  * висящие шаги — это шум, а не помощь.
  */
-export function SetupWizard() {
+interface SetupWizardProps {
+  /**
+   * Компактный режим для полосы внимания на сцене: без рамки панели,
+   * только шаги. Встраивается в раскрытую строку.
+   */
+  bare?: boolean;
+}
+
+export function SetupWizard({ bare = false }: SetupWizardProps) {
   const [busy, setBusy] = useState<string | null>(null);
   const [result, setResult] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
@@ -98,24 +106,33 @@ export function SetupWizard() {
   // писать в один и тот же файл модели.
   const downloading = data?.download?.state === "running";
 
-  return (
-    <Panel
-      title="Первый запуск"
-      icon={<Rocket size={16} />}
-      className="span-2"
-      aside={
-        data ? (
+  const header = (
+    <>
+      <h2 className="panel__title">
+        <span className="panel__icon">
+          <Rocket size={16} />
+        </span>
+        Первый запуск
+      </h2>
+      {data ? (
+        <div className="panel__aside">
           <span className={`pill pill--${done ? "ok" : "warn"} pill--compact`}>
             <span className="pill__dot" aria-hidden="true" />
             {done ? "настроено" : "не настроено"}
           </span>
-        ) : (
+        </div>
+      ) : (
+        <div className="panel__aside">
           <button type="button" className="link" onClick={refresh}>
             проверить
           </button>
-        )
-      }
-    >
+        </div>
+      )}
+    </>
+  );
+
+  const body = (
+    <>
       {data ? (
         done && !open ? (
           <div className="wizard__done">
@@ -275,6 +292,16 @@ export function SetupWizard() {
           <span>{error ?? "Ядро ещё не ответило на запрос состояния."}</span>
         </div>
       )}
+    </>
+  );
+
+  if (bare) {
+    return <div className="wizard-bare">{body}</div>;
+  }
+
+  return (
+    <Panel title="Первый запуск" icon={<Rocket size={16} />} className="span-2" aside={header}>
+      {body}
     </Panel>
   );
 }

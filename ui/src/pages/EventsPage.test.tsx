@@ -13,6 +13,7 @@ const TEST_TIMEOUT = 3000;
 const mocks = vi.hoisted(() => ({
   journalRecent: vi.fn(),
   journalChain: vi.fn(),
+  errorsRecent: vi.fn(),
 }));
 
 vi.mock("../lib/bridge", () => ({
@@ -25,7 +26,10 @@ afterEach(() => cleanup());
 beforeEach(() => {
   mocks.journalRecent.mockReset();
   mocks.journalChain.mockReset();
+  mocks.errorsRecent.mockReset();
   mocks.journalRecent.mockResolvedValue([]);
+  // Панель ошибок живёт на этой странице и молчит при пустом списке.
+  mocks.errorsRecent.mockResolvedValue([]);
 });
 
 describe("EventsPage — цепочки запросов", () => {

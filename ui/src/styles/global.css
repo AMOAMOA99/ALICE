@@ -411,6 +411,20 @@ a {
   gap: 18px;
 }
 
+/* Сцена занимает весь экран командного центра: страница не прокручивается,
+   всё важное видно сразу. Полоса внимания под ней появляется только когда
+   что-то требует настройки или починки. */
+.center--home {
+  height: 100%;
+  min-height: 0;
+  gap: 12px;
+}
+
+.center--home .scene {
+  flex: 1;
+  min-height: 0;
+}
+
 .grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -4718,7 +4732,7 @@ html[data-motion="off"] *::after {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 330px;
   gap: 18px;
-  padding: 20px 22px;
+  padding: 18px 20px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-xl);
   background:
@@ -4730,8 +4744,9 @@ html[data-motion="off"] *::after {
 .scene__main {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
   min-width: 0;
+  min-height: 0;
 }
 
 .scene__top {
@@ -4741,14 +4756,15 @@ html[data-motion="off"] *::after {
   align-items: center;
 }
 
-/* Ядро на сцене — визуальный якорь, а не отдельная страница. */
+/* Ядро на сцене — визуальный якорь, а не отдельная страница. Размер
+   умеренный: нить важнее, чем большая картинка. */
 .scene__top .core__stage {
-  width: 168px;
-  height: 168px;
+  width: 124px;
+  height: 124px;
 }
 
 .scene__top .core__caption {
-  max-width: 220px;
+  max-width: 200px;
 }
 
 .scene__now {
@@ -4820,7 +4836,8 @@ html[data-motion="off"] *::after {
   gap: 10px;
 }
 
-/* Нить: реплики и действия — одна лента. */
+/* Нить: реплики и действия — одна лента. На сцене нить растягивается на
+   всё свободное место: прокручивается она сама, а не страница. */
 .thread {
   display: flex;
   flex-direction: column;
@@ -4829,6 +4846,12 @@ html[data-motion="off"] *::after {
   max-height: 46vh;
   overflow-y: auto;
   padding-right: 6px;
+}
+
+.scene .thread {
+  flex: 1;
+  min-height: 110px;
+  max-height: none;
 }
 
 .thread--empty {
@@ -4954,6 +4977,8 @@ html[data-motion="off"] *::after {
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   background: var(--panel);
+  min-height: 0;
+  overflow-y: auto;
 }
 
 .scene__row {
@@ -5064,4 +5089,117 @@ button.scene__row:hover {
   color: var(--faint);
   font-weight: 500;
   font-size: 10.5px;
+}
+
+/* ---------- Полоса внимания на сцене ---------- */
+
+/* Полоса молчит, когда всё в порядке. Каждая проблема — одна строка;
+   мастер первого запуска раскрывается в компактные шаги. */
+.strip {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--panel);
+  overflow: hidden;
+}
+
+.strip__item {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.strip__item + .strip__item {
+  border-top: 1px solid var(--border);
+}
+
+.strip__row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 14px;
+  border: 0;
+  background: none;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.strip__row--static {
+  cursor: default;
+}
+
+button.strip__row:hover {
+  background: rgba(139, 92, 246, 0.06);
+}
+
+.strip__icon {
+  flex: none;
+  display: flex;
+  color: var(--faint);
+}
+
+.strip__icon--warn {
+  color: var(--amber);
+}
+
+.strip__icon--err {
+  color: var(--red);
+}
+
+.strip__text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1;
+}
+
+.strip__text strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-soft);
+}
+
+.strip__text small {
+  color: var(--muted);
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.strip__hint {
+  flex: none;
+  color: var(--faint);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.strip__expand {
+  padding: 4px 14px 12px;
+  border-top: 1px dashed var(--border);
+  max-height: 46vh;
+  overflow-y: auto;
+}
+
+.wizard-bare .wizard__step {
+  padding: 10px 0 2px;
+}
+
+.strip__note {
+  margin: 0;
+  padding: 7px 14px;
+  border-top: 1px solid var(--border);
+  font-size: 11.5px;
+}
+
+.strip__note--ok {
+  color: var(--green);
+}
+
+.strip__note--err {
+  color: var(--red);
 }
