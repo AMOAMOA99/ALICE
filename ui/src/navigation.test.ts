@@ -12,9 +12,6 @@ const ALL_SECTIONS: SectionId[] = [
   "home",
   "chat",
   "tasks",
-  "mail",
-  "calendar",
-  "notes",
   "memory",
   "voice",
   "vision",
@@ -30,17 +27,32 @@ describe("navigation", () => {
   const items = NAV_GROUPS.flatMap((group) => group.items);
 
   it(
-    "keeps only sections that are not shown in the command center",
+    "keeps the rail at five points",
     () => {
       expect(items.map((item) => item.id)).toEqual([
         "home",
         "chat",
         "memory",
         "learning",
-        "integrations",
         "settings",
       ]);
       expect(new Set(items.map((item) => item.id)).size).toBe(items.length);
+    },
+    TEST_TIMEOUT,
+  );
+
+  it(
+    "has no place for integrations that do not exist yet",
+    () => {
+      // Почта, календарь и заметки убраны из проекта: держать для них
+      // разделы значит обещать то, чего нет.
+      const ids = items.map((item) => item.id);
+      expect(ids).not.toContain("mail");
+      expect(ids).not.toContain("calendar");
+      expect(ids).not.toContain("notes");
+      expect(Object.keys(SECTION_TITLES)).not.toContain("mail");
+      expect(Object.keys(SECTION_TITLES)).not.toContain("calendar");
+      expect(Object.keys(SECTION_TITLES)).not.toContain("notes");
     },
     TEST_TIMEOUT,
   );

@@ -19,7 +19,7 @@ describe("Sidebar", () => {
         />,
       );
       expect(
-        screen.getAllByRole("button", { name: /Командный центр/ }).length,
+        screen.getAllByRole("button", { name: /Сцена/ }).length,
       ).toBeGreaterThanOrEqual(1);
       expect(screen.getByRole("button", { name: /Диалог/ })).toBeTruthy();
       expect(screen.getByRole("button", { name: /Память/ })).toBeTruthy();

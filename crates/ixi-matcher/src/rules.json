@@ -28,6 +28,125 @@
       "risk": "safe",
       "reversible": true,
       "priority": 10
+    },
+    {
+      "id": "volume.mute",
+      "patterns": [
+        "^выключи звук$",
+        "^звук выключи$",
+        "^отключи звук$",
+        "^без звука$",
+        "^выключи громкость$"
+      ],
+      "tool": "volume.set",
+      "args": { "muted": true },
+      "reply": "Звук выключен.",
+      "risk": "safe",
+      "reversible": true,
+      "priority": 20
+    },
+    {
+      "id": "volume.unmute",
+      "patterns": [
+        "^включи звук$",
+        "^звук включи$",
+        "^верни звук$",
+        "^включи громкость$"
+      ],
+      "tool": "volume.set",
+      "args": { "muted": false },
+      "reply": "Звук включён.",
+      "risk": "safe",
+      "reversible": true,
+      "priority": 20
+    },
+    {
+      "id": "volume.max",
+      "patterns": [
+        "^громкость на максимум$",
+        "^звук на максимум$",
+        "^выкрути громкость$",
+        "^громкость до упора$"
+      ],
+      "tool": "volume.set",
+      "args": { "level": 100 },
+      "reply": "Громкость: {result}.",
+      "risk": "safe",
+      "reversible": true,
+      "priority": 20
+    },
+    {
+      "id": "volume.level",
+      "patterns": [
+        "^громкость (\\d{1,3})$",
+        "^поставь громкость (\\d{1,3})$",
+        "^сделай громкость (\\d{1,3})$",
+        "^установи громкость (\\d{1,3})$"
+      ],
+      "tool": "volume.set",
+      "args": { "level": "{1}" },
+      "reply": "Громкость: {result}.",
+      "risk": "safe",
+      "reversible": true,
+      "priority": 20
+    },
+    {
+      "id": "volume.up",
+      "patterns": [
+        "^громче$",
+        "^сделай громче$",
+        "^прибавь звук$",
+        "^прибавь громкость$"
+      ],
+      "tool": "volume.set",
+      "args": { "delta": 10 },
+      "reply": "Громкость: {result}.",
+      "risk": "safe",
+      "reversible": true,
+      "priority": 20
+    },
+    {
+      "id": "volume.down",
+      "patterns": [
+        "^тише$",
+        "^сделай тише$",
+        "^убавь звук$",
+        "^убавь громкость$"
+      ],
+      "tool": "volume.set",
+      "args": { "delta": -10 },
+      "reply": "Громкость: {result}.",
+      "risk": "safe",
+      "reversible": true,
+      "priority": 20
+    },
+    {
+      "id": "timer.minutes",
+      "patterns": [
+        "^поставь таймер на (\\d{1,3}) мин(?:ут[уы]?)?$",
+        "^таймер на (\\d{1,3}) мин(?:ут[уы]?)?$",
+        "^напомни через (\\d{1,3}) мин(?:ут[уы]?)?$"
+      ],
+      "tool": "timer.set",
+      "args": { "minutes": "{1}" },
+      "reply": "Поставил: {result}.",
+      "risk": "safe",
+      "reversible": true,
+      "priority": 20
+    },
+    {
+      "id": "timer.seconds",
+      "patterns": [
+        "^поставь таймер на (\\d{1,3}) сек(?:унд[уы]?)?$",
+        "^таймер на (\\d{1,3}) сек(?:унд[уы]?)?$",
+        "^напомни через (\\d{1,3}) сек(?:унд[уы]?)?$"
+      ],
+      "tool": "timer.set",
+      "args": { "seconds": "{1}" },
+      "reply": "Поставил: {result}.",
+      "risk": "safe",
+      "reversible": true,
+      "priority": 20
     }
   ]
 }

@@ -16,6 +16,7 @@
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value};
@@ -892,11 +893,82 @@ impl ContractedTool for NoteCreateTool {
 
 // ─── 8. громкость ─────────────────────────────────────────────────────────
 
-/// Инструмент «изменение громкости» — подсистема аудио подключается в Этапе 12.
-pub struct VolumeSetTool;
+/// Состояние громкости в терминах инструмента.
+///
+/// Своя структура, а не платформенная: инструментам ядра нельзя зависеть от
+/// `ixi-platform` (граница слоёв), а адаптер платформы переводит одно в другое.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Volume {
+    /// Громкость в процентах, 0…100.
+    pub percent: f32,
+    /// Режим «без звука».
+    pub muted: bool,
+}
+
+impl Volume {
+    /// Как об этом сказать человеку: коротко и без «0.00».
+    pub fn label(&self) -> String {
+        let percent = self.percent.round().clamp(0.0, 100.0);
+        if self.muted {
+            format!("звук выключен ({percent:.0}%)")
+        } else {
+            format!("{percent:.0}%")
+        }
+    }
+}
+
+/// Управление системной громкостью, которое предоставляет платформа.
+///
+/// Реализацию передаёт composition root: Windows — Core Audio
+/// (`IAudioEndpointVolume`), Linux — `wpctl`/`pactl`. Инструмент не знает, что
+/// под ним, и не притворяется, что знает.
+pub trait VolumeController: Send + Sync {
+    /// Текущее состояние.
+    fn state(&self) -> Result<Volume, String>;
+    /// Установить громкость в процентах (0…100).
+    fn set_percent(&self, percent: f32) -> Result<Volume, String>;
+    /// Включить или выключить звук.
+    fn set_muted(&self, muted: bool) -> Result<Volume, String>;
+}
+
+/// Инструмент «изменение громкости».
+///
+/// Без контроллера честно отвечает `Unavailable`: подсистема не подключена —
+/// это отказ, а не «громкость изменена».
+pub struct VolumeSetTool {
+    controller: Option<Arc<dyn VolumeController>>,
+}
 
 impl VolumeSetTool {
     const NAME: &'static str = "volume.set";
+
+    /// Инструмент с настоящей подсистемой звука.
+    pub fn new(controller: Arc<dyn VolumeController>) -> Self {
+        Self {
+            controller: Some(controller),
+        }
+    }
+
+    /// Инструмент без подсистемы звука: честный отказ.
+    pub fn without_controller() -> Self {
+        Self { controller: None }
+    }
+}
+
+impl Default for VolumeSetTool {
+    fn default() -> Self {
+        Self::without_controller()
+    }
+}
+
+/// Число из аргумента: матчер подставляет группы захвата строками, модель
+/// присылает числа — оба вида обязаны работать.
+fn number_field(map: &Map<String, Value>, key: &str) -> Option<f64> {
+    match map.get(key)? {
+        Value::Number(number) => number.as_f64(),
+        Value::String(text) => text.trim().replace(',', ".").parse::<f64>().ok(),
+        _ => None,
+    }
 }
 
 impl ToolExecutor for VolumeSetTool {
@@ -905,15 +977,42 @@ impl ToolExecutor for VolumeSetTool {
     }
     fn execute(
         &self,
-        _args: &str,
+        args: &str,
         _cancel: &CancellationToken,
     ) -> Pin<Box<dyn Future<Output = OperationResult<String>> + Send>> {
+        // Аргументы и контроллер забираются в будущее: тело живёт дольше
+        // вызова, а ссылка на `self` — нет.
+        let args = args.to_string();
+        let controller = self.controller.clone();
         boxed(async move {
-            // Честно: голосовой контур (Этап 12) ещё не существует.
-            Ok(OperationResult::unavailable(
-                "аудиосистема ещё не подключена (Этап 12 спецификации)",
-                "audio subsystem not integrated yet",
-            ))
+            let map = args_or_fail(&args)?;
+            let Some(controller) = controller else {
+                return Ok(OperationResult::unavailable(
+                    "аудиосистема не подключена",
+                    "no volume controller injected",
+                ));
+            };
+            let muted = map.get("muted").and_then(Value::as_bool);
+            let level = number_field(&map, "level");
+            let delta = number_field(&map, "delta");
+
+            let changed = match (muted, level, delta) {
+                (Some(muted), _, _) => controller.set_muted(muted),
+                (None, Some(level), _) => controller.set_percent(level as f32),
+                (None, None, Some(delta)) => {
+                    // Относительная правка: шаг считается от текущего значения,
+                    // а не от нуля — иначе «громче» на тихом звуке делает громко.
+                    controller.state().and_then(|current| {
+                        let target = (current.percent + delta as f32).clamp(0.0, 100.0);
+                        controller.set_percent(target)
+                    })
+                }
+                (None, None, None) => controller.state(),
+            };
+            match changed {
+                Ok(volume) => Ok(OperationResult::success(volume.label())),
+                Err(reason) => Err(OperationResult::failure("громкость не изменилась", reason)),
+            }
         })
     }
 }
@@ -922,10 +1021,11 @@ impl ContractedTool for VolumeSetTool {
     fn contract(&self) -> ToolContract {
         ToolContract {
             name: Self::NAME.to_string(),
-            version: 1,
-            description: "изменение громкости (требует аудиоподсистемы)".to_string(),
-            input: InputSchema::new(&[("level", true)]),
-            output_schema: "— (честный отказ подсистемы)".to_string(),
+            version: 2,
+            description: "громкость: установить уровень, изменить на шаг или выключить звук"
+                .to_string(),
+            input: InputSchema::new(&[("level", false), ("delta", false), ("muted", false)]),
+            output_schema: "текущая громкость строкой".to_string(),
             permissions: vec![],
             risk: RiskLevel::Low,
             resources: ResourceNeeds { lightweight: true },
@@ -935,8 +1035,193 @@ impl ContractedTool for VolumeSetTool {
             external_output: false,
         }
     }
-    fn describe_action(&self, _args: &str) -> String {
-        "ИЗМЕНИТ громкость (после подключения аудиоподсистемы)".to_string()
+    fn describe_action(&self, args: &str) -> String {
+        match args_or_fail(args) {
+            Ok(m) => {
+                if let Some(muted) = m.get("muted").and_then(Value::as_bool) {
+                    return if muted {
+                        "ВЫКЛЮЧИТ звук".to_string()
+                    } else {
+                        "ВКЛЮЧИТ звук".to_string()
+                    };
+                }
+                if let Some(level) = number_field(&m, "level") {
+                    return format!("УСТАНОВИТ громкость {}%", level.round());
+                }
+                if let Some(delta) = number_field(&m, "delta") {
+                    let word = if delta >= 0.0 {
+                        "громче"
+                    } else {
+                        "тише"
+                    };
+                    return format!("СДЕЛАЕТ {word} на {}%", delta.abs().round());
+                }
+                "ПОКАЖЕТ текущую громкость".to_string()
+            }
+            Err(_) => "ИЗМЕНИТ громкость (аргументы повреждены)".to_string(),
+        }
+    }
+    fn postcondition(&self) -> Postcondition {
+        // Звук меняется, экран — нет: проверка смены интерфейса дала бы
+        // ложное «изменений не видно» при честно изменённой громкости.
+        Postcondition::NoChange
+    }
+}
+
+// ─── 10. таймер ───────────────────────────────────────────────────────────
+
+/// Сигнал по истечении таймера.
+///
+/// Трейт, а не прямой вызов платформы: инструментам ядра запрещено зависеть
+/// от `ixi-platform` (граница слоёв), а звук — это платформа. Реализацию
+/// передаёт composition root; без неё таймер честно отказывается.
+pub trait Alarm: Send + Sync {
+    /// Подать сигнал человеку: короткий звук и, если есть, голос.
+    fn ring(&self, label: &str);
+}
+
+/// Сигнал процесса.
+///
+/// Глобальный, потому что мост инструментов собирается свободной функцией без
+/// доступа к состоянию `Runtime`, а таймер должен звенеть и в быстром пути
+/// матчера, где `Runtime` не участвует. Явно переданный сигнал сильнее
+/// общего — так тесты не зависят от порядка инициализации.
+static ALARM: std::sync::OnceLock<Arc<dyn Alarm>> = std::sync::OnceLock::new();
+
+/// Назначить общий сигнал таймера. Первый назначенный побеждает.
+pub fn set_alarm(alarm: Arc<dyn Alarm>) {
+    let _ = ALARM.set(alarm);
+}
+
+/// Общий сигнал, если он назначен.
+pub fn global_alarm() -> Option<Arc<dyn Alarm>> {
+    ALARM.get().cloned()
+}
+
+/// Инструмент «поставить таймер».
+///
+/// Отвечает сразу: таймер — это обещание будущего сигнала, а не ожидание.
+/// Сигнал подаётся отдельным потоком, поэтому блокирующий `sleep` здесь
+/// допустим и не держит ни исполнителя, ни очередь.
+pub struct TimerSetTool {
+    alarm: Option<Arc<dyn Alarm>>,
+}
+
+impl TimerSetTool {
+    const NAME: &'static str = "timer.set";
+
+    /// Самая длинная дистанция таймера: сутки. Дольше — это уже календарь,
+    /// а не таймер, и обещать такое голосом нечестно.
+    const MAX_SECONDS: f64 = 86_400.0;
+
+    /// Инструмент с явным сигналом (тесты и нестандартные сборки).
+    pub fn with_alarm(alarm: Arc<dyn Alarm>) -> Self {
+        Self { alarm: Some(alarm) }
+    }
+
+    /// Инструмент с общим сигналом процесса.
+    pub fn new() -> Self {
+        Self { alarm: None }
+    }
+}
+
+impl Default for TimerSetTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Длительность по-человечески: «45 с», «5 мин», «1 мин 30 с».
+fn human_duration(total: f64) -> String {
+    let total = total.round().max(0.0) as u64;
+    let minutes = total / 60;
+    let seconds = total % 60;
+    match (minutes, seconds) {
+        (0, seconds) => format!("{seconds} с"),
+        (minutes, 0) => format!("{minutes} мин"),
+        (minutes, seconds) => format!("{minutes} мин {seconds} с"),
+    }
+}
+
+impl ToolExecutor for TimerSetTool {
+    fn name(&self) -> &str {
+        Self::NAME
+    }
+    fn execute(
+        &self,
+        args: &str,
+        _cancel: &CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = OperationResult<String>> + Send>> {
+        let args = args.to_string();
+        let alarm = self.alarm.clone();
+        boxed(async move {
+            let map = args_or_fail(&args)?;
+            let minutes = number_field(&map, "minutes").unwrap_or(0.0);
+            let seconds = number_field(&map, "seconds").unwrap_or(0.0);
+            let total = minutes * 60.0 + seconds;
+            if !total.is_finite() || total <= 0.0 {
+                return Err(OperationResult::failure(
+                    "таймер не поставлен",
+                    "длительность должна быть больше нуля",
+                ));
+            }
+            if total > Self::MAX_SECONDS {
+                return Err(OperationResult::failure(
+                    "таймер не поставлен: дольше суток",
+                    "duration exceeds 24 hours",
+                ));
+            }
+            let alarm = alarm.or_else(global_alarm);
+            let Some(alarm) = alarm else {
+                return Ok(OperationResult::unavailable(
+                    "сигнал таймера не подключён",
+                    "no alarm sink registered",
+                ));
+            };
+            let label = str_field(&map, "label").unwrap_or("").trim().to_string();
+            let wait = Duration::from_secs_f64(total);
+            let spoken = human_duration(total);
+            std::thread::spawn(move || {
+                std::thread::sleep(wait);
+                tracing::info!(seconds = total, label = %label, "таймер сработал");
+                alarm.ring(&label);
+            });
+            Ok(OperationResult::success(format!("таймер на {spoken}")))
+        })
+    }
+}
+
+impl ContractedTool for TimerSetTool {
+    fn contract(&self) -> ToolContract {
+        ToolContract {
+            name: Self::NAME.to_string(),
+            version: 1,
+            description: "таймер: подать сигнал через заданное время".to_string(),
+            input: InputSchema::new(&[("minutes", false), ("seconds", false), ("label", false)]),
+            output_schema: "подтверждение с длительностью".to_string(),
+            permissions: vec![],
+            risk: RiskLevel::Low,
+            resources: ResourceNeeds { lightweight: true },
+            timeout: ToolContract::default_timeout(),
+            // Отменить уже запущенный таймер нечем: поток спит и не слушает
+            // токен. Обещать отмену, которой нет, — хуже, чем не обещать.
+            cancellable: false,
+            max_retries: 0,
+            external_output: false,
+        }
+    }
+    fn describe_action(&self, args: &str) -> String {
+        match args_or_fail(args) {
+            Ok(m) => {
+                let total = number_field(&m, "minutes").unwrap_or(0.0) * 60.0
+                    + number_field(&m, "seconds").unwrap_or(0.0);
+                format!("ПОСТАВИТ таймер на {}", human_duration(total))
+            }
+            Err(_) => "ПОСТАВИТ таймер (аргументы повреждены)".to_string(),
+        }
+    }
+    fn postcondition(&self) -> Postcondition {
+        Postcondition::NoChange
     }
 }
 
@@ -1084,6 +1369,214 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(5));
     }
 
+    // ─── громкость ─────────────────────────────────────────────────────────
+
+    /// Подставная звуковая подсистема: запоминает, что у неё попросили.
+    struct FakeVolume {
+        state: std::sync::Mutex<Volume>,
+        last_call: std::sync::Mutex<&'static str>,
+    }
+
+    impl FakeVolume {
+        fn new(percent: f32, muted: bool) -> Arc<Self> {
+            Arc::new(Self {
+                state: std::sync::Mutex::new(Volume { percent, muted }),
+                last_call: std::sync::Mutex::new("none"),
+            })
+        }
+
+        fn current(&self) -> Volume {
+            *self.state.lock().expect("состояние громкости")
+        }
+    }
+
+    impl VolumeController for FakeVolume {
+        fn state(&self) -> Result<Volume, String> {
+            *self.last_call.lock().expect("журнал вызовов") = "state";
+            Ok(self.current())
+        }
+
+        fn set_percent(&self, percent: f32) -> Result<Volume, String> {
+            *self.last_call.lock().expect("журнал вызовов") = "set_percent";
+            let mut state = self.state.lock().expect("состояние громкости");
+            state.percent = percent.clamp(0.0, 100.0);
+            Ok(*state)
+        }
+
+        fn set_muted(&self, muted: bool) -> Result<Volume, String> {
+            *self.last_call.lock().expect("журнал вызовов") = "set_muted";
+            let mut state = self.state.lock().expect("состояние громкости");
+            state.muted = muted;
+            Ok(*state)
+        }
+    }
+
+    #[tokio::test]
+    async fn volume_level_is_set_to_the_asked_percent() {
+        let controller = FakeVolume::new(30.0, false);
+        let tool = VolumeSetTool::new(controller.clone());
+        let outcome = tool
+            .execute(r#"{"level":55}"#, &CancellationToken::new())
+            .await;
+        assert_eq!(outcome.status, OperationStatus::Ok);
+        assert!((controller.current().percent - 55.0).abs() < f32::EPSILON);
+        assert_eq!(outcome.data.as_deref(), Some("55%"));
+    }
+
+    #[tokio::test]
+    async fn a_relative_step_starts_from_the_current_level() {
+        // Матчер подставляет группы захвата строками: «громкость 50» приходит
+        // как "50", а не как число. Оба вида обязаны работать.
+        let controller = FakeVolume::new(20.0, false);
+        let tool = VolumeSetTool::new(controller.clone());
+        tool.execute(r#"{"level":"50"}"#, &CancellationToken::new())
+            .await;
+        assert!((controller.current().percent - 50.0).abs() < f32::EPSILON);
+
+        tool.execute(r#"{"delta":-15}"#, &CancellationToken::new())
+            .await;
+        assert!((controller.current().percent - 35.0).abs() < f32::EPSILON);
+    }
+
+    #[tokio::test]
+    async fn volume_steps_stop_at_the_edges_instead_of_wrapping() {
+        let controller = FakeVolume::new(95.0, false);
+        let tool = VolumeSetTool::new(controller.clone());
+        tool.execute(r#"{"delta":30}"#, &CancellationToken::new())
+            .await;
+        assert!((controller.current().percent - 100.0).abs() < f32::EPSILON);
+
+        tool.execute(r#"{"delta":-500}"#, &CancellationToken::new())
+            .await;
+        assert!((controller.current().percent - 0.0).abs() < f32::EPSILON);
+    }
+
+    #[tokio::test]
+    async fn muting_does_not_change_the_level() {
+        let controller = FakeVolume::new(40.0, false);
+        let tool = VolumeSetTool::new(controller.clone());
+        let outcome = tool
+            .execute(r#"{"muted":true}"#, &CancellationToken::new())
+            .await;
+        assert_eq!(outcome.status, OperationStatus::Ok);
+        assert!(controller.current().muted);
+        assert!((controller.current().percent - 40.0).abs() < f32::EPSILON);
+        assert_eq!(
+            outcome.data.as_deref(),
+            Some("звук выключен (40%)"),
+            "ответ обязан назвать и режим, и уровень"
+        );
+    }
+
+    #[tokio::test]
+    async fn without_a_controller_the_tool_refuses_instead_of_pretending() {
+        let tool = VolumeSetTool::without_controller();
+        let outcome = tool
+            .execute(r#"{"level":50}"#, &CancellationToken::new())
+            .await;
+        assert_eq!(
+            outcome.status,
+            OperationStatus::Unavailable,
+            "без звуковой подсистемы «громкость изменена» было бы ложью"
+        );
+    }
+
+    // ─── таймер ────────────────────────────────────────────────────────────
+
+    /// Подставной сигнал: запоминает, когда и с какой подписью прозвенел.
+    struct RecordingAlarm {
+        rings: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl Alarm for RecordingAlarm {
+        fn ring(&self, label: &str) {
+            self.rings
+                .lock()
+                .expect("журнал сигналов")
+                .push(label.to_string());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_timer_answers_at_once_and_rings_afterwards() {
+        let rings = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let tool = TimerSetTool::with_alarm(Arc::new(RecordingAlarm {
+            rings: Arc::clone(&rings),
+        }));
+        let started = Instant::now();
+        let outcome = tool
+            .execute(
+                r#"{"seconds":0.05,"label":"чай"}"#,
+                &CancellationToken::new(),
+            )
+            .await;
+        assert_eq!(outcome.status, OperationStatus::Ok);
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "таймер обязан ответить сразу, а не ждать своего срока"
+        );
+        assert!(
+            rings.lock().expect("журнал сигналов").is_empty(),
+            "сигнал не должен звенеть раньше срока"
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while rings.lock().expect("журнал сигналов").is_empty() && Instant::now() < deadline
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            rings.lock().expect("журнал сигналов").as_slice(),
+            ["чай".to_string()],
+            "сигнал должен прозвенеть ровно один раз"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_timer_needs_a_positive_duration() {
+        let tool = TimerSetTool::with_alarm(Arc::new(RecordingAlarm {
+            rings: Arc::new(std::sync::Mutex::new(Vec::new())),
+        }));
+        for args in [r#"{"seconds":0}"#, r#"{"minutes":-5}"#, r#"{}"#] {
+            let outcome = tool.execute(args, &CancellationToken::new()).await;
+            assert_eq!(
+                outcome.status,
+                OperationStatus::Fail,
+                "нулевой или отрицательный срок — не таймер: {args}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_timer_longer_than_a_day_is_refused() {
+        let tool = TimerSetTool::with_alarm(Arc::new(RecordingAlarm {
+            rings: Arc::new(std::sync::Mutex::new(Vec::new())),
+        }));
+        let outcome = tool
+            .execute(r#"{"minutes":1500}"#, &CancellationToken::new())
+            .await;
+        assert_eq!(outcome.status, OperationStatus::Fail);
+        assert!(
+            outcome.user_message.unwrap_or_default().contains("суток"),
+            "отказ обязан называть причину"
+        );
+    }
+
+    #[tokio::test]
+    async fn without_an_alarm_the_timer_refuses() {
+        // Явного сигнала нет, общий в тестах не назначается: честный отказ.
+        let tool = TimerSetTool::new();
+        if global_alarm().is_some() {
+            // Другой тест процесса уже назначил общий сигнал — тогда проверять
+            // нечего, и это не ошибка этой сборки.
+            return;
+        }
+        let outcome = tool
+            .execute(r#"{"minutes":1}"#, &CancellationToken::new())
+            .await;
+        assert_eq!(outcome.status, OperationStatus::Unavailable);
+    }
+
     /// Инструменты, которым экран не важен, обязаны обещать `NoChange`.
     ///
     /// Проверка результата сравнивает фактическое изменение с обещанным
@@ -1106,6 +1599,8 @@ mod tests {
             "doc.read",
             "proc.list",
             "note.create",
+            "volume.set",
+            "timer.set",
         ];
         for tool in &tools {
             let name = tool.contract().name;

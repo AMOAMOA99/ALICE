@@ -13,7 +13,7 @@ use ixi_tasks::ToolRegistry;
 use crate::audit::AuditLog;
 use crate::base::{
     AppOpenTool, DocReadTool, FileFindTool, NoteCreateTool, ProcListTool, SysInfoTool, TimeTool,
-    UrlOpenTool, VolumeSetTool,
+    TimerSetTool, UrlOpenTool, VolumeController, VolumeSetTool,
 };
 use crate::contract::ContractedTool;
 use crate::wrapper::{AuditedTool, ToolContext};
@@ -40,6 +40,24 @@ pub fn base_contracted_tools_with_app_launcher(
     notes_dir: PathBuf,
     launcher: Option<std::sync::Arc<dyn crate::base::AppLauncher>>,
 ) -> Vec<std::sync::Arc<dyn ContractedTool>> {
+    base_contracted_tools_with(read_roots, notes_dir, launcher, None)
+}
+
+/// Полный набор с обеими платформенными подсистемами: запуском приложений и
+/// звуком.
+///
+/// Громкость передаётся отдельно, потому что без неё инструмент обязан
+/// отвечать «подсистема не подключена», а не делать вид, что изменил звук.
+pub fn base_contracted_tools_with(
+    read_roots: Vec<PathBuf>,
+    notes_dir: PathBuf,
+    launcher: Option<std::sync::Arc<dyn crate::base::AppLauncher>>,
+    volume: Option<std::sync::Arc<dyn VolumeController>>,
+) -> Vec<std::sync::Arc<dyn ContractedTool>> {
+    let volume_tool = match volume {
+        Some(controller) => VolumeSetTool::new(controller),
+        None => VolumeSetTool::without_controller(),
+    };
     vec![
         std::sync::Arc::new(TimeTool),
         std::sync::Arc::new(SysInfoTool),
@@ -50,7 +68,8 @@ pub fn base_contracted_tools_with_app_launcher(
         }),
         std::sync::Arc::new(DocReadTool { read_roots }),
         std::sync::Arc::new(NoteCreateTool { notes_dir }),
-        std::sync::Arc::new(VolumeSetTool),
+        std::sync::Arc::new(volume_tool),
+        std::sync::Arc::new(TimerSetTool::new()),
         std::sync::Arc::new(ProcListTool),
     ]
 }
@@ -86,7 +105,8 @@ pub fn build_base_tools(
         Arc::new(NoteCreateTool {
             notes_dir: notes_dir.clone(),
         }),
-        Arc::new(VolumeSetTool),
+        Arc::new(VolumeSetTool::without_controller()),
+        Arc::new(TimerSetTool::new()),
         Arc::new(ProcListTool),
     ];
 

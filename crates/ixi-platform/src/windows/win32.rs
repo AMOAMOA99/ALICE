@@ -27,8 +27,8 @@ use windows::Win32::Media::Audio::{
     eConsole, eRender, waveInAddBuffer, waveInClose, waveInGetDevCapsW, waveInGetNumDevs,
     waveInOpen, waveInPrepareHeader, waveInReset, waveInStart, waveInStop, waveInUnprepareHeader,
     waveOutGetDevCapsW, waveOutGetNumDevs, IMMDeviceEnumerator, MMDeviceEnumerator, PlaySoundW,
-    CALLBACK_EVENT, HWAVEIN, SND_ASYNC, SND_MEMORY, SND_NODEFAULT, SND_PURGE, WAVEFORMATEX,
-    WAVEHDR, WAVEINCAPSW, WAVEOUTCAPSW, WAVE_FORMAT_PCM, WAVE_MAPPER, WHDR_DONE,
+    CALLBACK_EVENT, HWAVEIN, SND_ALIAS, SND_ASYNC, SND_MEMORY, SND_NODEFAULT, SND_PURGE,
+    WAVEFORMATEX, WAVEHDR, WAVEINCAPSW, WAVEOUTCAPSW, WAVE_FORMAT_PCM, WAVE_MAPPER, WHDR_DONE,
 };
 use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
 use windows::Win32::System::Com::{
@@ -679,6 +679,33 @@ pub fn set_volume_muted(muted: bool) -> Result<()> {
         unsafe { volume.SetMute(muted, std::ptr::null()) }
             .map_err(|error| win32_error("переключение режима «без звука»", error))
     })
+}
+
+/// Короткий системный сигнал — так звенит таймер.
+///
+/// Звук берётся из схемы Windows по имени (`SND_ALIAS`), а не из файла:
+/// приложению нечего распространять, а человек слышит тот сигнал, который
+/// выбрал в системе. Асинхронно — таймер не должен ждать конца звука.
+/// Возвращает ошибку, если система звук не приняла: «прозвенело» без звука
+/// было бы ложью.
+pub fn alarm_sound() -> Result<()> {
+    // SAFETY: SND_ASYNC не удерживает указатель после возврата; строка-имя
+    // статическая и живёт весь процесс.
+    let played = unsafe {
+        PlaySoundW(
+            windows::core::w!("SystemAsterisk"),
+            None,
+            SND_ALIAS | SND_ASYNC,
+        )
+    };
+    if played.as_bool() {
+        Ok(())
+    } else {
+        Err(PlatformError::unavailable(
+            "системный сигнал",
+            "PlaySound не нашёл звук схемы: звуковое устройство недоступно",
+        ))
+    }
 }
 
 // ---------------------------------------------------------------------------

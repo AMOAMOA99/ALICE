@@ -218,4 +218,68 @@ mod tests {
             path.display()
         );
     }
+
+    #[test]
+    fn the_builtin_dictionary_understands_volume() {
+        let matcher = Matcher::from_rules(RuleSet::builtin().expect("вшитый словарь"));
+        let hit = matcher
+            .recognize("Выключи звук!")
+            .expect("выключение звука");
+        assert_eq!(hit.rule, "volume.mute");
+        assert_eq!(hit.tool.as_deref(), Some("volume.set"));
+        assert_eq!(hit.args["muted"], serde_json::json!(true));
+
+        // «пятьдесят» приходит из распознавания словами: нормализация обязана
+        // довести его до цифры, иначе правило уровня не совпадёт.
+        let hit = matcher.recognize("громкость пятьдесят").expect("уровень");
+        assert_eq!(hit.rule, "volume.level");
+        assert_eq!(hit.args["level"], serde_json::json!("50"));
+
+        let hit = matcher.recognize("громче").expect("шаг вверх");
+        assert_eq!(hit.rule, "volume.up");
+        assert_eq!(hit.args["delta"], serde_json::json!(10));
+    }
+
+    #[test]
+    fn the_builtin_dictionary_understands_a_timer() {
+        let matcher = Matcher::from_rules(RuleSet::builtin().expect("вшитый словарь"));
+        let hit = matcher
+            .recognize("Поставь таймер на 5 минут")
+            .expect("таймер на минуты");
+        assert_eq!(hit.rule, "timer.minutes");
+        assert_eq!(hit.tool.as_deref(), Some("timer.set"));
+        assert_eq!(hit.args["minutes"], serde_json::json!("5"));
+
+        let hit = matcher
+            .recognize("таймер на 30 секунд")
+            .expect("таймер на секунды");
+        assert_eq!(hit.rule, "timer.seconds");
+        assert_eq!(hit.args["seconds"], serde_json::json!("30"));
+    }
+
+    /// Правило, ссылающееся на инструмент, бесполезно, если инструмента нет:
+    /// матчер тогда молча уходит на модель. Этот тест держит словарь и
+    /// реестр инструментов вместе — но проверяется он там, где реестр виден
+    /// (`ixi-runtime`), а здесь фиксируется только форма ссылки.
+    #[test]
+    fn tool_rules_name_an_area_dot_action() {
+        let rules = RuleSet::builtin().expect("вшитый словарь");
+        let mut tools: Vec<String> = Vec::new();
+        for phrase in [
+            "выключи звук",
+            "громкость 50",
+            "поставь таймер на 5 минут",
+            "который час",
+        ] {
+            if let Some(hit) = rules.matches(phrase) {
+                if let Some(tool) = hit.tool {
+                    tools.push(tool);
+                }
+            }
+        }
+        assert!(!tools.is_empty(), "в словаре нет правил с инструментами");
+        for tool in tools {
+            assert!(tool.contains('.'), "имя инструмента без области: {tool}");
+        }
+    }
 }

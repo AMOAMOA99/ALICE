@@ -1,5 +1,4 @@
 import {
-  Blocks,
   Brain,
   GraduationCap,
   LayoutDashboard,
@@ -12,9 +11,6 @@ export type SectionId =
   | "home"
   | "chat"
   | "tasks"
-  | "mail"
-  | "calendar"
-  | "notes"
   | "memory"
   | "voice"
   | "vision"
@@ -36,16 +32,24 @@ export interface NavGroup {
   items: NavItem[];
 }
 
-// Левая панель: постоянные рабочие разделы. Память и обучение вынесены
-// отдельно, потому что это самостоятельные инструменты, а не карточки обзора.
+/**
+ * Рейл — пять пунктов, а не пятнадцать.
+ *
+ * Постоянно видны только те, куда возвращаются часто: сцена, диалог, память,
+ * обучение и настройки. Остальное (модели, голос, зрение, мониторинг,
+ * события, задачи, интеграции) открывается со сцены — по требованию, когда
+ * человек знает, зачем идёт.
+ *
+ * Почта, календарь и заметки убраны совсем: таких интеграций в продукте нет,
+ * а место под них занимало бы рельс, которого не должно быть.
+ */
 export const NAV_GROUPS: NavGroup[] = [
   {
-    title: "Обзор",
-    items: [{ id: "home", label: "Командный центр", icon: LayoutDashboard }],
-  },
-  {
     title: "Работа",
-    items: [{ id: "chat", label: "Диалог", icon: MessageSquare }],
+    items: [
+      { id: "home", label: "Сцена", icon: LayoutDashboard },
+      { id: "chat", label: "Диалог", icon: MessageSquare },
+    ],
   },
   {
     title: "Знание",
@@ -56,20 +60,14 @@ export const NAV_GROUPS: NavGroup[] = [
   },
   {
     title: "Приложение",
-    items: [
-      { id: "integrations", label: "Интеграции", icon: Blocks },
-      { id: "settings", label: "Настройки", icon: Settings },
-    ],
+    items: [{ id: "settings", label: "Настройки", icon: Settings }],
   },
 ];
 
 export const SECTION_TITLES: Record<SectionId, string> = {
-  home: "Командный центр",
+  home: "Сцена",
   chat: "Диалог",
   tasks: "Задачи",
-  mail: "Почта",
-  calendar: "Календарь",
-  notes: "Заметки",
   memory: "Память",
   voice: "Голос",
   vision: "Зрение",
@@ -82,12 +80,9 @@ export const SECTION_TITLES: Record<SectionId, string> = {
 };
 
 export const SECTION_SUBTITLES: Record<SectionId, string> = {
-  home: "Состояние IXI и текущая деятельность в реальном времени",
+  home: "Что IXI делает сейчас: реплики, действия и состояние",
   chat: "Запросы к ядру через существующий runtime",
   tasks: "Очередь задач ядра",
-  mail: "Внешняя интеграция",
-  calendar: "Внешняя интеграция",
-  notes: "Хранилище заметок",
   memory: "Долговременная память IXI",
   voice: "Синтез и распознавание речи",
   vision: "Машинное зрение и UI Automation",

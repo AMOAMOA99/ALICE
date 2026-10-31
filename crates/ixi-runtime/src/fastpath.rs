@@ -189,4 +189,25 @@ mod tests {
         let second = matcher() as *const Matcher;
         assert_eq!(first, second, "словарь не должен перечитываться");
     }
+
+    /// Правило, называющее несуществующий инструмент, молча уходит на модель:
+    /// выигрыш в задержке пропадает без ошибки в журнале. Здесь словарь и
+    /// реестр инструментов проверяются вместе — впервые это стало возможным,
+    /// когда у правил появились настоящие инструменты (громкость, таймер).
+    #[test]
+    fn every_tool_named_by_the_dictionary_exists() {
+        let rules = RuleSet::builtin().expect("вшитый словарь");
+        let bridge = crate::agent::build_tool_bridge_with(None).expect("мост инструментов");
+        let named = rules.tools();
+        assert!(
+            !named.is_empty(),
+            "в словаре нет правил с инструментами: проверять нечего"
+        );
+        for tool in named {
+            assert!(
+                bridge.contract(tool).is_some(),
+                "правило ссылается на инструмент {tool}, которого нет в реестре"
+            );
+        }
+    }
 }

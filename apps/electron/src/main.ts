@@ -311,8 +311,10 @@ function createWindow(): BrowserWindow {
   });
 
   // Диагностика: логи renderer'а (ошибки и console.log) в терминал оболочки.
-  window.webContents.on("console-message", (_event, _level, message, line, sourceId) => {
-    process.stdout.write(`[renderer:${line}] ${message}\n`);
+  // Electron 45 отдаёт сведения события объектом, а не позиционными
+  // аргументами; старый вид объявлен устаревшим и скоро исчезнет.
+  window.webContents.on("console-message", (details) => {
+    process.stdout.write(`[renderer:${details.lineNumber}] ${details.message}\n`);
   });
 
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
@@ -383,6 +385,7 @@ interface SmokeInfo {
   core?: unknown;
   denied?: string | null;
   walk?: { pages?: Array<{ name: string; nodes: number; error: string | null }>; failures?: string[] };
+  expected?: number;
   title?: string;
   url?: string;
 }
@@ -425,42 +428,48 @@ const SMOKE_SCRIPT = `(async () => {
     if (error) walk.failures.push(name + ": " + error);
     if (nodes < 2) walk.failures.push(name + ": пустая страница");
   };
+  const navItems = () => Array.from(document.querySelectorAll(".nav__item"));
+  // Кнопки, которые ведут дальше: ссылки сцены, строки состояния, панели.
+  const TARGETS =
+    ".stat--button, .unavailable--button, .panel__open, .scene__linkrow button, button.scene__row";
+  let expected = 0;
 
   if (bridge) {
-    for (const button of Array.from(document.querySelectorAll(".nav__item"))) {
-      const name = (button.textContent ?? "").trim() || "раздел";
-      button.click();
-      await visit(name);
-    }
-
-    const walkButtons = async (selector) => {
-      document.querySelector(".brand")?.click();
+    // Сколько переходов на каждом разделе — считаем заранее, чтобы потом
+    // проверить, что пройдены все, а не сколько-то.
+    const counts = [];
+    const names = [];
+    const nav = navItems();
+    for (let index = 0; index < nav.length; index += 1) {
+      nav[index].click();
       await sleep(500);
-      const total = document.querySelectorAll(selector).length;
-      for (let index = 0; index < total; index += 1) {
-        document.querySelector(".brand")?.click();
+      names.push((nav[index].textContent ?? "").trim() || "раздел " + (index + 1));
+      counts.push(document.querySelectorAll(TARGETS).length);
+    }
+    expected = names.length + counts.reduce((sum, value) => sum + value, 0);
+
+    for (let index = 0; index < names.length; index += 1) {
+      navItems()[index].click();
+      await sleep(400);
+      await visit(names[index]);
+      for (let k = 0; k < counts[index]; k += 1) {
+        navItems()[index].click();
         await sleep(400);
-        const target = document.querySelectorAll(selector)[index];
+        const target = document.querySelectorAll(TARGETS)[k];
         if (!target) {
-          walk.failures.push(selector + "[" + index + "]: кнопка исчезла");
+          walk.failures.push(names[index] + ": кнопка исчезла");
           continue;
         }
-        const name =
+        const label =
           (target.getAttribute("title") ||
             target.getAttribute("aria-label") ||
-            selector) +
-          " #" +
-          (index + 1);
+            (target.textContent ?? "").trim().slice(0, 40) ||
+            "элемент") + " #" + (k + 1);
         target.click();
-        await visit(name);
+        await visit(names[index] + " → " + label);
       }
-    };
-
-    await walkButtons(".stat--button");
-    await walkButtons(".unavailable--button");
-    await walkButtons(".panel__open");
-
-    document.querySelector(".brand")?.click();
+    }
+    navItems()[0]?.click();
     await sleep(400);
   }
 
@@ -470,6 +479,7 @@ const SMOKE_SCRIPT = `(async () => {
     core,
     denied,
     walk,
+    expected,
     title: document.title,
     url: location.href,
   };
@@ -542,17 +552,35 @@ async function boot(): Promise<void> {
           const walk = info?.walk;
           const pages = walk?.pages ?? [];
           const failures = walk?.failures ?? [];
+          const expected = Number(info?.expected ?? 0);
+          // Число страниц не задано константой: структура интерфейса меняется,
+          // а проверка должна требовать, чтобы пройдены все разделы и все
+          // найденные на них переходы.
           const walkOk =
-            pages.length >= 18 &&
+            expected > 0 &&
+            pages.length >= expected &&
             failures.length === 0 &&
             pages.every((page) => page.nodes > 1 && page.error === null);
           const ok =
             rootNodes > 0 && Boolean(info?.bridge) && coreOk && deniedOk && walkOk;
+          const why = failures.length
+            ? failures.join("; ")
+            : [
+                rootNodes > 0 ? "" : "React не смонтирован",
+                info?.bridge ? "" : "мост недоступен",
+                pages.length < expected
+                  ? "страниц " + pages.length + " из " + expected
+                  : "",
+                coreOk ? "" : "ядро не отвечает",
+                deniedOk ? "" : "опасная команда не отклонена",
+              ]
+                .filter(Boolean)
+                .join("; ");
           finishSmoke(
             ok,
             ok
               ? "окно загружено, мост, IPC и все страницы проверены"
-              : "окно загружено, но проверка моста или страниц не прошла",
+              : "окно загружено, но проверка не прошла: " + why,
             info,
           );
         })

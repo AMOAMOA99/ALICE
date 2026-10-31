@@ -128,7 +128,6 @@ impl WindowService for Win32WindowService {
 /// Громкость через Windows Core Audio.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Win32AudioService;
-
 impl AudioService for Win32AudioService {
     fn state(&self) -> Result<VolumeState> {
         let (level, muted) = win32::volume_state()?;
@@ -148,6 +147,13 @@ impl AudioService for Win32AudioService {
         win32::set_volume_muted(muted)?;
         self.state()
     }
+}
+
+/// Короткий системный сигнал (звонок таймера).
+///
+/// Тонкая обёртка над Win32: логики здесь нет, только перевод ошибки.
+pub fn alarm() -> Result<()> {
+    win32::alarm_sound()
 }
 
 /// Захват звука с микрофона через winmm (Шаг 12.4).

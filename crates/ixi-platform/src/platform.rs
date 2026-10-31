@@ -129,6 +129,29 @@ pub fn local_date_label() -> Option<String> {
     None
 }
 
+/// Короткий системный сигнал — так звенит таймер.
+///
+/// Один звук схемы Windows, без файла и без своего аудиопотока: сигнал должен
+/// работать и тогда, когда модель и синтез речи молчат. На Linux — звонок
+/// терминала: другой звук там обещать нельзя.
+///
+/// # Errors
+/// [`PlatformError`], если система звук не приняла.
+#[cfg(windows)]
+pub fn alarm_sound() -> Result<()> {
+    crate::windows::alarm()
+}
+
+/// Короткий системный сигнал.
+#[cfg(not(windows))]
+pub fn alarm_sound() -> Result<()> {
+    use std::io::Write;
+    let mut out = std::io::stdout();
+    out.write_all(b"\x07")
+        .and_then(|()| out.flush())
+        .map_err(|error| PlatformError::unavailable("сигнал терминала", error.to_string()))
+}
+
 /// Состояние одного контракта на текущей платформе.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ContractStatus {

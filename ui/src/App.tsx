@@ -20,12 +20,9 @@ import { MonitoringPage } from "./pages/MonitoringPage";
 import { EventsPage } from "./pages/EventsPage";
 import { MemoryPage } from "./pages/MemoryPage";
 import {
-  CalendarPage,
   IntegrationsPage,
   LearningPage,
-  MailPage,
   ModelsPage,
-  NotesPage,
   SettingsPage,
   VisionPage,
   VoicePage,
@@ -74,7 +71,6 @@ export function App() {
             state={state}
             stateError={system.error}
             telemetry={telemetry.data}
-            telemetryError={telemetry.error}
             events={events.data ?? []}
             tasks={tasks.data}
             chat={chat}
@@ -120,12 +116,6 @@ export function App() {
             onPreferencesReset={ui.reset}
           />
         );
-      case "mail":
-        return <MailPage />;
-      case "calendar":
-        return <CalendarPage />;
-      case "notes":
-        return <NotesPage />;
     }
   }, [
     section,

@@ -928,10 +928,14 @@ impl MemoryDb {
         if table.is_none() {
             return Ok(0);
         }
+        // COALESCE обязателен: на пустой таблице `MAX(version)` даёт NULL,
+        // а читать его как `i64` нельзя — SQLite вернёт ошибку типа.
         let v: Option<i64> = conn
-            .query_row("SELECT MAX(version) FROM schema_migrations", [], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+                [],
+                |row| row.get(0),
+            )
             .optional()?;
         Ok(v.unwrap_or(0))
     }
@@ -984,9 +988,11 @@ impl MemoryDb {
 
     fn schema_version_locked(&self, conn: &Connection) -> Result<i64, DbError> {
         let v: Option<i64> = conn
-            .query_row("SELECT MAX(version) FROM schema_migrations", [], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+                [],
+                |row| row.get(0),
+            )
             .optional()?;
         Ok(v.unwrap_or(0))
     }
@@ -1279,6 +1285,25 @@ mod tests {
                 .unwrap();
             assert_eq!(exists, Some(1), "таблица домена {name} существует");
         }
+    }
+
+    #[test]
+    fn an_empty_migration_table_is_not_an_error() {
+        // База, у которой таблица миграций создана, но ни одна миграция не
+        // применена: `MAX(version)` на такой таблице даёт NULL. Читать его
+        // как число нельзя — SQLite вернёт ошибку типа, и база не откроется.
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("memory.sqlite");
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE schema_migrations (\
+                     version INTEGER PRIMARY KEY, applied_at_ms INTEGER NOT NULL);",
+            )
+            .unwrap();
+        }
+        let db = MemoryDb::open(&path).unwrap();
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
     }
 
     #[test]

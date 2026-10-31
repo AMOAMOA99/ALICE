@@ -23,7 +23,8 @@ app.open (запустить программу по имени: chrome, notepad
 url.open (открыть ссылку), web.search (найти страницы по запросу: заголовок, адрес и выдержка каждой), \
 web.read (прочитать страницу по ссылке: адрес, заголовок и текст), \
 file.find (найти файл), doc.read (прочитать документ по пути), \
-note.create (записать заметку), volume.set (изменить громкость; подсистема может честно отказать). \
+note.create (записать заметку), volume.set (изменить громкость: level — проценты, delta — шаг, muted — без звука), \
+timer.set (поставить таймер на minutes или seconds; сигнал прозвенит, когда срок выйдет). \
 Экран и управление: window.list (список открытых окон: строка «впереди всех: id | заголовок», затем строки «id | заголовок»), \
 window.focus (поднять окно по части заголовка или по 'id' и развернуть во весь экран), \
 screen.see (посмотреть, что сейчас на экране: распознанный текст и окна; 'window' — только одно окно, 'region' — область), \
@@ -112,6 +113,71 @@ impl ixi_tools::base::AppLauncher for PlatformAppLauncher {
     }
 }
 
+/// Громкость через платформенную подсистему звука.
+///
+/// Инструмент `volume.set` объявляет трейт, а не зовёт Win32 напрямую:
+/// граница слоёв запрещает инструментам зависеть от платформы. Здесь трейт
+/// получает настоящую реализацию — Core Audio на Windows, `wpctl`/`pactl` на
+/// Linux. Если подсистемы нет, вызов вернёт ошибку, и инструмент честно
+/// ответит «громкость не изменилась».
+struct PlatformVolume;
+
+impl ixi_tools::base::VolumeController for PlatformVolume {
+    fn state(&self) -> Result<ixi_tools::base::Volume, String> {
+        platform_audio(|audio| audio.state())
+    }
+
+    fn set_percent(&self, percent: f32) -> Result<ixi_tools::base::Volume, String> {
+        platform_audio(|audio| audio.set_percent(percent))
+    }
+
+    fn set_muted(&self, muted: bool) -> Result<ixi_tools::base::Volume, String> {
+        platform_audio(|audio| audio.set_muted(muted))
+    }
+}
+
+/// Один заход в подсистему звука: поднять платформу, позвать, перевести ответ.
+///
+/// Перевод здесь, а не `impl From`: оба типа чужие для этого крейта, и правило
+/// сироты не даст объявить преобразование между ними.
+fn platform_audio(
+    call: impl FnOnce(
+        &dyn ixi_platform::AudioService,
+    ) -> ixi_platform::Result<ixi_platform::VolumeState>,
+) -> Result<ixi_tools::base::Volume, String> {
+    let platform = ixi_platform::Platform::current().map_err(|error| error.to_string())?;
+    let state = call(platform.audio()).map_err(|error| error.to_string())?;
+    Ok(ixi_tools::base::Volume {
+        percent: state.percent,
+        muted: state.muted,
+    })
+}
+
+/// Сигнал таймера: системный звук.
+///
+/// Голосом таймер не говорит намеренно: синтез речи живёт в оболочке, а
+/// таймер обязан звенеть и в CLI, и в быстром пути матчера. Звук схемы
+/// Windows есть всегда — в отличие от загруженной модели синтеза.
+struct PlatformAlarm;
+
+impl ixi_tools::base::Alarm for PlatformAlarm {
+    fn ring(&self, label: &str) {
+        if label.is_empty() {
+            tracing::info!("таймер сработал");
+        } else {
+            tracing::info!(label, "таймер сработал");
+        }
+        if let Err(error) = ixi_platform::alarm_sound() {
+            tracing::warn!(%error, "сигнал таймера не прозвучал");
+        }
+    }
+}
+
+/// Назначить сигнал таймера. Повторный вызов ничего не меняет.
+fn install_alarm() {
+    ixi_tools::base::set_alarm(Arc::new(PlatformAlarm));
+}
+
 /// Собрать инструменты, доступные ассистенту.
 ///
 /// Кроме базовых инструментов ядра выдаются инструменты зрения и управления
@@ -130,6 +196,9 @@ pub fn build_tool_bridge() -> Result<ixi_ai::tools::ToolBridge, String> {
 pub fn build_tool_bridge_with(
     confirmer: Option<Arc<dyn ixi_ai::tools::Confirmer>>,
 ) -> Result<ixi_ai::tools::ToolBridge, String> {
+    // Сигнал таймера назначается здесь, а не в `Runtime::new`: быстрый путь
+    // матчера собирает мост этой же функцией, и таймер обязан звенеть и там.
+    install_alarm();
     let mut bridge = ixi_ai::tools::ToolBridge::new(granted_permissions());
     let confirmer = confirmer.or_else(|| {
         Some(Arc::new(ixi_ai::tools::GrantedAutoApprove) as Arc<dyn ixi_ai::tools::Confirmer>)
@@ -137,10 +206,11 @@ pub fn build_tool_bridge_with(
     if let Some(confirmer) = confirmer {
         bridge = bridge.with_confirmer(confirmer);
     }
-    let base = ixi_tools::base_contracted_tools_with_app_launcher(
+    let base = ixi_tools::base_contracted_tools_with(
         vec![std::env::temp_dir()],
         std::env::temp_dir(),
         Some(Arc::new(PlatformAppLauncher)),
+        Some(Arc::new(PlatformVolume)),
     );
     for tool in base {
         bridge

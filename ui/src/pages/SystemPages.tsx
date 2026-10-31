@@ -71,7 +71,7 @@ import type {
   ExperienceSummary,
 } from "../lib/types";
 import { Panel, StatusPill } from "../components/Panel";
-import { UnavailablePage } from "../components/UnavailableCard";
+import { UnavailableCard } from "../components/UnavailableCard";
 import type { UiPreferences } from "../lib/preferences";
 
 const LANGUAGE_LABEL: Record<string, string> = {
@@ -771,10 +771,32 @@ export function IntegrationsPage({ state }: { state: SystemState | null }) {
           </div>
         )}
       </Panel>
-      <p className="note">
-        Почта, календарь и заметки появятся здесь только после реальной
-        реализации в ядре — без демонстрационных записей.
-      </p>
+      <Panel
+        title="Ещё не подключено"
+        icon={<CalendarDays size={16} />}
+      >
+        <div className="connection__grid">
+          <UnavailableCard
+            title="Почта"
+            note="Интеграции с почтовым сервисом в ядре нет."
+            icon={<Mail size={20} />}
+          />
+          <UnavailableCard
+            title="Календарь"
+            note="Календарь-провайдера в ядре нет."
+            icon={<CalendarDays size={20} />}
+          />
+          <UnavailableCard
+            title="Заметки"
+            note="Отдельного хранилища заметок нет."
+            icon={<NotebookPen size={20} />}
+          />
+        </div>
+        <p className="note">
+          Эти разделы появятся здесь после реальной реализации в ядре — без
+          демонстрационных записей и без места в навигации.
+        </p>
+      </Panel>
     </div>
   );
 }
@@ -2969,38 +2991,6 @@ function KnowledgePanel() {
         <p className="note">Читаю граф…</p>
       ) : null}
     </Panel>
-  );
-}
-
-export function MailPage() {  return (
-    <UnavailablePage
-      icon={<Mail size={28} />}
-      title="Почта не подключена"
-      note="В ядре нет интеграции с почтовым сервисом."
-      detail="Раздел включится после реализации OAuth-подключения, чтения писем и подтверждений отправки. До этого интерфейс не будет показывать демонстрационные письма."
-    />
-  );
-}
-
-export function CalendarPage() {
-  return (
-    <UnavailablePage
-      icon={<CalendarDays size={28} />}
-      title="Календарь не подключён"
-      note="Событий и расписания в ядре нет."
-      detail="Календарь-провайдер, синхронизация и напоминания требуют отдельной интеграции. Пока панель остаётся честно пустой."
-    />
-  );
-}
-
-export function NotesPage() {
-  return (
-    <UnavailablePage
-      icon={<NotebookPen size={28} />}
-      title="Заметки не подключены"
-      note="Отдельного хранилища заметок нет."
-      detail="Заметки нельзя подменять памятью IXI без модели доменов и прав. Решение будет принято отдельно, без второй базы данных."
-    />
   );
 }
 

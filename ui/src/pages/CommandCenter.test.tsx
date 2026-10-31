@@ -46,7 +46,6 @@ function renderCenter(onNavigate: (section: SectionId) => void = () => {}) {
       state={null}
       stateError="Оболочка Electron не запущена: ядро IXI недоступно"
       telemetry={null}
-      telemetryError="нет снимка"
       events={[]}
       tasks={null}
       chat={chat}
@@ -70,41 +69,41 @@ describe("CommandCenter", () => {
   );
 
   it(
-    "renders honest unavailable cards for missing integrations",
+    "keeps the scene: a thread and an input on one screen",
     () => {
       renderCenter();
-      expect(screen.getAllByText("Не подключено").length).toBeGreaterThanOrEqual(4);
-      expect(screen.getByText("Почта")).toBeTruthy();
-      expect(screen.getByText("Календарь")).toBeTruthy();
-      expect(screen.getByText("Заметки")).toBeTruthy();
-      expect(screen.getAllByText("Обучение").length).toBeGreaterThanOrEqual(1);
+      expect(screen.getByRole("log", { name: "Нить диалога" })).toBeTruthy();
+      expect(screen.getByLabelText("Команда IXI")).toBeTruthy();
+      expect(screen.getByRole("complementary", { name: "Состояние" })).toBeTruthy();
     },
     TEST_TIMEOUT,
   );
 
   it(
-    "does not draw task or telemetry data when the core is absent",
+    "does not keep place for integrations that do not exist",
     () => {
       renderCenter();
-      expect(screen.getByText("Очередь пуста")).toBeTruthy();
-      expect(screen.getByText("Телеметрия недоступна")).toBeTruthy();
+      expect(screen.queryByText("Почта")).toBeNull();
+      expect(screen.queryByText("Календарь")).toBeNull();
+      expect(screen.queryByText("Заметки")).toBeNull();
     },
     TEST_TIMEOUT,
   );
 
   it(
-    "opens an expanded section when a command-center panel is clicked",
+    "does not invent counters when the core is absent",
     () => {
-      const onNavigate = vi.fn();
-      renderCenter(onNavigate);
-      fireEvent.click(screen.getByText("Память IXI"));
-      expect(onNavigate).toHaveBeenCalledWith("memory");
+      renderCenter();
+      // Очередь без ядра — это «0 задач», а не «планировщик ничего не делает»:
+      // значение приходит из снимка, а при отсутствии снимка честно «—».
+      expect(screen.getByText("0 задач")).toBeTruthy();
+      expect(screen.getByText("планировщик свободен")).toBeTruthy();
     },
     TEST_TIMEOUT,
   );
 
   it(
-    "opens a section from a hero tile",
+    "opens a section from the state column",
     () => {
       const onNavigate = vi.fn();
       renderCenter(onNavigate);
@@ -115,13 +114,12 @@ describe("CommandCenter", () => {
   );
 
   it(
-    "does not navigate when an inner button is clicked",
+    "opens a rare section from the scene links",
     () => {
       const onNavigate = vi.fn();
       renderCenter(onNavigate);
-      fireEvent.click(screen.getByText("Открыть память"));
-      expect(onNavigate).toHaveBeenCalledTimes(1);
-      expect(onNavigate).toHaveBeenCalledWith("memory");
+      fireEvent.click(screen.getByText("Интеграции"));
+      expect(onNavigate).toHaveBeenCalledWith("integrations");
     },
     TEST_TIMEOUT,
   );

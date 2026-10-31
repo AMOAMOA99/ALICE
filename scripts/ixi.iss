@@ -1,11 +1,12 @@
 ﻿; IXI — установщик (Inno Setup 6)
-; Собирается после `cargo build --release` и чистки проекта.
+; Собирается после `scripts/package_electron.ps1`: тот кладёт оболочку,
+; интерфейс и ядро в `dist\IXI`, а этот скрипт ставит их пользователю.
 ; Пользовательская установка, без обязательных прав администратора.
 
 #define AppName "IXI"
 #define AppVersion "0.12.0"
 #define AppPublisher "IXI project"
-#define AppExe "ixi-ui.exe"
+#define AppExe "IXI.exe"
 
 [Setup]
 AppId={{A11CE000-0000-4000-8000-000000000001}
@@ -37,7 +38,8 @@ Name: "desktopicon"; Description: "Создать ярлык на рабочем
 Name: "aimodels"; Description: "Скачать компоненты ИИ (модель, распознавание и синтез речи, OCR) — около 4 ГБ"; GroupDescription: "Компоненты ИИ:"
 
 [Files]
-Source: "..\target\release\ixi-ui.exe"; DestDir: "{app}"; Flags: ignoreversion
+; Собранное приложение: Electron, оболочка, интерфейс и ядро внутри.
+Source: "..\dist\IXI\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\target\release\ixi-cli.exe"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion isreadme
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
