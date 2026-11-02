@@ -9,6 +9,7 @@
 
 pub mod admin;
 pub mod bench;
+pub mod browser_tools;
 pub mod dev;
 pub mod development;
 pub mod experience;
@@ -26,6 +27,10 @@ pub mod web_tools;
 
 pub use admin::{Admin, Installer, Package, ServiceState};
 pub use bench::{run_uia_benchmark, verdict_uia, GroundTruthUia, GroundingReport, Verdict};
+pub use browser_tools::{
+    browser_contracted_tools, BrowserClickTool, BrowserOpenTool, BrowserSearchTool,
+    BrowserStateTool,
+};
 pub use dev::{DevAgent, DevCommand, DevOutcome};
 pub use development::{DevelopmentManager, PreparedChange, Proposal, Signal};
 pub use experience::{recall, remember, Experience, EXPERIENCE_SCHEMA};

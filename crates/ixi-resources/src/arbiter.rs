@@ -1021,7 +1021,7 @@ mod tests {
             .expect("VRAM достаточно");
         let loaded = arbiter
             .acquire(&LeaseRequest::new(
-                "llm:qwen3-4b",
+                "llm:qwen3-4b-abliterated-q4",
                 Priority::Interactive,
                 3 * GIB,
             ))
@@ -1040,7 +1040,7 @@ mod tests {
         assert_eq!(tts.state.as_str(), "warming");
 
         let llm = &snapshot.holders[1];
-        assert_eq!(llm.owner, "llm:qwen3-4b");
+        assert_eq!(llm.owner, "llm:qwen3-4b-abliterated-q4");
         assert_eq!(llm.priority, Priority::Interactive);
         assert_eq!(llm.state, ComponentState::Loaded);
         assert_eq!(llm.vram_bytes, 3 * GIB);

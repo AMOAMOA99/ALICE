@@ -470,7 +470,7 @@ checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 
 [[package]]
 name = "ixi-ai"
-version = "0.12.0"
+version = "1.0.0"
 dependencies = [
  "ixi-core",
  "ixi-fault",
@@ -491,7 +491,7 @@ dependencies = [
 
 [[package]]
 name = "ixi-autonomy"
-version = "0.12.0"
+version = "1.0.0"
 dependencies = [
  "ixi-core",
  "ixi-memory",
@@ -509,7 +509,7 @@ dependencies = [
 
 [[package]]
 name = "ixi-cli"
-version = "0.12.0"
+version = "1.0.0"
 dependencies = [
  "async-trait",
  "ixi-core",
@@ -524,7 +524,7 @@ dependencies = [
 
 [[package]]
 name = "ixi-contract"
-version = "0.12.0"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -532,7 +532,7 @@ dependencies = [
 
 [[package]]
 name = "ixi-core"
-version = "0.12.0"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -548,8 +548,9 @@ dependencies = [
 
 [[package]]
 name = "ixi-core-daemon"
-version = "0.12.0"
+version = "1.0.0"
 dependencies = [
+ "ixi-contract",
  "ixi-core",
  "ixi-desktop-core",
  "serde_json",
@@ -559,7 +560,7 @@ dependencies = [
 
 [[package]]
 name = "ixi-desktop-core"
-version = "0.12.0"
+version = "1.0.0"
 dependencies = [
  "base64",
  "ixi-ai",
@@ -579,13 +580,14 @@ dependencies = [
  "ixi-voice",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "tokio",
 ]
 
 [[package]]
 name = "ixi-events"
-version = "0.12.0"
+version = "1.0.0"
 dependencies = [
  "rusqlite",
  "serde",
@@ -597,7 +599,7 @@ dependencies = [
 
 [[package]]
 name = "ixi-fault"
-version = "0.12.0"
+version = "1.0.0"
 dependencies = [
  "ixi-core",
  "thiserror 1.0.69",
@@ -608,7 +610,7 @@ dependencies = [
 
 [[package]]
 name = "ixi-intent"
-version = "0.12.0"
+version = "1.0.0"
 dependencies = [
  "ixi-tasks",
  "thiserror 1.0.69",
@@ -618,14 +620,14 @@ dependencies = [
 
 [[package]]
 name = "ixi-learning"
-version = "0.12.0"
+version = "1.0.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "ixi-matcher"
-version = "0.12.0"
+version = "1.0.0"
 dependencies = [
  "ixi-platform",
  "ixi-security",
@@ -639,14 +641,16 @@ dependencies = [
 
 [[package]]
 name = "ixi-memory"
-version = "0.12.0"
+version = "1.0.0"
 dependencies = [
  "ixi-core",
  "ixi-learning",
  "ixi-platform",
+ "regex",
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2",
  "sysinfo 0.33.1",
  "tempfile",
  "thiserror 1.0.69",
@@ -656,7 +660,7 @@ dependencies = [
 
 [[package]]
 name = "ixi-modules"
-version = "0.12.0"
+version = "1.0.0"
 dependencies = [
  "async-trait",
  "tempfile",
@@ -667,7 +671,7 @@ dependencies = [
 
 [[package]]
 name = "ixi-platform"
-version = "0.12.0"
+version = "1.0.0"
 dependencies = [
  "base64",
  "ring",
@@ -684,7 +688,7 @@ dependencies = [
 
 [[package]]
 name = "ixi-plugins"
-version = "0.12.0"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -696,7 +700,7 @@ dependencies = [
 
 [[package]]
 name = "ixi-resources"
-version = "0.12.0"
+version = "1.0.0"
 dependencies = [
  "ixi-core",
  "sysinfo 0.33.1",
@@ -708,7 +712,7 @@ dependencies = [
 
 [[package]]
 name = "ixi-runtime"
-version = "0.12.0"
+version = "1.0.0"
 dependencies = [
  "ixi-ai",
  "ixi-autonomy",
@@ -730,7 +734,7 @@ dependencies = [
 
 [[package]]
 name = "ixi-security"
-version = "0.12.0"
+version = "1.0.0"
 dependencies = [
  "ixi-tasks",
  "serde",
@@ -740,11 +744,11 @@ dependencies = [
 
 [[package]]
 name = "ixi-services"
-version = "0.12.0"
+version = "1.0.0"
 
 [[package]]
 name = "ixi-tasks"
-version = "0.12.0"
+version = "1.0.0"
 dependencies = [
  "ixi-core",
  "thiserror 1.0.69",
@@ -756,7 +760,7 @@ dependencies = [
 
 [[package]]
 name = "ixi-telemetry"
-version = "0.12.0"
+version = "1.0.0"
 dependencies = [
  "ixi-memory",
  "ixi-platform",
@@ -765,7 +769,7 @@ dependencies = [
 
 [[package]]
 name = "ixi-tools"
-version = "0.12.0"
+version = "1.0.0"
 dependencies = [
  "ixi-core",
  "ixi-security",
@@ -781,7 +785,7 @@ dependencies = [
 
 [[package]]
 name = "ixi-voice"
-version = "0.12.0"
+version = "1.0.0"
 dependencies = [
  "ixi-core",
  "ixi-platform",

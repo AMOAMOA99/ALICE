@@ -23,14 +23,10 @@ use crate::traits::ScreenCapture;
 pub fn encode_png(capture: &ScreenCapture) -> Result<Vec<u8>> {
     capture.validate()?;
     let failed = |what: &str, error: windows::core::Error| {
-        PlatformError::unavailable(
-            what,
-            format!("кодирование PNG не удалось: {error}"),
-        )
+        PlatformError::unavailable(what, format!("кодирование PNG не удалось: {error}"))
     };
 
-    let stream =
-        InMemoryRandomAccessStream::new().map_err(|error| failed("поток", error))?;
+    let stream = InMemoryRandomAccessStream::new().map_err(|error| failed("поток", error))?;
     let encoder = BitmapEncoder::CreateAsync(
         BitmapEncoder::PngEncoderId().map_err(|error| failed("кодировщик PNG", error))?,
         &stream,
@@ -114,6 +110,9 @@ mod tests {
         let mut capture = synthetic(64, 32);
         capture.pixels.truncate(10);
         let error = encode_png(&capture).expect_err("рассогласованный снимок");
-        assert!(matches!(error, PlatformError::InvalidArgument(_)), "{error:?}");
+        assert!(
+            matches!(error, PlatformError::InvalidArgument(_)),
+            "{error:?}"
+        );
     }
 }

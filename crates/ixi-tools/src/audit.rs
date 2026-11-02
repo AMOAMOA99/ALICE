@@ -41,7 +41,7 @@ pub struct AuditRecord {
     pub action: String,
     /// Итоговый статус Result-модели.
     pub status: OperationStatus,
-    /// Было ли пользовательское подтверждение (при Medium/High риске).
+    /// Было ли пользовательское подтверждение (для опасного High-риска).
     pub user_confirmed: bool,
     /// Причина отказа или особого исхода (без секретов).
     pub reason: Option<String>,

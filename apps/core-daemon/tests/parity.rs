@@ -1,4 +1,4 @@
-//! Паритет команд: каждая из 75 команд доступна через процесс ядра.
+//! Паритет команд: каждая из 154 команд доступна через процесс ядра.
 //!
 //! Тест поднимает настоящий `ixi-core-daemon` с изолированным `LOCALAPPDATA`
 //! и проверяет JSON-контракт: те же имена, те же аргументы `camelCase`, те же
@@ -130,10 +130,23 @@ fn array_len(value: &Value) -> usize {
 fn every_command_answers_over_json_rpc() {
     let mut daemon = Daemon::start();
 
-    // Служебный статус: ровно 75 команд.
+    // Служебный статус: совпадает с реестром контракта (154 команды).
     let status = daemon.ok("core_status", json!({}));
     assert_eq!(status["state"], "ready");
-    assert_eq!(array_len(&status["commands"]), 75);
+    assert_eq!(
+        array_len(&status["commands"]),
+        ixi_contract::COMMAND_NAMES.len()
+    );
+    let exposed = status["commands"]
+        .as_array()
+        .expect("команды ядра — массив")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect::<std::collections::HashSet<_>>();
+    assert_eq!(exposed.len(), ixi_contract::COMMAND_NAMES.len());
+    for name in ixi_contract::COMMAND_NAMES {
+        assert!(exposed.contains(name), "ядро не объявило команду {name}");
+    }
     assert_eq!(status["version"], env!("CARGO_PKG_VERSION"));
 
     // Снимки и журналы.
@@ -466,6 +479,246 @@ fn memory_commands_round_trip_on_isolated_storage() {
         )),
         0
     );
+}
+
+#[test]
+fn local_features_round_trip_and_unsupported_integrations_fail_closed() {
+    let mut daemon = Daemon::start();
+
+    // Личная история остаётся opt-in и поддерживает сохранённые настройки.
+    let history = daemon.ok("memory_history_status", json!({}));
+    assert_eq!(history["enabled"], false);
+    let enabled = daemon.ok("memory_history_settings", json!({ "enabled": true }));
+    assert_eq!(enabled["enabled"], true);
+    assert_eq!(
+        daemon.ok("memory_history_retention", json!({ "days": 90 })),
+        json!(0)
+    );
+    assert!(daemon
+        .ok("memory_history_search", json!({ "query": "not-found" }))
+        .is_array());
+    assert_eq!(
+        daemon.ok("memory_history_settings", json!({ "enabled": false }))["count"],
+        0
+    );
+
+    // Личный граф хранит только явно подтверждённые связи и provenance.
+    let remembered_fact = daemon.ok(
+        "memory_graph_remember",
+        json!({
+            "subject": "Parity User",
+            "predicate": "prefers",
+            "object": "local tests",
+        }),
+    );
+    assert_eq!(remembered_fact["provenance"], "explicit-user");
+    let relation_id = remembered_fact["relationId"].as_i64().expect("id связи");
+    let personal_graph = daemon.ok("memory_graph_query", json!({ "subject": "Parity User" }));
+    assert_eq!(array_len(&personal_graph["facts"]), 1);
+    assert_eq!(personal_graph["facts"][0]["predicate"], "prefers");
+    assert_eq!(personal_graph["facts"][0]["objectValue"], "local tests");
+    assert_eq!(
+        daemon.ok(
+            "memory_graph_alias",
+            json!({ "canonicalName": "Parity User", "alias": "Test User" }),
+        ),
+        json!(true)
+    );
+    assert_eq!(
+        daemon.ok("memory_graph_forget", json!({ "relationId": relation_id }),),
+        json!(true)
+    );
+
+    // Wiki создаёт только явные страницы; ссылки не превращаются в заглушки.
+    let page = daemon.ok(
+        "memory_wiki_save",
+        json!({
+            "title": "Parity Notes",
+            "body": "Локальная страница [[missing-target]].",
+            "source": "parity-test",
+        }),
+    );
+    let slug = page["slug"].as_str().expect("slug страницы").to_string();
+    assert_eq!(page["source"], "parity-test");
+    assert_eq!(
+        array_len(&daemon.ok("memory_wiki_search", json!({ "query": "Parity" }))),
+        1
+    );
+    assert_eq!(
+        daemon.ok("memory_wiki_page", json!({ "slug": slug }))["backlinks"],
+        json!([])
+    );
+    assert_eq!(
+        daemon.ok("memory_wiki_delete", json!({ "slug": slug })),
+        json!(true)
+    );
+    assert_eq!(
+        array_len(&daemon.ok("memory_wiki_search", json!({ "query": "Parity" }))),
+        0
+    );
+
+    // Clipboard privacy settings persist. Keep background polling disabled in
+    // parity tests so they never read the developer's real system clipboard.
+    let clipboard = daemon.ok("clipboard_history_status", json!({}));
+    assert_eq!(clipboard["enabled"], false);
+    assert_eq!(
+        daemon.ok(
+            "clipboard_history_settings",
+            json!({
+                "enabled": true, "retentionDays": 14, "maxItems": 100,
+            })
+        )["maxItems"],
+        100
+    );
+    assert_eq!(
+        daemon.ok("clipboard_history_auto_status", json!({}))["enabled"],
+        false
+    );
+    assert_eq!(
+        daemon.ok(
+            "clipboard_history_auto_capture",
+            json!({ "enabled": false })
+        )["enabled"],
+        false
+    );
+    assert!(daemon
+        .ok("clipboard_history_search", json!({ "query": "not-found" }))
+        .is_array());
+    assert_eq!(
+        daemon.ok("clipboard_history_settings", json!({ "enabled": false }))["enabled"],
+        false
+    );
+
+    // Макросы сохраняются выключенными, а неподключённый исполнитель не
+    // разрешает ни включение, ни исполнение.
+    let user_macro = daemon.ok(
+        "macro_save",
+        json!({
+            "name": "safe draft",
+            "stepsJson": "[{\"tool\":\"memory.search\",\"args\":{\"query\":\"notes\"}}]",
+        }),
+    );
+    assert_eq!(user_macro["enabled"], false);
+    assert_eq!(
+        daemon.ok("macro_preview", json!({ "id": user_macro["id"] }))["executable"],
+        false
+    );
+    assert!(daemon
+        .err(
+            "macro_set_enabled",
+            json!({ "id": user_macro["id"], "enabled": true })
+        )
+        .contains("нельзя включать"));
+    assert!(daemon
+        .err(
+            "macro_run",
+            json!({ "id": user_macro["id"], "confirm": true })
+        )
+        .contains("выключен"));
+
+    // Одноразовые уведомления и черновики интеграций хранятся локально; сеть
+    // не включается от сохранения endpoint.
+    let schedule_time = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("системное время после Unix epoch")
+        .as_millis() as i64
+        + 60_000;
+    let unsupported_power = daemon.err(
+        "power_schedule_add",
+        json!({ "action": "sleep", "atMs": schedule_time }),
+    );
+    assert!(
+        unsupported_power.contains("не поддержано"),
+        "{unsupported_power}"
+    );
+    let unknown_power = daemon.err(
+        "power_schedule_add",
+        json!({ "action": "shutdown", "atMs": schedule_time }),
+    );
+    assert!(
+        unknown_power.contains("sleep и hibernate"),
+        "{unknown_power}"
+    );
+    assert!(daemon.ok("power_schedule_list", json!({})).is_array());
+    assert!(daemon
+        .err("power_schedule_remove", json!({ "id": 1 }))
+        .contains("удалять нечего"));
+
+    let stale_power = daemon.ok("power_schedule_list", json!({}));
+    assert!(stale_power.as_array().is_some_and(Vec::is_empty));
+
+    let reminder_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("системное время после Unix epoch")
+        .as_millis() as i64
+        + 900;
+    let reminder_id = daemon.ok(
+        "evolution_schedule",
+        json!({
+            "name": "Parity notification",
+            "specification": serde_json::json!({
+                "trigger": { "kind": "at", "atMs": reminder_at },
+                "action": { "kind": "notify", "args": { "message": "Parity reminder delivered" } },
+            }).to_string(),
+        }),
+    );
+    assert_eq!(
+        daemon.ok(
+            "evolution_schedule_set",
+            json!({ "id": reminder_id, "enabled": true })
+        ),
+        json!(true)
+    );
+    let mut delivered = false;
+    for _ in 0..50 {
+        let events = daemon.ok("events", json!({ "limit": 256 }));
+        delivered = events.as_array().is_some_and(|items| {
+            items.iter().any(|event| {
+                event["kind"] == "schedule_notification"
+                    && event["message"]
+                        .as_str()
+                        .is_some_and(|message| message.contains("Parity reminder delivered"))
+            })
+        });
+        if delivered {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(
+        delivered,
+        "одноразовое уведомление должно попасть в event feed ядра"
+    );
+    assert!(daemon
+        .err(
+            "integration_configure",
+            json!({
+                "kind": "caldav", "endpoint": "https://example.invalid", "enabled": true,
+            })
+        )
+        .contains("не реализованы"));
+    let integration_id = daemon.ok(
+        "integration_configure",
+        json!({
+            "kind": "caldav", "endpoint": "https://example.invalid", "enabled": false,
+        }),
+    );
+    assert_eq!(
+        daemon.ok("integration_remove", json!({ "id": integration_id })),
+        json!(true)
+    );
+    assert!(daemon
+        .err("calendar_events", json!({ "fromMs": 100, "toMs": 100 }))
+        .contains("fromMs < toMs"));
+
+    let temperature = daemon.ok("system_temperature", json!({}));
+    assert!(temperature["available"].is_boolean());
+    assert!(temperature["sensors"].is_array());
+    if temperature["available"] == true {
+        assert!(!temperature["sensors"].as_array().unwrap().is_empty());
+        assert!(temperature["sensors"][0]["celsius"].is_number());
+        assert!(temperature["sensors"][0]["source"].is_string());
+    }
 }
 
 #[test]

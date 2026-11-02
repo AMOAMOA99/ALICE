@@ -1,7 +1,7 @@
 {
   "name": "ixi-electron",
   "private": true,
-  "version": "0.12.0",
+  "version": "1.0.0",
   "description": "IXI Command Center — оболочка Electron (этап 13, ADR-0023)",
   "type": "commonjs",
   "main": "dist/main.js",

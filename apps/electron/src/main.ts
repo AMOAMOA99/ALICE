@@ -50,6 +50,16 @@ const DEV_URL = process.env.IXI_DEV_URL ?? null;
 const SMOKE = process.argv.includes("--smoke");
 const SMOKE_TIMEOUT_MS = 120_000;
 
+// Isolate Chromium's cache/session during packaged smoke runs. Otherwise a
+// smoke process started beside the interactive app competes for the same
+// default userData locks and may exit before emitting its JSON report.
+if (SMOKE && process.env.IXI_DATA_DIR) {
+  app.setPath(
+    "userData",
+    path.join(process.env.IXI_DATA_DIR, "electron-user-data"),
+  );
+}
+
 const CSP = [
   "default-src 'self'",
   "script-src 'self'",
@@ -104,6 +114,11 @@ let mainWindow: BrowserWindow | null = null;
 let tray: TrayController | null = null;
 let shortcut: ShortcutState | null = null;
 let smokeFinished = false;
+let schedulePollTimer: NodeJS.Timeout | null = null;
+let schedulePollBusy = false;
+let schedulePollStopped = false;
+let schedulePollStartedAt = Date.now();
+let scheduleEventCursor = 0;
 
 /// Сведения о системных интеграциях для дымового прогона и диагностики.
 let shellInfo: Record<string, unknown> = {
@@ -219,6 +234,45 @@ function registerIpc(): void {
 
   ipcMain.handle("ixi:core-status", () => coreStatus());
   ipcMain.handle("ixi:app-version", () => app.getVersion());
+}
+
+/** Показывать системные уведомления только по новым событиям ядра. */
+function startScheduleNotifications(): void {
+  if (SMOKE || schedulePollTimer || schedulePollStopped) return;
+  schedulePollStartedAt = Date.now();
+  const poll = async (): Promise<void> => {
+    if (schedulePollBusy || schedulePollStopped) return;
+    schedulePollBusy = true;
+    try {
+      const result = await coreRequest("events", { limit: 256 });
+      if (Array.isArray(result)) {
+        const events = result.filter((item): item is {
+          id: number; kind: string; message: string; timestampMs: number;
+        } => typeof item === "object" && item !== null
+          && typeof (item as Record<string, unknown>).id === "number"
+          && (item as Record<string, unknown>).kind === "schedule_notification"
+          && typeof (item as Record<string, unknown>).message === "string"
+          && typeof (item as Record<string, unknown>).timestampMs === "number");
+        const fresh = events
+          .filter((event) => event.id > scheduleEventCursor && event.timestampMs >= schedulePollStartedAt)
+          .sort((left, right) => left.id - right.id);
+        if (events.length > 0) {
+          const newestId = Math.max(...events.map((event) => event.id));
+          for (const event of fresh) {
+            if (scheduleEventCursor > 0 && event.id < scheduleEventCursor - 256) continue;
+            notify("Напоминание IXI", event.message);
+          }
+          scheduleEventCursor = Math.max(scheduleEventCursor, newestId);
+        }
+      }
+    } catch {
+      // Ядро может запускаться позже оболочки; следующий цикл повторит чтение.
+    } finally {
+      schedulePollBusy = false;
+      if (!schedulePollStopped) schedulePollTimer = setTimeout(() => { void poll(); }, 5_000);
+    }
+  };
+  void poll();
 }
 
 function hardenSession(): void {
@@ -516,6 +570,7 @@ async function boot(): Promise<void> {
   });
   tray?.setCoreStatus(coreStatus().state, coreStatus().note);
   startCore();
+  startScheduleNotifications();
 
   if (!DEV_URL && !fs.existsSync(path.join(UI_DIST, "index.html"))) {
     const message = `Сборка интерфейса не найдена: ${UI_DIST}. Выполните npm --prefix ui run build.`;
@@ -642,6 +697,9 @@ if (!singleInstance) {
 
   app.on("before-quit", () => shutdownCore());
   app.on("will-quit", () => {
+    schedulePollStopped = true;
+    if (schedulePollTimer) clearTimeout(schedulePollTimer);
+    schedulePollTimer = null;
     releaseShortcuts();
     tray?.destroy();
     tray = null;

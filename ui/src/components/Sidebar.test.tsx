@@ -19,12 +19,12 @@ describe("Sidebar", () => {
         />,
       );
       expect(
-        screen.getAllByRole("button", { name: /Сцена/ }).length,
+        screen.getAllByRole("button", { name: /Главная/ }).length,
       ).toBeGreaterThanOrEqual(1);
-      expect(screen.getByRole("button", { name: /Диалог/ })).toBeTruthy();
-      expect(screen.getByRole("button", { name: /Память/ })).toBeTruthy();
-      expect(screen.getByRole("button", { name: /Обучение/ })).toBeTruthy();
-      expect(screen.getByRole("button", { name: /Настройки/ })).toBeTruthy();
+      expect(screen.getByRole("button", { name: /Общение/ })).toBeTruthy();
+      expect(screen.getByRole("button", { name: /Что я помню/ })).toBeTruthy();
+      expect(screen.getByRole("button", { name: /Как я учусь/ })).toBeTruthy();
+      expect(screen.getByRole("button", { name: /Приложение/ })).toBeTruthy();
       expect(screen.queryByRole("button", { name: /Почта/ })).toBeNull();
     },
     TEST_TIMEOUT,
@@ -41,7 +41,7 @@ describe("Sidebar", () => {
           version="0.8.0"
         />,
       );
-      expect(screen.getByText("Панели раскрываются")).toBeTruthy();
+      expect(screen.getByText("Нужны подробности?")).toBeTruthy();
     },
     TEST_TIMEOUT,
   );
@@ -58,7 +58,7 @@ describe("Sidebar", () => {
           version="0.8.0"
         />,
       );
-      fireEvent.click(screen.getByRole("button", { name: /Диалог/ }));
+      fireEvent.click(screen.getByRole("button", { name: /Общение/ }));
       expect(onNavigate).toHaveBeenCalledWith("chat");
     },
     TEST_TIMEOUT,
@@ -76,8 +76,8 @@ describe("Sidebar", () => {
           version="0.8.0"
         />,
       );
-      fireEvent.click(screen.getByRole("button", { name: /Память/ }));
-      fireEvent.click(screen.getByRole("button", { name: /Обучение/ }));
+      fireEvent.click(screen.getByRole("button", { name: /Что я помню/ }));
+      fireEvent.click(screen.getByRole("button", { name: /Как я учусь/ }));
       expect(onNavigate).toHaveBeenNthCalledWith(1, "memory");
       expect(onNavigate).toHaveBeenNthCalledWith(2, "learning");
     },

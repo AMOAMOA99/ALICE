@@ -59,7 +59,7 @@ describe("MemoryPage", () => {
       await waitFor(() => {
         expect(screen.getByText("Записей не найдено")).toBeTruthy();
       });
-      expect(screen.getByText("экспорт JSON")).toBeTruthy();
+      expect(screen.getByText("Скопировать копию")).toBeTruthy();
     },
     TEST_TIMEOUT,
   );

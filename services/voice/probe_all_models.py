@@ -23,11 +23,11 @@ SERVER = RUNTIME / "cuda" / "llama-server.exe"
 MODELS = RUNTIME / "models"
 
 TARGETS = [
-    "Qwen3.5-9B-Q4_K_M.gguf",
-    "Qwen3.5-4B-Q4_K_M.gguf",
+    "Huihui-Qwen3.5-9B-abliterated.Q4_K_M.gguf",
+    "Huihui-Qwen3.5-4B-abliterated.Q4_K_M.gguf",
     "Qwen3-8B-Q4_K_M.gguf",
-    "Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
-    "qwen2.5-1.5b-instruct-q4_k_m.gguf",
+    "huihui-ai.Qwen3-4B-abliterated.Q4_K_M.gguf",
+    "Qwen2.5-1.5B-Instruct-abliterated.Q4_K_M.gguf",
 ]
 
 

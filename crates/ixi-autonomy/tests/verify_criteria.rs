@@ -113,31 +113,42 @@ fn typing_text_changes_the_interface() {
 
 #[test]
 fn no_change_is_not_success() {
-    bounded("ложный успех", Duration::from_secs(20), || {
-        let platform = platform();
-        let before = Observation::capture(&platform, Duration::from_secs(10));
-        // Ничего не делаем: через 2 с проверяем, что «нет изменений» не
-        // выдаётся за успех.
-        let after = Observation::capture(&platform, Duration::from_secs(10));
-        let verdict = after.compare(&before);
-        if let Verification::Changed(changes) = &verdict {
-            // Фоновые часы/анимация могут измениться; но если Changed, то
-            // должен быть хотя бы один реальный компонент.
-            assert!(changes.any(), "Changed без компонентов недопустим");
-        } else {
-            assert!(!verdict.is_success());
-        }
-    });
+    // Два снимка по 10 с — это уже 20 с без запаса на загруженной машине.
+    // Граница проверяет «не дольше заявленных тайм-аутов», поэтому считаем
+    // её из бюджета снимков, а не из магического числа.
+    const CAPTURE: Duration = Duration::from_secs(10);
+    bounded(
+        "ложный успех",
+        CAPTURE * 2 + Duration::from_secs(10),
+        || {
+            let platform = platform();
+            let before = Observation::capture(&platform, CAPTURE);
+            // Ничего не делаем: через 2 с проверяем, что «нет изменений» не
+            // выдаётся за успех.
+            let after = Observation::capture(&platform, CAPTURE);
+            let verdict = after.compare(&before);
+            if let Verification::Changed(changes) = &verdict {
+                // Фоновые часы/анимация могут измениться; но если Changed, то
+                // должен быть хотя бы один реальный компонент.
+                assert!(changes.any(), "Changed без компонентов недопустим");
+            } else {
+                assert!(!verdict.is_success());
+            }
+        },
+    );
 }
 
 #[test]
 fn zero_timeout_is_reported_as_unknown() {
+    // Снимок — только подготовка: его цена зависит от UIA и OCR и к критерию
+    // «нулевой тайм-аут не ждёт» не относится. Меряем именно вызов ожидания,
+    // иначе тест падает от загрузки машины, а не от регрессии.
+    let platform = platform();
+    let before = Observation::capture_quick(&platform, Duration::from_secs(5));
     bounded(
         "нулевой тайм-аут",
-        Duration::from_secs(15),
+        Duration::from_secs(2),
         || {
-            let platform = platform();
-            let before = Observation::capture(&platform, Duration::from_secs(5));
             let verdict = wait_for_change(&platform, &before, Duration::ZERO);
             assert!(verdict.is_unknown());
             assert!(!verdict.is_success());

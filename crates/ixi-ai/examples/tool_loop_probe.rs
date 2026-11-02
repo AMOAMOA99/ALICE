@@ -29,7 +29,11 @@ fn main() {
 
     let mut bridge =
         ixi_ai::tools::ToolBridge::new(["app.launch".to_string(), "url.open".to_string()]);
-    for tool in ixi_tools::base_contracted_tools(vec![std::env::temp_dir()], std::env::temp_dir()) {
+    for tool in ixi_tools::base_contracted_tools(
+        vec![std::env::temp_dir()],
+        vec![std::env::temp_dir()],
+        std::env::temp_dir(),
+    ) {
         bridge.register(tool).expect("регистрация");
     }
     println!("инструменты: {:?}", bridge.names());

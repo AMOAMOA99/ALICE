@@ -380,13 +380,17 @@ mod tests {
         let report = from_manifest(
             &Inventory {
                 server: true,
-                models: vec![model("qwen3-9b", true, 100, Some(true))],
+                models: vec![model("qwen3.5-9b-abliterated-q4", true, 100, Some(true))],
                 orphans: Vec::new(),
             },
             "v0.13.0",
             &ixi_platform::model_manifest::ModelsManifest {
                 version: 1,
-                models: vec![release("qwen3-9b", "qwen.gguf", 100)],
+                models: vec![release(
+                    "qwen3.5-9b-abliterated-q4",
+                    "Huihui-Qwen3.5-9B-abliterated.Q4_K_M.gguf",
+                    100,
+                )],
             },
             "https://example.test/releases/latest".to_string(),
         );
@@ -400,13 +404,17 @@ mod tests {
         let report = from_manifest(
             &Inventory {
                 server: true,
-                models: vec![model("qwen3-9b", true, 50, Some(true))],
+                models: vec![model("qwen3.5-9b-abliterated-q4", true, 50, Some(true))],
                 orphans: Vec::new(),
             },
             "v0.13.0",
             &ixi_platform::model_manifest::ModelsManifest {
                 version: 1,
-                models: vec![release("qwen3-9b", "qwen.gguf", 100)],
+                models: vec![release(
+                    "qwen3.5-9b-abliterated-q4",
+                    "Huihui-Qwen3.5-9B-abliterated.Q4_K_M.gguf",
+                    100,
+                )],
             },
             "source".to_string(),
         );
@@ -420,14 +428,18 @@ mod tests {
         let report = from_manifest(
             &Inventory {
                 server: true,
-                models: vec![model("qwen3-9b", false, 0, None)],
+                models: vec![model("qwen3.5-9b-abliterated-q4", false, 0, None)],
                 orphans: Vec::new(),
             },
             "v0.13.0",
             &ixi_platform::model_manifest::ModelsManifest {
                 version: 1,
                 models: vec![
-                    release("qwen3-9b", "qwen.gguf", 100),
+                    release(
+                        "qwen3.5-9b-abliterated-q4",
+                        "Huihui-Qwen3.5-9B-abliterated.Q4_K_M.gguf",
+                        100,
+                    ),
                     release("future-27b", "future.gguf", 200),
                 ],
             },

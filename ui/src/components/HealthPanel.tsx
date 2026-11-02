@@ -56,7 +56,7 @@ export function HealthPanel() {
 
   return (
     <Panel
-      title="Состояние компонентов"
+      title="Что работает, а что требует внимания"
       icon={<HeartPulse size={16} />}
       className="span-2"
       aside={

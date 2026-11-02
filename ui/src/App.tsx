@@ -18,6 +18,7 @@ import { ChatPage } from "./pages/ChatPage";
 import { TasksPage } from "./pages/TasksPage";
 import { MonitoringPage } from "./pages/MonitoringPage";
 import { EventsPage } from "./pages/EventsPage";
+import { OperationsPage } from "./pages/OperationsPage";
 import { MemoryPage } from "./pages/MemoryPage";
 import {
   IntegrationsPage,
@@ -89,6 +90,8 @@ export function App() {
         );
       case "events":
         return <EventsPage events={events.data ?? []} />;
+      case "operations":
+        return <OperationsPage />;
       case "memory":
         return (
           <MemoryPage

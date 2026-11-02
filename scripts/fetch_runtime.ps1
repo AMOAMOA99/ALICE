@@ -13,18 +13,18 @@
 #
 # Использование:
 #   powershell -ExecutionPolicy Bypass -File scripts\fetch_runtime.ps1
-#   powershell -ExecutionPolicy Bypass -File scripts\fetch_runtime.ps1 -Model qwen3-1.7b
+#   powershell -ExecutionPolicy Bypass -File scripts\fetch_runtime.ps1 -Model qwen3-1.7b-abliterated
 #   powershell -ExecutionPolicy Bypass -File scripts\fetch_runtime.ps1 -SkipOptional
 #   powershell -ExecutionPolicy Bypass -File scripts\fetch_runtime.ps1 -VoskModel ru-0.42
 
 param(
-    [ValidateSet("qwen3.5-9b", "qwen3.8-27b", "qwen3.5-4b", "qwen3-4b", "qwen3-1.7b", "qwen2.5-1.5b")]
-    [string]$Model = "qwen3.5-9b",
+    [ValidateSet("qwen3.5-9b-abliterated", "qwen3.8-27b", "qwen3.5-4b-abliterated", "qwen3-4b-abliterated", "qwen3-1.7b-abliterated", "qwen2.5-0.5b-abliterated", "qwen2.5-1.5b-abliterated", "qwen2.5-3b-abliterated", "qwen2.5-7b-abliterated")]
+    [string]$Model = "qwen3.5-9b-abliterated",
     # Модель голоса. Отдельная от основной: синтез речи занимает ~4,8 ГиБ, и
     # 9B рядом с ним на карте 12 ГиБ не помещается — голос идёт на 4B.
     # "none" — не качать (тогда голос откатится на самую лёгкую модель).
-    [ValidateSet("qwen3-4b", "qwen3.5-4b", "none")]
-    [string]$VoiceModel = "qwen3-4b",
+    [ValidateSet("qwen3-4b-abliterated", "qwen3.5-4b-abliterated", "none")]
+    [string]$VoiceModel = "qwen3-4b-abliterated",
     # Русская модель Vosk: крупные точнее, но весят больше (см. $voskSpecs).
     [ValidateSet("small-ru-0.22", "ru-0.22", "ru-0.42")]
     [string]$VoskModel = "small-ru-0.22",
@@ -53,38 +53,51 @@ $script:report = $false
 
 $python = "python"
 $models = @{
-    "qwen3.5-9b"   = @{
-        File = "Qwen3.5-9B-Q4_K_M.gguf"
-        Url  = "https://modelscope.cn/models/unsloth/Qwen3.5-9B-GGUF/resolve/master/Qwen3.5-9B-Q4_K_M.gguf"
-        Size = 5680522464
+    "qwen3.5-9b-abliterated" = @{
+        File = "Huihui-Qwen3.5-9B-abliterated.Q4_K_M.gguf"
+        Url  = "https://huggingface.co/interimlabs/InterimLabs-Huihui-Qwen3.5-9B-abliterated-GGUF-Q4_K_M/resolve/main/model.gguf"
+        Size = 5627045248
     }
-    "qwen3.5-4b"   = @{
-        File = "Qwen3.5-4B-Q4_K_M.gguf"
-        Url  = "https://modelscope.cn/models/unsloth/Qwen3.5-4B-GGUF/resolve/master/Qwen3.5-4B-Q4_K_M.gguf"
-        Size = 0
+    "qwen3.5-4b-abliterated" = @{
+        File = "Huihui-Qwen3.5-4B-abliterated.Q4_K_M.gguf"
+        Url  = "https://huggingface.co/mradermacher/Huihui-Qwen3.5-4B-abliterated-GGUF/resolve/main/Huihui-Qwen3.5-4B-abliterated.Q4_K_M.gguf"
+        Size = 2707514688
     }
-    "qwen3-4b"     = @{
-        File = "Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
-        Url  = "https://modelscope.cn/models/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/master/Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
-        Size = 2497281120
+    "qwen3-4b-abliterated" = @{
+        File = "huihui-ai.Qwen3-4B-abliterated.Q4_K_M.gguf"
+        Url  = "https://huggingface.co/DevQuasar/huihui-ai.Qwen3-4B-abliterated-GGUF/resolve/main/huihui-ai.Qwen3-4B-abliterated.Q4_K_M.gguf"
+        Size = 2497276608
     }
-    "qwen3-1.7b"   = @{
-        File = "Qwen3-1.7B-Q4_K_M.gguf"
-        Url  = "https://modelscope.cn/models/unsloth/Qwen3-1.7B-GGUF/resolve/master/Qwen3-1.7B-Q4_K_M.gguf"
-        Size = 0
+    "qwen3-1.7b-abliterated" = @{
+        File = "Qwen3-1.7B-abliterated.Q4_K_M.gguf"
+        Url  = "https://huggingface.co/mradermacher/Qwen3-1.7B-abliterated-GGUF/resolve/main/Qwen3-1.7B-abliterated.Q4_K_M.gguf"
+        Size = 1107409024
     }
-    # Тяжёлая модель передачи: поднимается только на сложный запрос, когда
-    # резидентная модель гасится. Качается опционально — без неё передача
-    # молча откатывается на основную.
-    "qwen3.8-27b"  = @{
+    "qwen2.5-0.5b-abliterated" = @{
+        File = "Qwen2.5-0.5B-Instruct-abliterated.Q4_K_M.gguf"
+        Url = "https://huggingface.co/mradermacher/Qwen2.5-0.5B-Instruct-abliterated-GGUF/resolve/main/Qwen2.5-0.5B-Instruct-abliterated.Q4_K_M.gguf"
+        Size = 397808512
+    }
+    "qwen2.5-1.5b-abliterated" = @{
+        File = "Qwen2.5-1.5B-Instruct-abliterated.Q4_K_M.gguf"
+        Url = "https://huggingface.co/mradermacher/Qwen2.5-1.5B-Instruct-abliterated-GGUF/resolve/main/Qwen2.5-1.5B-Instruct-abliterated.Q4_K_M.gguf"
+        Size = 986049088
+    }
+    "qwen2.5-3b-abliterated" = @{
+        File = "Qwen2.5-3B-Instruct-abliterated.Q4_K_M.gguf"
+        Url = "https://huggingface.co/mradermacher/Qwen2.5-3B-Instruct-abliterated-GGUF/resolve/main/Qwen2.5-3B-Instruct-abliterated.Q4_K_M.gguf"
+        Size = 1929903520
+    }
+    "qwen2.5-7b-abliterated" = @{
+        File = "Qwen2.5-7B-Instruct-abliterated.Q4_K_M.gguf"
+        Url = "https://huggingface.co/mradermacher/Qwen2.5-7B-Instruct-abliterated-GGUF/resolve/main/Qwen2.5-7B-Instruct-abliterated.Q4_K_M.gguf"
+        Size = 4683074560
+    }
+    # Heavy handoff model (27B), kept unchanged.
+    "qwen3.8-27b" = @{
         File = "Qwen3.8-27B-UD-Q2_K_XL.gguf"
         Url  = "https://modelscope.cn/models/unsloth/Qwen3.8-27B-GGUF/resolve/master/Qwen3.8-27B-UD-Q2_K_XL.gguf"
         Size = 9828981664
-    }
-    "qwen2.5-1.5b" = @{
-        File = "qwen2.5-1.5b-instruct-q4_k_m.gguf"
-        Url  = ""
-        Size = 0
     }
 }
 
@@ -354,10 +367,32 @@ if (-not $checks["Vosk libvosk"]) {
     $vosk = Join-Path $Root "vosk"
     New-Item -ItemType Directory -Force -Path $vosk | Out-Null
     # Колесо Vosk содержит libvosk.dll и обёртку.
-    Get-Remote "https://files.pythonhosted.org/packages/da/20/7b7fbb175d6a7b1f3b4f8dd5e46f1ac9c5d0f1/vosk-0.3.45-py3-none-win_amd64.whl" `
-        (Join-Path $vosk "vosk.whl") 0 | Out-Null
-    if (Test-Path (Join-Path $vosk "vosk.whl")) {
+    # Ссылка на PyPI содержит хеш от пути и меняется при каждой пересборке
+    # пакета: зашитая ссылка однажды устарела, скачался пустой файл — и голос
+    # молчал, а установщик рапортовал об успехе. Поэтому адрес и размер
+    # берёмся из официального API PyPI; запасной вариант — закреплённая
+    # ссылка, если API недоступен.
+    $voskWheelUrl = "https://files.pythonhosted.org/packages/c0/4c/deb0861f7da9696f8a255f1731bb73e9412cca29c4b3888a3fcb2a930a59/vosk-0.3.45-py3-none-win_amd64.whl"
+    $voskWheelSize = 13997596
+    try {
+        $pypi = Invoke-RestMethod -Uri "https://pypi.org/pypi/vosk/json" -TimeoutSec 60
+        $wheel = $pypi.urls | Where-Object { $_.filename -like "*win_amd64.whl" } | Select-Object -First 1
+        if ($wheel) {
+            $voskWheelUrl = [string]$wheel.url
+            $voskWheelSize = [int64]$wheel.size
+        }
+    } catch {
+        Write-Host "  PyPI недоступен: берём закреплённую ссылку на колесо Vosk" -ForegroundColor Yellow
+    }
+    $ok = Get-Remote $voskWheelUrl (Join-Path $vosk "vosk.whl") $voskWheelSize
+    if ($ok) {
         Expand-Archive -Path (Join-Path $vosk "vosk.whl") -DestinationPath (Join-Path $vosk "wheel") -Force
+    }
+    # Распакованное колесо — единственный признак, что распознавание в
+    # принципе заработает. Без проверки пустой архив считался успехом.
+    if (-not (Test-Path (Join-Path $vosk "wheel\vosk\libvosk.dll"))) {
+        Write-Host "  колесо Vosk распаковано не полностью: нет libvosk.dll" -ForegroundColor Red
+        Write-Status "failed" "vosk.whl" 0 $voskWheelSize "нет libvosk.dll после распаковки"
     }
 }
 

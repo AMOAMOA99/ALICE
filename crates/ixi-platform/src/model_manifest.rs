@@ -39,7 +39,7 @@ pub struct ModelsManifest {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelRelease {
-    /// Идентификатор из каталога (`qwen3-9b`, `qwen3-4b`).
+    /// Идентификатор из каталога (`qwen3.5-9b-abliterated-q4`, `qwen3-4b-abliterated-q4`).
     pub id: String,
     /// Имя файла без каталогов.
     pub file: String,
@@ -167,10 +167,10 @@ mod tests {
       "version": 1,
       "models": [
         {
-          "id": "qwen3-9b",
-          "file": "Qwen3.5-9B-Q4_K_M.gguf",
+          "id": "qwen3.5-9b-abliterated-q4",
+          "file": "Huihui-Qwen3.5-9B-abliterated.Q4_K_M.gguf",
           "sizeBytes": 6442450944,
-          "url": "https://example.test/qwen3-9b.gguf",
+          "url": "https://example.test/Huihui-Qwen3.5-9B-abliterated.Q4_K_M.gguf",
           "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
         }
       ]
@@ -180,7 +180,7 @@ mod tests {
     fn a_good_manifest_is_accepted() {
         let manifest = ModelsManifest::from_json(GOOD).unwrap();
         assert_eq!(manifest.models.len(), 1);
-        assert_eq!(manifest.models[0].id, "qwen3-9b");
+        assert_eq!(manifest.models[0].id, "qwen3.5-9b-abliterated-q4");
     }
 
     #[test]
@@ -198,7 +198,10 @@ mod tests {
         let http = GOOD.replace("https://example.test", "http://example.test");
         assert!(ModelsManifest::from_json(&http).is_err());
 
-        let traversal = GOOD.replace("Qwen3.5-9B-Q4_K_M.gguf", "../escape.gguf");
+        let traversal = GOOD.replace(
+            "Huihui-Qwen3.5-9B-abliterated.Q4_K_M.gguf",
+            "../escape.gguf",
+        );
         assert!(ModelsManifest::from_json(&traversal).is_err());
     }
 

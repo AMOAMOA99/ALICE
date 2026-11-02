@@ -1,8 +1,9 @@
 //! Ограничение контекста (Шаг 12.1).
 //!
-//! Оценка токенов намеренно консервативная и явная: у нас нет токенизатора
-//! каждой модели, поэтому используется настраиваемое отношение «символов на
-//! токен». Правила сжатия:
+//! Оценка токенов без токенизатора модели: настраиваемое отношение «символов
+//! на токен», измеренное на живом сервере (см. [`CHARS_PER_TOKEN`]). Оценка
+//! держится с запасом в сторону переполнения, но не выдумывает его там, где
+//! места хватает. Правила сжатия:
 //!
 //! 1. Системные сообщения не выбрасываются никогда (это инструкции и
 //!    разрешения). Если они сами не помещаются — [`AiError::ContextOverflow`].
@@ -25,13 +26,25 @@ pub struct ContextBudget {
     pub chars_per_token: f32,
 }
 
+/// Сколько символов в среднем приходится на один токен у наших моделей.
+///
+/// Число измерено, а не выбрано на глаз: `/tokenize` живого сервера
+/// (Qwen3.5-9B, 2026-11-01) дал системному промпту 1874 символа = 507
+/// токенов (3,70 симв/ток), схемам инструментов 6984 символа = 1977 токенов
+/// (3,53). Прежняя оценка 0,8 (1,25 токена на символ) завышала цену запроса
+/// в 4,6 раза: девятимиллиардная модель с окном 8192 отказывалась начинать
+/// разговор, «требуя» 4423 токена на промпт, который занимает 507.
+/// Берём 2,5 — запас 35 % на кириллицу, длинные URL и JSON в результатах
+/// инструментов, где символов на токен меньше.
+pub const CHARS_PER_TOKEN: f32 = 2.5;
+
 impl ContextBudget {
     /// Бюджет по умолчанию для локальной модели с окном 4096.
     pub fn local_default() -> Self {
         Self {
             window: 4096,
             reserve_for_reply: 512,
-            chars_per_token: 2.5,
+            chars_per_token: CHARS_PER_TOKEN,
         }
     }
 
@@ -168,6 +181,42 @@ pub fn fit(messages: &[Message], budget: &ContextBudget) -> Result<Fitted> {
     let mut result = system;
     result.extend(kept_reversed);
 
+    // Реплика пользователя обязательна: запрос без неё бессмыслен, а шаблон
+    // чата Qwen3.5 падает с «No user query found in messages». Живой прогон
+    // 2026-11-01: длинная выдача поиска вытеснила всю переписку, осиротевший
+    // результат инструмента отбросился, и на сервер ушёл голый системный
+    // промпт — HTTP 500 вместо ответа. Поэтому свежая реплика пользователя
+    // сохраняется всегда, пусть и обрезанной.
+    if !result.iter().any(|message| message.role == Role::User) {
+        let newest = dialogue
+            .iter()
+            .rev()
+            .find(|message| message.role == Role::User);
+        let Some(user) = newest else {
+            return Err(AiError::ContextOverflow {
+                limit: budget.available(),
+                estimated: budget.available() + 1,
+            });
+        };
+        let spent = result
+            .iter()
+            .map(|message| budget.estimate(message.char_len()))
+            .sum::<usize>();
+        let remaining = budget.available().saturating_sub(spent);
+        let allowed = budget.chars_for(remaining);
+        if allowed <= 16 {
+            return Err(AiError::ContextOverflow {
+                limit: budget.available(),
+                estimated: spent + budget.estimate(user.char_len()),
+            });
+        }
+        let mut kept = user.clone();
+        kept.content = truncate_text(&user.content, allowed);
+        kept.tool_calls.clear();
+        result.push(kept);
+        truncated += 1;
+    }
+
     let estimated_tokens = result
         .iter()
         .map(|message| budget.estimate(message.char_len()))
@@ -255,6 +304,32 @@ mod tests {
             fitted.messages.first().map(|m| m.role),
             Some(Role::Tool),
             "результат инструмента без вызова не должен оставаться первым"
+        );
+    }
+
+    /// Живой прогон 2026-11-01: длинная выдача поиска вытеснила всю переписку,
+    /// остался голый системный промпт, и шаблон Qwen3.5 ответил HTTP 500
+    /// «No user query found in messages». Реплика пользователя обязана выжить.
+    #[test]
+    fn user_message_survives_when_tool_output_does_not_fit() {
+        let messages = vec![
+            Message::system("правила"),
+            Message::user("какая погода в Москве"),
+            Message::assistant_tool_calls(vec![crate::message::ToolCall::new(
+                "call-1",
+                "web.search",
+                serde_json::json!({}),
+            )]),
+            Message::tool("call-1", "web.search", "выдача ".repeat(200)),
+        ];
+        let fitted = fit(&messages, &budget()).expect("сжатие");
+        assert!(
+            fitted
+                .messages
+                .iter()
+                .any(|message| message.role == Role::User),
+            "без реплики пользователя запрос невалиден: {:?}",
+            fitted.messages
         );
     }
 

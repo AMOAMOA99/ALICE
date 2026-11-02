@@ -136,7 +136,7 @@ pub struct LaunchOutcome {
 }
 
 /// Сведения о процессе.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ProcessInfo {
     /// Идентификатор процесса.
     pub pid: u32,
@@ -151,7 +151,7 @@ pub struct ProcessInfo {
 }
 
 /// Сведения об окне.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WindowInfo {
     /// Идентификатор окна в терминах платформы.
     pub id: u64,
@@ -227,6 +227,18 @@ pub struct SystemInfo {
     pub capabilities: PlatformCapabilities,
 }
 
+/// Температура от реального датчика устройства.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TemperatureReading {
+    /// Имя устройства/датчика, сообщённое ОС или драйвером.
+    pub sensor: String,
+    /// Температура в градусах Цельсия.
+    pub celsius: f32,
+    /// Источник измерения (`nvidia-smi` или sysfs thermal zone).
+    pub source: String,
+}
+
 /// Итог проверки доступности TCP-порта.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProbeOutcome {
@@ -241,7 +253,7 @@ pub enum ProbeOutcome {
 }
 
 /// Состояние системной службы.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct UnitStatus {
     /// Имя службы.
     pub unit: String,

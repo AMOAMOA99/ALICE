@@ -28,8 +28,11 @@ $required = @(
     "Cargo.toml",
     "crates/ixi-platform/src/lib.rs",
     "crates/ixi-desktop-core/src/lib.rs",
-    "config/ixi.toml",
-    "docs/STATUS.md"
+    "config/ixi.example.toml",
+    "docs/RELEASE_CHECKLIST.md",
+    "apps/electron/src/main.ts",
+    "apps/core-daemon/src/main.rs",
+    "scripts/package_electron.ps1"
 )
 foreach ($file in $required) {
     if (-not (Test-Path $file)) { throw "Отсутствует обязательный файл: $file" }

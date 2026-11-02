@@ -31,8 +31,8 @@
 Использование:
     python -X utf8 services/voice/bench_routing.py
     python -X utf8 services/voice/bench_routing.py --turns 4
-    python -X utf8 services/voice/bench_routing.py --main Qwen3.5-9B-Q4_K_M.gguf \\
-        --fast Qwen3.5-4B-Q4_K_M.gguf --context 4096 --repeats 3
+    python -X utf8 services/voice/bench_routing.py --main Huihui-Qwen3.5-9B-abliterated.Q4_K_M.gguf \\
+        --fast Huihui-Qwen3.5-4B-abliterated.Q4_K_M.gguf --context 4096 --repeats 3
 """
 
 from __future__ import annotations
@@ -176,8 +176,8 @@ def measure_model(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Замер выигрыша от маршрутизации моделей")
-    parser.add_argument("--main", default="Qwen3.5-9B-Q4_K_M.gguf")
-    parser.add_argument("--fast", default="Qwen3.5-4B-Q4_K_M.gguf")
+    parser.add_argument("--main", default="Huihui-Qwen3.5-9B-abliterated.Q4_K_M.gguf")
+    parser.add_argument("--fast", default="Huihui-Qwen3.5-4B-abliterated.Q4_K_M.gguf")
     parser.add_argument("--context", type=int, default=4096)
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--turns", type=int, default=1, help="реплик подряд на малой модели")

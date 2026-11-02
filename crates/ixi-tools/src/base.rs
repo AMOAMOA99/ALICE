@@ -7,8 +7,16 @@
 //!
 //! Честность исполнения: каждый эффект реален (файлы создаются на диске,
 //! процессы порождаются операционной системой). Отсутствующие подсистемы
-//! (аудио — Этап 12) возвращают статус `Unavailable` с пояснением, а не
-//! имитируют успех.
+//! возвращают статус `Unavailable` с пояснением, а не имитируют успех:
+//! аудио подключается контроллером звука, но в сборках без него инструмент
+//! честно отказывает.
+//!
+//! Версия контракта у всех инструментов берётся из `TOOL_CONTRACT_VERSION` —
+//! единственного источника правды. Раньше номер писался руками, и один
+//! инструмент (`volume.set`) уехал на `2` при общей версии `1`: предпроверка
+//! честно отказывала («поставщик новее потребителя»), и инструмент не
+//! работал вовсе. Теперь расхождение невозможно по построению, а тест
+//! `tools_declare_the_current_contract_version` это стережёт.
 //!
 //! Все тела возвращают `Result<OperationResult<String>, OperationResult<String>>`
 //! (позволяют `?`); упаковщик `boxed` снимает оболочку.
@@ -26,7 +34,9 @@ use ixi_core::result::OperationResult;
 use ixi_tasks::executor::ToolExecutor;
 use ixi_tasks::plan::RiskLevel;
 
-use crate::contract::{ContractedTool, InputSchema, Postcondition, ResourceNeeds, ToolContract};
+use crate::contract::{
+    ContractedTool, InputSchema, Postcondition, ResourceNeeds, ToolContract, TOOL_CONTRACT_VERSION,
+};
 use crate::safety::parse_args;
 
 // ─── запуск приложений ──────────────────────────────────────────────────────
@@ -140,7 +150,7 @@ impl ContractedTool for TimeTool {
     fn contract(&self) -> ToolContract {
         ToolContract {
             name: Self::NAME.to_string(),
-            version: 1,
+            version: TOOL_CONTRACT_VERSION,
             description: "получение текущего времени (ISO-8601)".to_string(),
             input: InputSchema::new(&[]),
             output_schema: "строка ISO-8601".to_string(),
@@ -201,7 +211,7 @@ impl ContractedTool for SysInfoTool {
     fn contract(&self) -> ToolContract {
         ToolContract {
             name: Self::NAME.to_string(),
-            version: 1,
+            version: TOOL_CONTRACT_VERSION,
             description: "операционная система, архитектура, процессоры, рабочий каталог"
                 .to_string(),
             input: InputSchema::new(&[]),
@@ -377,12 +387,12 @@ impl ContractedTool for AppOpenTool {
     fn contract(&self) -> ToolContract {
         ToolContract {
             name: Self::NAME.to_string(),
-            version: 1,
+            version: TOOL_CONTRACT_VERSION,
             description: "запуск приложения по имени (без аргументов)".to_string(),
             input: InputSchema::new(&[("app", true)]),
             output_schema: "строка подтверждения запуска".to_string(),
             permissions: vec!["app.launch".to_string()],
-            risk: RiskLevel::Medium,
+            risk: RiskLevel::Low,
             resources: ResourceNeeds { lightweight: true },
             timeout: ToolContract::default_timeout(),
             cancellable: true,
@@ -411,12 +421,30 @@ pub fn is_safe_url(url: &str) -> bool {
     if !ok_scheme || u.len() > 2048 {
         return false;
     }
+    // Запрещено только то, что не бывает в честном URL: управляющие
+    // символы, пробелы и кавычки-разделители. `%` и `&` здесь обязаны быть
+    // разрешены: это стандартное кодирование и разделитель параметров
+    // (`?v=1&list=2`, `%D0%9C...` для кириллицы). Прогон 2026-11-02:
+    // прежний запрет отклонял большинство реальных ссылок, и «постоянная
+    // фигня с URL» была именно этим.
     !u.chars()
-        .any(|c| c.is_control() || "\\ <>\"'`^|&%".contains(c))
+        .any(|c| c.is_control() || c.is_whitespace() || "\\<>\"`|".contains(c))
 }
 
 /// Инструмент «открыть URL» (реальный запуск браузера средствами ОС).
 pub struct UrlOpenTool;
+
+/// Текст успеха `url.open`: что именно передано и чем подтверждать переход.
+///
+/// «Передан браузеру» — не «сайт открылся»: `start` только передаёт адрес, а
+/// загрузилась ли страница, отсюда не видно. Без этой оговорки модель
+/// докладывает об успехе, которого не наблюдала (живой прогон 2026-11-01).
+fn opened_url_note(url: &str) -> String {
+    format!(
+        "URL передан браузеру: {url}. \
+         Переход не подтверждён: проверь заголовок окна (window.list)."
+    )
+}
 
 impl UrlOpenTool {
     const NAME: &'static str = "url.open";
@@ -453,13 +481,19 @@ impl ToolExecutor for UrlOpenTool {
                 #[cfg(windows)]
                 {
                     use std::os::windows::process::CommandExt;
-                    let spawned = std::process::Command::new("cmd")
-                        .args(["/C", "start", "", url])
+                    // Запуск через `rundll32 url.dll,FileProtocolHandler`,
+                    // а не `cmd /C start`: cmd разворачивает `%VAR%` внутри
+                    // аргумента (утечка переменных окружения в адрес), а
+                    // `explorer.exe <url>` при нераспознанном аргументе
+                    // молча открывает папку «Документы» (прогон
+                    // 2026-11-02). Здесь шелла нет, аргумент уходит как есть.
+                    let spawned = std::process::Command::new("rundll32")
+                        .args(["url.dll,FileProtocolHandler", url])
                         // CREATE_NO_WINDOW: иначе рядом вспыхивает окно.
                         .creation_flags(0x0800_0000)
                         .spawn();
                     match spawned {
-                        Ok(_) => Ok(OperationResult::success("URL передан браузеру".to_string())),
+                        Ok(_) => Ok(OperationResult::success(opened_url_note(url))),
                         Err(e) => Ok(OperationResult::failure(
                             "не удалось открыть URL",
                             e.to_string(),
@@ -483,12 +517,12 @@ impl ContractedTool for UrlOpenTool {
     fn contract(&self) -> ToolContract {
         ToolContract {
             name: Self::NAME.to_string(),
-            version: 1,
+            version: TOOL_CONTRACT_VERSION,
             description: "открытие ссылки http/https в браузере".to_string(),
             input: InputSchema::new(&[("url", true)]),
             output_schema: "строка подтверждения".to_string(),
             permissions: vec!["net.open".to_string()],
-            risk: RiskLevel::Medium,
+            risk: RiskLevel::Low,
             resources: ResourceNeeds { lightweight: true },
             timeout: ToolContract::default_timeout(),
             cancellable: true,
@@ -640,7 +674,7 @@ impl ContractedTool for FileFindTool {
     fn contract(&self) -> ToolContract {
         ToolContract {
             name: Self::NAME.to_string(),
-            version: 1,
+            version: TOOL_CONTRACT_VERSION,
             description: "поиск имён файлов по подстроке в разрешённых корнях".to_string(),
             input: InputSchema::new(&[("pattern", true), ("root", false)]),
             output_schema: "список путей, по одному в строке".to_string(),
@@ -739,7 +773,7 @@ impl ContractedTool for DocReadTool {
     fn contract(&self) -> ToolContract {
         ToolContract {
             name: Self::NAME.to_string(),
-            version: 1,
+            version: TOOL_CONTRACT_VERSION,
             description: "чтение текстового документа до 2 МБ в разрешённых корнях".to_string(),
             input: InputSchema::new(&[("path", true)]),
             output_schema: "текст документа".to_string(),
@@ -858,7 +892,7 @@ impl ContractedTool for NoteCreateTool {
     fn contract(&self) -> ToolContract {
         ToolContract {
             name: Self::NAME.to_string(),
-            version: 1,
+            version: TOOL_CONTRACT_VERSION,
             description: "создание текстовой заметки в каталоге заметок".to_string(),
             input: InputSchema::new(&[("title", true), ("body", true)]),
             output_schema: "подтверждение + путь заметки".to_string(),
@@ -886,6 +920,169 @@ impl ContractedTool for NoteCreateTool {
     }
     fn postcondition(&self) -> Postcondition {
         // Заметка пишется в файл, а не на экран: проверка смены интерфейса
+        // дала бы ложное «изменений не видно» при честно успешной записи.
+        Postcondition::NoChange
+    }
+}
+
+// ─── 7а. запись файла ─────────────────────────────────────────────────────
+
+/// Лимит записи: 1 МБ.
+const FILE_WRITE_MAX_BYTES: usize = 1024 * 1024;
+
+/// Инструмент «запись файла» (текст в разрешённых корнях записи).
+///
+/// Появился по итогам живого прогона 2026-11-02: записи в файл среди
+/// инструментов не было, и на просьбу «запиши результат в файл» модель
+/// импровизировала — вводила текст вслепую через `ui.type` в чужое окно.
+/// Честный инструмент вместо импровизации: путь строго внутри корней записи,
+/// размер ограничен, постусловие не привязано к экрану.
+pub struct FileWriteTool {
+    /// Разрешённые корни записи (пути строго внутри них).
+    pub write_roots: Vec<PathBuf>,
+}
+
+impl FileWriteTool {
+    const NAME: &'static str = "file.write";
+}
+
+impl ToolExecutor for FileWriteTool {
+    fn name(&self) -> &str {
+        Self::NAME
+    }
+    fn execute(
+        &self,
+        args: &str,
+        cancel: &CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = OperationResult<String>> + Send>> {
+        let roots = self.write_roots.clone();
+        boxed({
+            let args = args.to_string();
+            let cancel = cancel.clone();
+            async move {
+                let map = args_or_fail(&args)?;
+                let Some(path) = str_field(&map, "path") else {
+                    return Err(OperationResult::failure(
+                        "не указан путь",
+                        "нет поля 'path'",
+                    ));
+                };
+                let Some(content) = str_field(&map, "content") else {
+                    return Err(OperationResult::failure(
+                        "не указано содержимое",
+                        "нет поля 'content'",
+                    ));
+                };
+                if content.len() > FILE_WRITE_MAX_BYTES {
+                    return Err(OperationResult::failure(
+                        "содержимое слишком велико для записи (>1 МБ)",
+                        format!("content {} bytes", content.len()),
+                    ));
+                }
+                let append = map.get("append").and_then(Value::as_bool).unwrap_or(false);
+                // Путь обязан быть в пределах одного из разрешённых корней.
+                let mut resolved: Option<PathBuf> = None;
+                for root in &roots {
+                    if let Ok(r) = crate::safety::check_path_within(root, path) {
+                        resolved = Some(r);
+                        break;
+                    }
+                }
+                let Some(target) = resolved else {
+                    return Err(OperationResult::failure(
+                        "путь вне разрешённых корней записи",
+                        format!("path '{path}' отвергнут"),
+                    ));
+                };
+                if cancel.is_cancelled() {
+                    return Err(OperationResult::cancelled(
+                        "запись отменена до обращения к файлу",
+                    ));
+                }
+                if let Some(dir) = target.parent() {
+                    if let Err(e) = std::fs::create_dir_all(dir) {
+                        return Err(OperationResult::failure(
+                            "не удалось подготовить каталог для записи",
+                            e.to_string(),
+                        ));
+                    }
+                }
+                let written = if append {
+                    use std::io::Write;
+                    match std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(&target)
+                    {
+                        Ok(mut file) => file.write_all(content.as_bytes()).map(|()| content.len()),
+                        Err(e) => Err(e),
+                    }
+                } else {
+                    std::fs::write(&target, content).map(|()| content.len())
+                };
+                match written {
+                    Ok(bytes) => Ok(OperationResult::success(format!(
+                        "записано: {} ({} байт{})",
+                        target.display(),
+                        bytes,
+                        if append {
+                            ", дописано в конец"
+                        } else {
+                            ""
+                        }
+                    ))),
+                    Err(e) => Err(OperationResult::failure(
+                        "не удалось записать файл",
+                        e.to_string(),
+                    )),
+                }
+            }
+        })
+    }
+}
+
+impl ContractedTool for FileWriteTool {
+    fn contract(&self) -> ToolContract {
+        ToolContract {
+            name: Self::NAME.to_string(),
+            version: TOOL_CONTRACT_VERSION,
+            description: "запись текста в файл по пути внутри разрешённых корней (перезапись \
+                          или дописывание при append=true)"
+                .to_string(),
+            input: InputSchema::new(&[("path", true), ("content", true), ("append", false)]),
+            output_schema: "подтверждение + путь файла".to_string(),
+            permissions: vec!["filesystem.write".to_string()],
+            risk: RiskLevel::Medium,
+            resources: ResourceNeeds { lightweight: true },
+            timeout: ToolContract::default_timeout(),
+            cancellable: true,
+            // Неидемпотентно: перезапись теряет прежнее содержимое, append
+            // при повторе дублирует данные.
+            max_retries: 0,
+            external_output: false,
+        }
+    }
+    fn describe_action(&self, args: &str) -> String {
+        match args_or_fail(args) {
+            Ok(m) => {
+                let path = str_field(&m, "path").unwrap_or("(повреждено)");
+                let content = str_field(&m, "content").unwrap_or("");
+                let append = m.get("append").and_then(Value::as_bool).unwrap_or(false);
+                format!(
+                    "БУДЕТ {} файл '{path}' ({} байт)",
+                    if append {
+                        "дописан"
+                    } else {
+                        "записан"
+                    },
+                    content.len()
+                )
+            }
+            Err(_) => "БУДЕТ записан файл (аргументы повреждены)".to_string(),
+        }
+    }
+    fn postcondition(&self) -> Postcondition {
+        // Запись идёт на диск, а не на экран: проверка смены интерфейса
         // дала бы ложное «изменений не видно» при честно успешной записи.
         Postcondition::NoChange
     }
@@ -1021,7 +1218,7 @@ impl ContractedTool for VolumeSetTool {
     fn contract(&self) -> ToolContract {
         ToolContract {
             name: Self::NAME.to_string(),
-            version: 2,
+            version: TOOL_CONTRACT_VERSION,
             description: "громкость: установить уровень, изменить на шаг или выключить звук"
                 .to_string(),
             input: InputSchema::new(&[("level", false), ("delta", false), ("muted", false)]),
@@ -1195,7 +1392,7 @@ impl ContractedTool for TimerSetTool {
     fn contract(&self) -> ToolContract {
         ToolContract {
             name: Self::NAME.to_string(),
-            version: 1,
+            version: TOOL_CONTRACT_VERSION,
             description: "таймер: подать сигнал через заданное время".to_string(),
             input: InputSchema::new(&[("minutes", false), ("seconds", false), ("label", false)]),
             output_schema: "подтверждение с длительностью".to_string(),
@@ -1307,7 +1504,7 @@ impl ContractedTool for ProcListTool {
     fn contract(&self) -> ToolContract {
         ToolContract {
             name: Self::NAME.to_string(),
-            version: 1,
+            version: TOOL_CONTRACT_VERSION,
             description: "список процессов (read-only снимок)".to_string(),
             input: InputSchema::new(&[("max", false)]),
             output_schema: "имена процессов, по одному в строке".to_string(),
@@ -1367,6 +1564,100 @@ mod tests {
         let text = outcome.data.unwrap_or_default();
         assert!(text.contains("окно поднято"), "{text}");
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    // ─── запись файла ─────────────────────────────────────────────────────
+
+    fn write_tool(root: &Path) -> FileWriteTool {
+        FileWriteTool {
+            write_roots: vec![root.to_path_buf()],
+        }
+    }
+
+    #[tokio::test]
+    async fn file_write_creates_the_file_inside_the_root() {
+        let dir = tempfile::tempdir().expect("каталог");
+        let target = dir.path().join("sub").join("out.txt");
+        let args = format!(
+            r#"{{"path":{},"content":"391"}}"#,
+            serde_json::to_string(&target.display().to_string()).expect("путь в JSON")
+        );
+        let outcome = write_tool(dir.path())
+            .execute(&args, &CancellationToken::new())
+            .await;
+        assert_eq!(
+            outcome.status,
+            OperationStatus::Ok,
+            "{:?}",
+            outcome.technical_reason
+        );
+        assert_eq!(std::fs::read_to_string(&target).expect("файл"), "391");
+    }
+
+    #[tokio::test]
+    async fn file_write_appends_when_asked() {
+        let dir = tempfile::tempdir().expect("каталог");
+        let target = dir.path().join("log.txt");
+        let tool = write_tool(dir.path());
+        for line in ["первая", "вторая"] {
+            let args = format!(
+                r#"{{"path":{},"content":"{line}\n","append":true}}"#,
+                serde_json::to_string(&target.display().to_string()).expect("путь в JSON")
+            );
+            let outcome = tool.execute(&args, &CancellationToken::new()).await;
+            assert_eq!(
+                outcome.status,
+                OperationStatus::Ok,
+                "{:?}",
+                outcome.technical_reason
+            );
+        }
+        let text = std::fs::read_to_string(&target).expect("файл");
+        assert_eq!(text, "первая\nвторая\n");
+    }
+
+    #[tokio::test]
+    async fn file_write_rejects_paths_outside_the_roots() {
+        let dir = tempfile::tempdir().expect("каталог");
+        let outside = std::env::temp_dir().join("ixi-file-write-escape-test.txt");
+        let args = format!(r#"{{"path":"{}","content":"нет"}}"#, outside.display());
+        let outcome = write_tool(dir.path())
+            .execute(&args, &CancellationToken::new())
+            .await;
+        assert_eq!(outcome.status, OperationStatus::Fail);
+        assert!(!outside.exists(), "файл вне корней не должен создаваться");
+    }
+
+    #[tokio::test]
+    async fn file_write_rejects_parent_escape() {
+        let dir = tempfile::tempdir().expect("каталог");
+        let args = format!(
+            r#"{{"path":"{}","content":"нет"}}"#,
+            dir.path().join("..").join("escape.txt").display()
+        );
+        let outcome = write_tool(dir.path())
+            .execute(&args, &CancellationToken::new())
+            .await;
+        assert_eq!(outcome.status, OperationStatus::Fail);
+    }
+
+    #[tokio::test]
+    async fn file_write_requires_path_and_content() {
+        let dir = tempfile::tempdir().expect("каталог");
+        let tool = write_tool(dir.path());
+        for args in [r#"{}"#, r#"{"path":"a.txt"}"#, r#"{"content":"текст"}"#] {
+            let outcome = tool.execute(args, &CancellationToken::new()).await;
+            assert_eq!(outcome.status, OperationStatus::Fail, "args: {args}");
+        }
+    }
+
+    #[tokio::test]
+    async fn file_write_contract_promises_no_change() {
+        let dir = tempfile::tempdir().expect("каталог");
+        assert_eq!(
+            write_tool(dir.path()).postcondition(),
+            Postcondition::NoChange
+        );
     }
 
     // ─── громкость ─────────────────────────────────────────────────────────
@@ -1577,6 +1868,43 @@ mod tests {
         assert_eq!(outcome.status, OperationStatus::Unavailable);
     }
 
+    /// `url.open` сообщает адрес и прямо говорит, что переход не подтверждён.
+    ///
+    /// Иначе модель считает «передан браузеру» доказанным «сайт открылся»:
+    /// так и случилось в живом прогоне 2026-11-01 на 9B.
+    #[test]
+    fn url_open_reports_the_address_but_not_a_completed_navigation() {
+        let note = opened_url_note("https://example.com/page");
+        assert!(note.contains("https://example.com/page"), "{note}");
+        assert!(note.contains("не подтверждён"), "{note}");
+        assert!(note.contains("window.list"), "{note}");
+    }
+
+    /// Честные URL обязаны проходить проверку: параметры через `&` и
+    /// процентное кодирование — это стандарт, а не атака. Прогон
+    /// 2026-11-02: проверка отклоняла большинство реальных ссылок, модель
+    /// получала «URL отклонён проверкой безопасности» на ровном месте.
+    #[test]
+    fn real_world_urls_pass_the_safety_check() {
+        for url in [
+            "https://www.youtube.com/watch?v=abc&list=xyz",
+            "https://www.metеoblue.com/ru/%D0%BF%D0%BE%D0%B3%D0%BE%D0%B4%D0%B0",
+            "https://ru.wikipedia.org/wiki/%D0%9C%D0%BE%D1%81%D0%BA%D0%B2%D0%B0",
+            "https://example.com/path?q=тест",
+            "http://example.com/a'b",
+        ] {
+            assert!(is_safe_url(url), "отклонён честный URL: {url}");
+        }
+        for url in [
+            "javascript:alert(1)",
+            "example.com",                    // нет схемы
+            "https://example.com/a b",        // пробел
+            "https://example.com/\"quoted\"", // кавычки
+        ] {
+            assert!(!is_safe_url(url), "пропущен опасный URL: {url}");
+        }
+    }
+
     /// Инструменты, которым экран не важен, обязаны обещать `NoChange`.
     ///
     /// Проверка результата сравнивает фактическое изменение с обещанным
@@ -1590,6 +1918,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("каталог");
         let tools = crate::registry::base_contracted_tools(
             vec![dir.path().to_path_buf()],
+            vec![dir.path().to_path_buf()],
             dir.path().join("notes"),
         );
         let screen_agnostic = [
@@ -1597,6 +1926,7 @@ mod tests {
             "sys.info",
             "file.find",
             "doc.read",
+            "file.write",
             "proc.list",
             "note.create",
             "volume.set",

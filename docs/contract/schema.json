@@ -77,6 +77,85 @@
         "learning_idle_maintenance",
         "knowledge_graph",
         "knowledge_path",
+        "memory_graph_query",
+        "memory_graph_alias",
+        "memory_entry_update",
+        "memory_graph_coverage",
+        "memory_graph_remember",
+        "memory_graph_forget",
+        "memory_graph_reindex",
+        "memory_history_search",
+        "memory_history_forget",
+        "memory_history_settings",
+        "memory_history_status",
+        "memory_history_clear",
+        "memory_history_retention",
+        "memory_wiki_search",
+        "memory_wiki_page",
+        "memory_wiki_save",
+        "memory_wiki_delete",
+        "clipboard_history_status",
+        "clipboard_history_settings",
+        "clipboard_history_search",
+        "clipboard_history_capture",
+        "clipboard_history_pin",
+        "clipboard_history_forget",
+        "clipboard_history_exclude",
+        "clipboard_history_clear",
+        "clipboard_history_exclusions",
+        "clipboard_history_auto_capture",
+        "clipboard_history_auto_status",
+        "system_processes",
+        "system_windows",
+        "system_services",
+        "system_process_terminate",
+        "filesystem_roots",
+        "filesystem_root_set",
+        "filesystem_index",
+        "filesystem_search",
+        "filesystem_move_preview",
+        "filesystem_move_commit",
+        "file_recover",
+        "window_layouts",
+        "window_layout_save",
+        "window_layout_apply",
+        "power_schedule_list",
+        "power_schedule_add",
+        "power_schedule_remove",
+        "system_temperature",
+        "macro_save",
+        "macro_list",
+        "macro_set_enabled",
+        "macro_preview",
+        "macro_run",
+        "macro_delete",
+        "prompt_eval_runs",
+        "prompt_eval_save",
+        "evolution_schedule",
+        "evolution_schedule_list",
+        "evolution_schedule_set",
+        "evolution_schedule_delete",
+        "smarthome_devices",
+        "smarthome_state",
+        "smarthome_command",
+        "mobile_pairing_status",
+        "mobile_pairing_revoke",
+        "calendar_events",
+        "mail_search",
+        "mail_draft",
+        "mail_draft_list",
+        "media_playlist",
+        "media_queue_add",
+        "media_library_add",
+        "media_queue_list",
+        "media_queue_remove",
+        "media_queue_play_next",
+        "integration_list",
+        "integration_configure",
+        "integration_test",
+        "integration_remove",
+        "mobile_pairing_enable",
+        "mobile_pairing_disable",
         "media_now_playing",
         "weather",
         "update_check",
@@ -1344,6 +1423,1517 @@
       "group": "learning",
       "mutating": false,
       "name": "knowledge_path"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "depth": {
+            "description": "Глубина обхода, не более трёх связей.",
+            "type": "integer"
+          },
+          "predicate": {
+            "description": "Тип отношения для фильтрации.",
+            "type": "string"
+          },
+          "subject": {
+            "description": "Имя сущности.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "subject"
+        ],
+        "type": "object"
+      },
+      "doc": "Ответить на вопрос по явным фактам личного графа; неизвестные факты не додумываются.",
+      "group": "memory",
+      "mutating": false,
+      "name": "memory_graph_query"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "alias": {
+            "description": "Падежная форма или псевдоним.",
+            "type": "string"
+          },
+          "canonicalName": {
+            "description": "Каноническое имя.",
+            "type": "string"
+          },
+          "kind": {
+            "description": "Тип сущности.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "canonicalName",
+          "alias"
+        ],
+        "type": "object"
+      },
+      "doc": "Добавить проверенный пользователем алиас к канонической сущности.",
+      "group": "memory",
+      "mutating": true,
+      "name": "memory_graph_alias"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "Идентификатор записи.",
+            "type": "integer"
+          },
+          "value": {
+            "description": "Новое значение.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "value"
+        ],
+        "type": "object"
+      },
+      "doc": "Изменить значение сохранённой записи памяти с сохранением истории; для graph:* фактов синхронизируется источник.",
+      "group": "memory",
+      "mutating": true,
+      "name": "memory_entry_update"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "doc": "Метрика полноты извлечения сущностей из knowledge_feed; tier 2 не включается автоматически.",
+      "group": "memory",
+      "mutating": false,
+      "name": "memory_graph_coverage"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "object": {
+            "description": "Литерал или имя сущности-объекта.",
+            "type": "string"
+          },
+          "objectIsEntity": {
+            "description": "Считать объект сущностью графа.",
+            "type": "boolean"
+          },
+          "predicate": {
+            "description": "Короткое имя отношения.",
+            "type": "string"
+          },
+          "subject": {
+            "description": "Сущность-субъект.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "subject",
+          "predicate",
+          "object"
+        ],
+        "type": "object"
+      },
+      "doc": "Явно сохранить пользовательский факт с provenance и ссылкой на запись памяти.",
+      "group": "memory",
+      "mutating": true,
+      "name": "memory_graph_remember"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "relationId": {
+            "description": "Идентификатор связи графа.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "relationId"
+        ],
+        "type": "object"
+      },
+      "doc": "Удалить отношение из личного графа, сохранив исходную запись памяти.",
+      "group": "memory",
+      "mutating": true,
+      "name": "memory_graph_forget"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "doc": "Переиндексировать только явно сохранённые graph:* записи в личный граф.",
+      "group": "memory",
+      "mutating": true,
+      "name": "memory_graph_reindex"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "description": "Максимум совпадений.",
+            "type": "integer"
+          },
+          "query": {
+            "description": "Поисковый запрос.",
+            "type": "string"
+          },
+          "sinceMs": {
+            "description": "Начало периода в Unix ms.",
+            "type": "integer"
+          },
+          "untilMs": {
+            "description": "Конец периода в Unix ms.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "type": "object"
+      },
+      "doc": "Полнотекстовый поиск по локальной истории диалогов и команд с фильтром времени.",
+      "group": "memory",
+      "mutating": false,
+      "name": "memory_history_search"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "Идентификатор записи истории.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "doc": "Удалить одну реплику из поискового индекса истории.",
+      "group": "memory",
+      "mutating": true,
+      "name": "memory_history_forget"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "description": "Включить сбор истории; false выключает и очищает индекс.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "type": "object"
+      },
+      "doc": "Включить или выключить локальную историю; выключение очищает накопленные реплики.",
+      "group": "memory",
+      "mutating": true,
+      "name": "memory_history_settings"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "doc": "Состояние opt-in настройки, число реплик и сохранённый срок хранения локальной истории диалогов.",
+      "group": "memory",
+      "mutating": false,
+      "name": "memory_history_status"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "doc": "Полностью очистить локальную историю диалогов.",
+      "group": "memory",
+      "mutating": true,
+      "name": "memory_history_clear"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "days": {
+            "description": "Срок хранения 1–3650 дней.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "days"
+        ],
+        "type": "object"
+      },
+      "doc": "Удалить записи диалогов старше заданного числа дней.",
+      "group": "memory",
+      "mutating": true,
+      "name": "memory_history_retention"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "description": "Максимум страниц.",
+            "type": "integer"
+          },
+          "query": {
+            "description": "Искомые слова.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "type": "object"
+      },
+      "doc": "Искать явные локальные wiki-страницы и backlinks по заголовку и содержимому.",
+      "group": "memory",
+      "mutating": false,
+      "name": "memory_wiki_search"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "slug": {
+            "description": "Стабильный slug страницы.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "slug"
+        ],
+        "type": "object"
+      },
+      "doc": "Прочитать страницу личной wiki с исходной provenance.",
+      "group": "memory",
+      "mutating": false,
+      "name": "memory_wiki_page"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "body": {
+            "description": "Markdown-текст страницы.",
+            "type": "string"
+          },
+          "source": {
+            "description": "Provenance источника, например user или memory:42.",
+            "type": "string"
+          },
+          "title": {
+            "description": "Заголовок страницы.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "body"
+        ],
+        "type": "object"
+      },
+      "doc": "Создать или обновить явную wiki-страницу и ссылки из [[slug]].",
+      "group": "memory",
+      "mutating": true,
+      "name": "memory_wiki_save"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "slug": {
+            "description": "Стабильный slug страницы.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "slug"
+        ],
+        "type": "object"
+      },
+      "doc": "Удалить wiki-страницу; исходные записи памяти и графовые факты не затрагиваются.",
+      "group": "memory",
+      "mutating": true,
+      "name": "memory_wiki_delete"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "doc": "Состояние истории буфера обмена и privacy settings.",
+      "group": "memory",
+      "mutating": false,
+      "name": "clipboard_history_status"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "description": "Включить сбор (false отключает и удаляет незакреплённое).",
+            "type": "boolean"
+          },
+          "maxItems": {
+            "description": "Лимит записей от 10 до 5000.",
+            "type": "integer"
+          },
+          "retentionDays": {
+            "description": "Срок хранения от 1 до 90 дней.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "type": "object"
+      },
+      "doc": "Включить/выключить opt-in историю буфера и retention limits.",
+      "group": "memory",
+      "mutating": true,
+      "name": "clipboard_history_settings"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "description": "Максимум совпадений.",
+            "type": "integer"
+          },
+          "query": {
+            "description": "Поисковый запрос.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "type": "object"
+      },
+      "doc": "Найти текстовые фрагменты в локальной истории буфера.",
+      "group": "memory",
+      "mutating": false,
+      "name": "clipboard_history_search"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "doc": "По команде пользователя сохранить текущий текст буфера (opt-in).",
+      "group": "memory",
+      "mutating": true,
+      "name": "clipboard_history_capture"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "Идентификатор фрагмента.",
+            "type": "integer"
+          },
+          "pinned": {
+            "description": "Закрепить фрагмент.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "pinned"
+        ],
+        "type": "object"
+      },
+      "doc": "Закрепить или открепить фрагмент буфера.",
+      "group": "memory",
+      "mutating": true,
+      "name": "clipboard_history_pin"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "Идентификатор фрагмента.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "doc": "Удалить один фрагмент буфера.",
+      "group": "memory",
+      "mutating": true,
+      "name": "clipboard_history_forget"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "excluded": {
+            "description": "Исключить приложение.",
+            "type": "boolean"
+          },
+          "executable": {
+            "description": "Имя executable без пути.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "executable",
+          "excluded"
+        ],
+        "type": "object"
+      },
+      "doc": "Добавить или удалить приложение в privacy-исключениях буфера.",
+      "group": "memory",
+      "mutating": true,
+      "name": "clipboard_history_exclude"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "doc": "Очистить всю историю буфера, включая закреплённые элементы.",
+      "group": "memory",
+      "mutating": true,
+      "name": "clipboard_history_clear"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "doc": "Список исключённых приложений для истории буфера.",
+      "group": "memory",
+      "mutating": false,
+      "name": "clipboard_history_exclusions"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "description": "Включить авто-сбор.",
+            "type": "boolean"
+          },
+          "pollMs": {
+            "description": "Интервал опроса 500–10000 мс.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "type": "object"
+      },
+      "doc": "Включить opt-in автоматический опрос буфера; требуется history enabled.",
+      "group": "memory",
+      "mutating": true,
+      "name": "clipboard_history_auto_capture"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "doc": "Состояние авто-сбора истории буфера.",
+      "group": "memory",
+      "mutating": false,
+      "name": "clipboard_history_auto_status"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "query": {
+            "description": "Фильтр по имени процесса.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "doc": "Список процессов с фактическими PID и потреблением памяти.",
+      "group": "system",
+      "mutating": false,
+      "name": "system_processes"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "doc": "Список реальных окон и активного окна.",
+      "group": "system",
+      "mutating": false,
+      "name": "system_windows"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "doc": "Список системных служб и их состояния (read-only).",
+      "group": "system",
+      "mutating": false,
+      "name": "system_services"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "confirm": {
+            "description": "Явное подтверждение пользователя; без него ядро откажет.",
+            "type": "boolean"
+          },
+          "force": {
+            "description": "Принудительное завершение после подтверждения.",
+            "type": "boolean"
+          },
+          "pid": {
+            "description": "PID процесса.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "pid",
+          "confirm"
+        ],
+        "type": "object"
+      },
+      "doc": "Завершить подтверждённый пользователем процесс по PID; системные процессы запрещены.",
+      "group": "system",
+      "mutating": true,
+      "name": "system_process_terminate"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "doc": "Список явно разрешённых корней файлового индекса.",
+      "group": "system",
+      "mutating": false,
+      "name": "filesystem_roots"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "description": "Разрешить индексирование этого каталога.",
+            "type": "boolean"
+          },
+          "path": {
+            "description": "Канонический каталог.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "enabled"
+        ],
+        "type": "object"
+      },
+      "doc": "Добавить или убрать разрешённый корень файлового индекса.",
+      "group": "system",
+      "mutating": true,
+      "name": "filesystem_root_set"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "maxFiles": {
+            "description": "Не более 100000 файлов за проход.",
+            "type": "integer"
+          },
+          "root": {
+            "description": "Один из заранее разрешённых корней.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "root"
+        ],
+        "type": "object"
+      },
+      "doc": "Индексировать имена и метаданные файлов только в выбранном корне.",
+      "group": "system",
+      "mutating": true,
+      "name": "filesystem_index"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "extension": {
+            "description": "Например pdf.",
+            "type": "string"
+          },
+          "limit": {
+            "description": "Максимум результатов.",
+            "type": "integer"
+          },
+          "modifiedAfterMs": {
+            "description": "Минимальное время изменения в Unix ms.",
+            "type": "integer"
+          },
+          "query": {
+            "description": "Искомые слова в имени/пути.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "type": "object"
+      },
+      "doc": "Найти файлы по локальному индексу имени, расширению и времени изменения.",
+      "group": "system",
+      "mutating": false,
+      "name": "filesystem_search"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "paths": {
+            "description": "JSON-массив абсолютных путей.",
+            "type": "string"
+          },
+          "target": {
+            "description": "Каталог назначения внутри того же разрешённого корня.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "paths",
+          "target"
+        ],
+        "type": "object"
+      },
+      "doc": "Показать список файлов для переноса и подготовить короткоживущий preview token.",
+      "group": "system",
+      "mutating": true,
+      "name": "filesystem_move_preview"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "confirm": {
+            "description": "Явное подтверждение пользователя.",
+            "type": "boolean"
+          },
+          "token": {
+            "description": "Короткоживущий токен preview.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token",
+          "confirm"
+        ],
+        "type": "object"
+      },
+      "doc": "Переместить ранее подтверждённый список файлов в выбранный каталог внутри разрешённого корня; операция журналируется и обратима.",
+      "group": "system",
+      "mutating": true,
+      "name": "filesystem_move_commit"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "token": {
+            "description": "Токен выполненного перемещения.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token"
+        ],
+        "type": "object"
+      },
+      "doc": "Отменить последнее перемещение файлов, пока обратная операция безопасна.",
+      "group": "system",
+      "mutating": true,
+      "name": "file_recover"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "doc": "Список сохранённых раскладок окон.",
+      "group": "system",
+      "mutating": false,
+      "name": "window_layouts"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "description": "Название раскладки.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "doc": "Сохранить текущие видимые окна как именованную раскладку.",
+      "group": "system",
+      "mutating": true,
+      "name": "window_layout_save"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "description": "Название раскладки.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "doc": "Применить сохранённую раскладку к найденным окнам.",
+      "group": "system",
+      "mutating": true,
+      "name": "window_layout_apply"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "doc": "Legacy: пустой список, так как автоматический исполнитель сна/гибернации не подключён.",
+      "group": "system",
+      "mutating": false,
+      "name": "power_schedule_list"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "description": "sleep или hibernate.",
+            "type": "string"
+          },
+          "atMs": {
+            "description": "Unix timestamp в миллисекундах.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "action",
+          "atMs"
+        ],
+        "type": "object"
+      },
+      "doc": "Legacy: fail-closed отказ, так как автоматический исполнитель сна/гибернации не подключён.",
+      "group": "system",
+      "mutating": true,
+      "name": "power_schedule_add"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "Идентификатор расписания.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "doc": "Legacy: отказ, поскольку эта версия не создаёт расписания питания.",
+      "group": "system",
+      "mutating": true,
+      "name": "power_schedule_remove"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "doc": "Показать температуру, только если платформа предоставляет реальные датчики.",
+      "group": "system",
+      "mutating": false,
+      "name": "system_temperature"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "description": "Название макроса.",
+            "type": "string"
+          },
+          "stepsJson": {
+            "description": "JSON-массив разрешённых шагов.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "stepsJson"
+        ],
+        "type": "object"
+      },
+      "doc": "Сохранить проверенную последовательность разрешённых инструментов как выключенный по умолчанию черновик.",
+      "group": "learning",
+      "mutating": true,
+      "name": "macro_save"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "doc": "Список пользовательских макросов и их состояния.",
+      "group": "learning",
+      "mutating": false,
+      "name": "macro_list"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "description": "Включить макрос.",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "Идентификатор макроса.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "enabled"
+        ],
+        "type": "object"
+      },
+      "doc": "Включить или отключить черновик макроса.",
+      "group": "learning",
+      "mutating": true,
+      "name": "macro_set_enabled"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "Идентификатор макроса.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "doc": "Показать точные шаги макроса без исполнения.",
+      "group": "learning",
+      "mutating": false,
+      "name": "macro_preview"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "confirm": {
+            "description": "Явное подтверждение пользователя.",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "Идентификатор макроса.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "confirm"
+        ],
+        "type": "object"
+      },
+      "doc": "Запустить макрос после отдельного подтверждения и валидации каждого шага.",
+      "group": "learning",
+      "mutating": true,
+      "name": "macro_run"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "Идентификатор макроса.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "doc": "Удалить сохранённый черновик макроса.",
+      "group": "learning",
+      "mutating": true,
+      "name": "macro_delete"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "description": "Максимум прогонов.",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "doc": "Список сохранённых воспроизводимых сравнений prompt/model вариантов.",
+      "group": "learning",
+      "mutating": false,
+      "name": "prompt_eval_runs"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "candidateA": {
+            "description": "Конфигурация варианта A.",
+            "type": "string"
+          },
+          "candidateB": {
+            "description": "Конфигурация варианта B.",
+            "type": "string"
+          },
+          "datasetId": {
+            "description": "Версия фиксированного набора запросов.",
+            "type": "string"
+          },
+          "metricsJson": {
+            "description": "JSON-метрики обеих сторон.",
+            "type": "string"
+          },
+          "seed": {
+            "description": "Фиксированный seed прогона.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "datasetId",
+          "candidateA",
+          "candidateB",
+          "metricsJson",
+          "seed"
+        ],
+        "type": "object"
+      },
+      "doc": "Сохранить завершённый сравнимый прогон двух вариантов и его метрики.",
+      "group": "learning",
+      "mutating": true,
+      "name": "prompt_eval_save"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "description": "Название черновика.",
+            "type": "string"
+          },
+          "specification": {
+            "description": "JSON-триггер и безопасное действие.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "specification"
+        ],
+        "type": "object"
+      },
+      "doc": "Сформировать явный черновик расписания для уже сохранённого макроса/задачи; автоматически не исполнять.",
+      "group": "learning",
+      "mutating": true,
+      "name": "evolution_schedule"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "doc": "Просмотреть черновики расписаний.",
+      "group": "learning",
+      "mutating": false,
+      "name": "evolution_schedule_list"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "description": "Включить расписание.",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "Идентификатор расписания.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "enabled"
+        ],
+        "type": "object"
+      },
+      "doc": "Включить или отключить черновик расписания.",
+      "group": "learning",
+      "mutating": true,
+      "name": "evolution_schedule_set"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "Идентификатор расписания.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "doc": "Удалить выключенный черновик расписания.",
+      "group": "learning",
+      "mutating": true,
+      "name": "evolution_schedule_delete"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "doc": "Список устройств, настроенных в локальном Home Assistant/MQTT адаптере.",
+      "group": "world",
+      "mutating": false,
+      "name": "smarthome_devices"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "deviceId": {
+            "description": "Идентификатор разрешённого устройства.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "deviceId"
+        ],
+        "type": "object"
+      },
+      "doc": "Прочитать состояние устройства из подключённой локальной интеграции.",
+      "group": "world",
+      "mutating": false,
+      "name": "smarthome_state"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "description": "Разрешённая команда.",
+            "type": "string"
+          },
+          "confirm": {
+            "description": "Явное подтверждение пользователя.",
+            "type": "boolean"
+          },
+          "deviceId": {
+            "description": "Идентификатор устройства.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "deviceId",
+          "action",
+          "confirm"
+        ],
+        "type": "object"
+      },
+      "doc": "Команда локальному устройству; требует отдельного подтверждения.",
+      "group": "world",
+      "mutating": true,
+      "name": "smarthome_command"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "doc": "Список спаренных мобильных устройств и статус отзыва ключей.",
+      "group": "world",
+      "mutating": false,
+      "name": "mobile_pairing_status"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "Идентификатор pairing.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "doc": "Отозвать ключ мобильного устройства.",
+      "group": "world",
+      "mutating": true,
+      "name": "mobile_pairing_revoke"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "fromMs": {
+            "description": "Начало периода.",
+            "type": "integer"
+          },
+          "toMs": {
+            "description": "Конец периода.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "fromMs",
+          "toMs"
+        ],
+        "type": "object"
+      },
+      "doc": "Прочитать события локально подключённого CalDAV календаря.",
+      "group": "world",
+      "mutating": false,
+      "name": "calendar_events"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "query": {
+            "description": "Поисковый запрос.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "type": "object"
+      },
+      "doc": "Искать письма в локально подключённом IMAP аккаунте.",
+      "group": "world",
+      "mutating": false,
+      "name": "mail_search"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "body": {
+            "description": "Текст черновика.",
+            "type": "string"
+          },
+          "messageId": {
+            "description": "Идентификатор письма.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "messageId",
+          "body"
+        ],
+        "type": "object"
+      },
+      "doc": "Создать локальный черновик ответа; отправки не выполняет.",
+      "group": "world",
+      "mutating": true,
+      "name": "mail_draft"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "doc": "Список сохранённых локальных черновиков писем; отправка не выполняется.",
+      "group": "world",
+      "mutating": false,
+      "name": "mail_draft_list"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "doc": "Список поддерживаемых локальных media playlists.",
+      "group": "world",
+      "mutating": false,
+      "name": "media_playlist"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "itemId": {
+            "description": "Идентификатор трека из каталога.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "itemId"
+        ],
+        "type": "object"
+      },
+      "doc": "Добавить известный локальный медиа-трек в очередь.",
+      "group": "world",
+      "mutating": true,
+      "name": "media_queue_add"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "description": "audio или video.",
+            "type": "string"
+          },
+          "title": {
+            "description": "Название для локальной библиотеки.",
+            "type": "string"
+          },
+          "uri": {
+            "description": "Локальный путь к медиафайлу.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "uri",
+          "title",
+          "kind"
+        ],
+        "type": "object"
+      },
+      "doc": "Добавить локальный media URI после проверки доступного пути.",
+      "group": "world",
+      "mutating": true,
+      "name": "media_library_add"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "doc": "Локальная очередь/библиотека медиа.",
+      "group": "world",
+      "mutating": false,
+      "name": "media_queue_list"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "position": {
+            "description": "Позиция queue item.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "position"
+        ],
+        "type": "object"
+      },
+      "doc": "Удалить локальный элемент из очереди воспроизведения.",
+      "group": "world",
+      "mutating": true,
+      "name": "media_queue_remove"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "doc": "Удалить первый элемент очереди и передать выбранный локальный файл системному media player.",
+      "group": "world",
+      "mutating": true,
+      "name": "media_queue_play_next"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "doc": "Локальные интеграции и их фактическое состояние подключения.",
+      "group": "world",
+      "mutating": false,
+      "name": "integration_list"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "description": "Разрешить использование интеграции.",
+            "type": "boolean"
+          },
+          "endpoint": {
+            "description": "Локальный или явно указанный endpoint.",
+            "type": "string"
+          },
+          "kind": {
+            "description": "imap, caldav или mqtt.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "endpoint"
+        ],
+        "type": "object"
+      },
+      "doc": "Настроить адрес IMAP/CalDAV/MQTT endpoint без записи пароля в журнал.",
+      "group": "world",
+      "mutating": true,
+      "name": "integration_configure"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "Идентификатор интеграции.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "doc": "Проверить подключение и TLS сертификат явно настроенной интеграции.",
+      "group": "world",
+      "mutating": false,
+      "name": "integration_test"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "Идентификатор интеграции.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "doc": "Отключить интеграцию и удалить её конфигурацию/локальный токен.",
+      "group": "world",
+      "mutating": true,
+      "name": "integration_remove"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "port": {
+            "description": "Локальный TCP-порт 1024–65535.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "port"
+        ],
+        "type": "object"
+      },
+      "doc": "Включить только локальный pairing listener на выбранном порту.",
+      "group": "world",
+      "mutating": true,
+      "name": "mobile_pairing_enable"
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "doc": "Выключить pairing listener и запретить новые мобильные сессии.",
+      "group": "world",
+      "mutating": true,
+      "name": "mobile_pairing_disable"
     },
     {
       "args": {

@@ -4,7 +4,7 @@
 ; Пользовательская установка, без обязательных прав администратора.
 
 #define AppName "IXI"
-#define AppVersion "0.12.0"
+#define AppVersion "1.0.0"
 #define AppPublisher "IXI project"
 #define AppExe "IXI.exe"
 
@@ -40,7 +40,6 @@ Name: "aimodels"; Description: "Скачать компоненты ИИ (мод
 [Files]
 ; Собранное приложение: Electron, оболочка, интерфейс и ядро внутри.
 Source: "..\dist\IXI\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "..\target\release\ixi-cli.exe"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion isreadme
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\config\ixi.example.toml"; DestDir: "{app}\config"; DestName: "ixi.toml"; Flags: ignoreversion onlyifdoesntexist
@@ -52,7 +51,6 @@ Source: "..\scripts\fetch_model.ps1"; DestDir: "{app}\scripts"; Flags: ignorever
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExe}"
 Name: "{group}\Загрузить компоненты ИИ"; Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\scripts\fetch_runtime.ps1"""; WorkingDir: "{app}"; Comment: "Скачать модель, распознавание и синтез речи";
-Name: "{group}\Диагностика IXI"; Filename: "{app}\ixi-cli.exe"; Parameters: "--self-check"; WorkingDir: "{app}"
 Name: "{group}\Удалить {#AppName}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
 

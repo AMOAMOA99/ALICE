@@ -102,9 +102,9 @@ pub use traits::{
     LaunchOutcome, LaunchRequest, LogService, MicrophoneService, MonitorInfo, MouseButton,
     NetworkService, OcrMode, OcrService, OcrText, OcrWord, OutputDevice, PcmFormat, ProbeOutcome,
     ProcessInfo, ProcessService, ScreenCapture, ScreenService, ServiceControl, SpeechRequest,
-    SpeechService, SpeechVoice, SystemInfo, SystemInfoService, UiAutomationService, UiNode,
-    UiQuery, UiRect, UiTree, UnitStatus, VoiceReference, VolumeState, WindowInfo, WindowService,
-    WindowState, CONTRACTS,
+    SpeechService, SpeechVoice, SystemInfo, SystemInfoService, TemperatureReading,
+    UiAutomationService, UiNode, UiQuery, UiRect, UiTree, UnitStatus, VoiceReference, VolumeState,
+    WindowInfo, WindowService, WindowState, CONTRACTS,
 };
 
 /// Переменная окружения, которой отмечаются подтверждённые прогоны на других ОС.

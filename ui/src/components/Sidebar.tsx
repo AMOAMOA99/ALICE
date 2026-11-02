@@ -18,14 +18,14 @@ export function Sidebar({ current, onNavigate, coreStatus, version }: SidebarPro
         type="button"
         className="brand"
         onClick={() => onNavigate("home")}
-        title="Командный центр"
+        title="Главная страница"
       >
         <span className="brand__mark" aria-hidden="true">
           <img className="brand__icon" src={brandIcon} alt="" draggable={false} />
         </span>
         <span className="brand__text">
           <strong>IXI</strong>
-          <small>Command Center</small>
+          <small>Личный помощник</small>
         </span>
       </button>
 
@@ -42,6 +42,8 @@ export function Sidebar({ current, onNavigate, coreStatus, version }: SidebarPro
                   type="button"
                   className={`nav__item${active ? " nav__item--active" : ""}`}
                   aria-current={active ? "page" : undefined}
+                  aria-label={item.label}
+                  title={item.label}
                   onClick={() => onNavigate(item.id)}
                 >
                   <Icon size={17} strokeWidth={1.8} aria-hidden="true" />
@@ -56,8 +58,8 @@ export function Sidebar({ current, onNavigate, coreStatus, version }: SidebarPro
       <div className="sidebar__hint">
         <Layers size={15} aria-hidden="true" />
         <div>
-          <strong>Панели раскрываются</strong>
-          <p>Нажмите на карточку в командном центре — откроется подробный раздел.</p>
+          <strong>Нужны подробности?</strong>
+          <p>Нажмите на карточку, чтобы открыть соответствующую страницу.</p>
         </div>
       </div>
 

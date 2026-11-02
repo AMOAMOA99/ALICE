@@ -29,7 +29,7 @@ flash_attn to be enabled»). Скрипт всегда передаёт `--flash
 
 Использование:
     python -X utf8 services/voice/bench_kv_cache.py
-    python -X utf8 services/voice/bench_kv_cache.py --model Qwen3.5-9B-Q4_K_M.gguf
+    python -X utf8 services/voice/bench_kv_cache.py --model Huihui-Qwen3.5-9B-abliterated.Q4_K_M.gguf
     python -X utf8 services/voice/bench_kv_cache.py --context 4096 --repeats 3
 """
 
@@ -332,7 +332,7 @@ def estimate_mib(model: Path, context: int) -> dict[str, float] | None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Замер VRAM KV-кэша llama.cpp")
-    parser.add_argument("--model", default="Qwen3.5-9B-Q4_K_M.gguf")
+    parser.add_argument("--model", default="Huihui-Qwen3.5-9B-abliterated.Q4_K_M.gguf")
     parser.add_argument("--context", type=int, default=4096)
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--port", type=int, default=18600)

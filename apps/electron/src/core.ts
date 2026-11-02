@@ -40,9 +40,12 @@ const LONG_COMMANDS = new Set([
   "synthesize_speech",
   "update_check",
   "update_install",
+  "filesystem_index",
+  "memory_graph_reindex",
 ]);
 const DEFAULT_TIMEOUT_MS = 30_000;
 const LONG_TIMEOUT_MS = 300_000;
+const VOICE_TIMEOUT_MS = 120_000;
 
 const ROOT = path.resolve(__dirname, "../../..");
 
@@ -86,9 +89,15 @@ function executableCandidates(): string[] {
   }
   if (app.isPackaged) {
     candidates.push(path.join(process.resourcesPath, "core", name));
+    candidates.push(path.join(ROOT, "target", "release", name));
+    candidates.push(path.join(ROOT, "target", "debug", name));
+  } else {
+    // In dev/smoke, prefer the daemon just built for the current checkout.
+    // A stale release binary may have a different command contract and must
+    // not shadow the matching debug daemon.
+    candidates.push(path.join(ROOT, "target", "debug", name));
+    candidates.push(path.join(ROOT, "target", "release", name));
   }
-  candidates.push(path.join(ROOT, "target", "release", name));
-  candidates.push(path.join(ROOT, "target", "debug", name));
   return candidates;
 }
 
@@ -318,9 +327,12 @@ export async function coreRequest(
   }
 
   const id = nextId++;
-  const timeoutMs = LONG_COMMANDS.has(command)
-    ? LONG_TIMEOUT_MS
-    : DEFAULT_TIMEOUT_MS;
+  const timeoutMs =
+    command === "voice_stream" || command === "transcribe_audio"
+      ? VOICE_TIMEOUT_MS
+      : LONG_COMMANDS.has(command)
+        ? LONG_TIMEOUT_MS
+        : DEFAULT_TIMEOUT_MS;
 
   return new Promise<unknown>((resolve, reject) => {
     const timer = setTimeout(() => {

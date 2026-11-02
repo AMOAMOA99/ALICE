@@ -3,9 +3,9 @@
 //! Модель предлагает вызов, но исполняет его ядро — через общие контракты
 //! [`ixi_tools`] и матрицу разрешений [`ixi_security::PermissionPolicy`]
 //! ([`ToolBridge::policy`]). Модель не получает новых прав: нет разрешения —
-//! нет выполнения, даже если вызов выглядит безопасным. Рискованные действия
-//! требуют подтверждения пользователя ([`Confirmer`]); без подтверждения
-//! вызов возвращает `ConfirmRequired` и ничего не выполняет.
+//! нет выполнения, даже если вызов выглядит безопасным. Только опасные
+//! действия требуют подтверждения пользователя ([`Confirmer`]); обратимые
+//! вызовы исполняются без диалога, если нужное разрешение выдано.
 
 use crate::error::{AiError, Result};
 use crate::message::{ChatRequest, ChatResponse, Message, ToolCall, ToolSpec};
@@ -126,22 +126,16 @@ pub struct ToolBridge {
     ledger: PermissionLedger,
 }
 
-/// Подтверждение рискованного действия у пользователя.
-///
-/// Мост сам не решает, рискнуть ли: он спрашивает того, кто отвечает перед
-/// человеком (окно интерфейса). Нет подтверждения — нет действия.
+/// Подтверждение опасного действия у пользователя. Для обратимых действий
+/// подтверждение не запрашивается политикой.
 pub trait Confirmer: Send + Sync {
     /// `true` — пользователь разрешил, `false` — отказал или не ответил.
     fn confirm(&self, request: &PermissionRequest, description: &str) -> bool;
 }
 
-/// Безопасный дефолт без UI-подтверждения: разрешает действия, которые уже
-/// прошли политику (разрешения выданы и не опасны). Опасные (`Dangerous`)
-/// молча не подтверждаются и честно не выполняются.
-///
-/// Недоверенное происхождение (`Untrusted`) — тоже не подтверждается: текст
-/// со страницы или из чужого окна не может «дать разрешение» сам у себя.
-/// Подтверждать такое действие должен человек, увидевший его.
+/// Безопасный дефолт для обратимых действий, которые прошли политику и имеют
+/// разрешения. Опасные (`Dangerous`) требуют отдельного подтверждения;
+/// внешний текст сам по себе его не даёт.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct GrantedAutoApprove;
 
@@ -439,8 +433,9 @@ impl ToolBridge {
         // контекста: текст со страницы остаётся чужим текстом.
         let mut action_provenance = context;
 
-        // Спрашиваем пользователя только после проверки аргументов: незачем
-        // показывать подтверждение для вызова, который и так не выполнится.
+        // При Dangerous policy запрашивает пользователя после проверки
+        // аргументов: не показываем подтверждение для вызова, который и так
+        // не выполнится.
         if let Some(reason) = pending {
             let description = tool.describe_action(&call.arguments.to_string());
             let allowed = match &self.confirmer {
@@ -559,7 +554,7 @@ impl ToolBridge {
             chain,
             call,
             &outcome,
-            "ok",
+            if outcome.is_success() { "ok" } else { "failed" },
             if outcome.is_success() { "ok" } else { "failed" },
             "",
         );
@@ -664,6 +659,20 @@ pub async fn run_tool_loop(
     max_rounds: u8,
     chain: &Chain,
 ) -> Result<ToolLoopOutcome> {
+    run_tool_loop_with_filter(provider, bridge, request, cancel, max_rounds, chain, None).await
+}
+
+/// Вариант агентского цикла, который объявляет модели только релевантные
+/// инструменты и учитывает их схемы в бюджете контекста.
+pub async fn run_tool_loop_with_filter(
+    provider: &dyn AiProvider,
+    bridge: &ToolBridge,
+    request: ChatRequest,
+    cancel: &CancelScope,
+    max_rounds: u8,
+    chain: &Chain,
+    allowed_tools: Option<&[String]>,
+) -> Result<ToolLoopOutcome> {
     request.validate()?;
     if max_rounds == 0 {
         return Err(AiError::Invalid(
@@ -671,7 +680,37 @@ pub async fn run_tool_loop(
         ));
     }
 
-    let tools = bridge.specs();
+    let tools: Vec<ToolSpec> = bridge
+        .specs()
+        .into_iter()
+        .filter(|tool| {
+            allowed_tools.as_ref().map_or(true, |allowed| {
+                allowed.iter().any(|name| name == &tool.name)
+            })
+        })
+        .collect();
+    let max_context = provider.capabilities().max_context.max(1024);
+    let tool_chars = tools
+        .iter()
+        .map(|tool| tool.name.len() + tool.description.len() + tool.parameters.to_string().len())
+        .sum::<usize>();
+    // Схемы — это ASCII-JSON: замер `/tokenize` (Qwen3.5-9B, 2026-11-01) дал
+    // 6984 символа = 1977 токенов, то есть 3,53 символа на токен. Делим на 3:
+    // 15 % запаса хватает на экранирование и кириллицу в описаниях. Прежние
+    // «2 символа на токен» и вовсе «1 символ = 1 токен» вычитали из окна вдвое
+    // и втрое больше настоящего, и полный арсенал из 21 схемы вытеснял
+    // системный промпт из контекста.
+    let tool_tokens = tool_chars.div_ceil(3);
+    let budget_window = max_context
+        .saturating_sub(tool_tokens.saturating_add(128))
+        .max(512);
+    let reply_reserve =
+        (request.max_tokens.unwrap_or(400) as usize).min((budget_window / 4).max(64));
+    let budget = crate::context::ContextBudget::new(
+        budget_window,
+        reply_reserve,
+        crate::context::CHARS_PER_TOKEN,
+    )?;
     let mut messages = request.messages.clone();
     let mut tool_results = Vec::new();
     let token = cancel.token();
@@ -680,18 +719,54 @@ pub async fn run_tool_loop(
     // попали внешние данные, все последующие вызовы в этом диалоге
     // рассматриваются как выросшие из недоверенного источника.
     let mut context = request.provenance();
+    // Вызовы, уже исполненные в этом цикле: (имя, сериализованные аргументы).
+    // Повтор одинакового вызова — признак зависания модели: она снова зовёт
+    // window.list, не продвигаясь к действию. Второй раз тот же вызов не
+    // исполняется — модель получает указание сменить подход.
+    let mut seen_calls: BTreeSet<(String, String)> = BTreeSet::new();
 
     for round in 1..=max_rounds {
         if cancel.is_cancelled() {
             return Err(AiError::Cancelled);
         }
         let mut call_request = request.clone();
-        call_request.messages = messages.clone();
+        call_request.messages = crate::context::fit(&messages, &budget)?.messages;
         call_request.tools = tools.clone();
 
         response = tokio::task::block_in_place(|| provider.generate(&call_request, cancel))?;
 
         if response.tool_calls.is_empty() {
+            // Слабые локальные модели иногда печатают вызов текстом вместо
+            // настоящего tool call. Намерение выражено — исполняем его, как
+            // если бы модель вызвала инструмент: иначе просьба «включи порно
+            // в браузере» заканчивалась бесполезным «модель вернула
+            // некорректный ответ» (живой прогон 2026-11-01).
+            if let Some(call) = text_tool_call(&response.text, bridge) {
+                let key = (call.name.clone(), call.arguments.to_string());
+                if seen_calls.contains(&key) {
+                    messages.push(Message::assistant_tool_calls(vec![call.clone()]));
+                    let nudge = ToolOutcome {
+                        call_id: call.id.clone(),
+                        name: call.name.clone(),
+                        status: OperationStatus::Fail,
+                        content: "Этот инструмент с теми же аргументами уже вызывался. \
+                            Не повторяй тот же вызов — действуй иначе: выбери другой инструмент \
+                            или измени аргументы."
+                            .to_string(),
+                        provenance: context,
+                        sources: Vec::new(),
+                    };
+                    messages.push(nudge.to_message());
+                    continue;
+                }
+                seen_calls.insert(key);
+                messages.push(Message::assistant_tool_calls(vec![call.clone()]));
+                let outcome = bridge.execute_in_chain(&call, &token, context, chain).await;
+                context = context.combine(outcome.provenance);
+                messages.push(outcome.to_message());
+                tool_results.push(outcome);
+                continue;
+            }
             return Ok(ToolLoopOutcome {
                 response,
                 rounds: round,
@@ -720,6 +795,23 @@ pub async fn run_tool_loop(
 
         messages.push(Message::assistant_tool_calls(response.tool_calls.clone()));
         for call in &response.tool_calls {
+            let key = (call.name.clone(), call.arguments.to_string());
+            if seen_calls.contains(&key) {
+                let nudge = ToolOutcome {
+                    call_id: call.id.clone(),
+                    name: call.name.clone(),
+                    status: OperationStatus::Fail,
+                    content: "Этот инструмент с теми же аргументами уже вызывался. \
+                        Не повторяй тот же вызов — действуй иначе: выбери другой инструмент \
+                        или измени аргументы."
+                        .to_string(),
+                    provenance: context,
+                    sources: Vec::new(),
+                };
+                messages.push(nudge.to_message());
+                continue;
+            }
+            seen_calls.insert(key);
             let outcome = bridge.execute_in_chain(call, &token, context, chain).await;
             // Результат чтения внешнего мира окрашивает дальнейший контекст.
             context = context.combine(outcome.provenance);
@@ -736,6 +828,83 @@ pub async fn run_tool_loop(
     })
 }
 
+/// Вызов инструмента, напечатанный текстом вместо tool call.
+///
+/// Слабые модели (1.7B) пишут `{"name": "url.open", "arguments": {"url": …}}`
+/// в поле ответа: шаблон не распознал их как вызов. Намерение при этом
+/// выражено полностью — имя инструмента и аргументы есть, — поэтому вызов
+/// исполняется, а не превращается в «модель вернула некорректный ответ».
+/// Принимаются варианты с `arguments`/`parameters` (строкой JSON или
+/// объектом) и обёртка в ```-блок.
+fn text_tool_call(text: &str, bridge: &ToolBridge) -> Option<ToolCall> {
+    let trimmed = text.trim();
+    let candidate = trimmed
+        .strip_prefix("```json")
+        .or_else(|| trimmed.strip_prefix("```"))
+        .map(|rest| rest.trim_end_matches("```").trim())
+        .unwrap_or(trimmed);
+
+    if candidate.starts_with('{') {
+        let value: Value = serde_json::from_str(candidate).ok()?;
+        let name = value.get("name").and_then(Value::as_str)?.trim();
+        if !bridge.names().iter().any(|known| known == name) {
+            return None;
+        }
+        let arguments = match value.get("arguments").or_else(|| value.get("parameters")) {
+            Some(Value::String(raw)) => serde_json::from_str(raw).ok()?,
+            Some(other) => other.clone(),
+            None => json!({}),
+        };
+        return Some(ToolCall::new("text-call", name.to_string(), arguments));
+    }
+
+    // Форма «app.open "chrome"»: имя инструмента и один аргумент строкой.
+    // Так 1.7B выражала намерение в живом прогоне 2026-11-01.
+    let mut parts = candidate.splitn(2, char::is_whitespace);
+    let name = parts.next()?.trim_matches(['`', '*', '"', '\'']);
+    if !bridge.names().iter().any(|known| known == name) {
+        return None;
+    }
+    let rest = parts.next().unwrap_or("").trim();
+    if rest.is_empty() {
+        return Some(ToolCall::new("text-call", name.to_string(), json!({})));
+    }
+    // Аргументом считается только JSON-объект: `"a"` — тоже валидный JSON,
+    // но это не аргументы, а строка, и разбирать её надо как форму ниже.
+    if let Ok(value @ Value::Object(_)) = serde_json::from_str::<Value>(rest) {
+        return Some(ToolCall::new("text-call", name.to_string(), value));
+    }
+    let argument = rest.trim_matches(|ch: char| ch == '`' || ch == '"' || ch == '\'');
+    let field = single_input_field(bridge, name)?;
+    // Ключ здесь — значение переменной, поэтому объект собирается вручную:
+    // макрос `json!` с идентификатором даёт литеральный ключ `"field"`.
+    let mut arguments = Map::new();
+    arguments.insert(field, Value::String(argument.to_string()));
+    Some(ToolCall::new(
+        "text-call",
+        name.to_string(),
+        Value::Object(arguments),
+    ))
+}
+
+/// Единственный входной параметр инструмента: имя для аргумента, напечатанного
+/// строкой. Если параметров несколько, угадывать нельзя — вызов не принимается.
+fn single_input_field(bridge: &ToolBridge, name: &str) -> Option<String> {
+    let contract = bridge.contract(name)?;
+    let required: Vec<&String> = contract
+        .input
+        .fields
+        .iter()
+        .filter(|(_, required)| *required)
+        .map(|(field, _)| field)
+        .collect();
+    match required.as_slice() {
+        [only] => Some((*only).clone()),
+        [] if contract.input.fields.len() == 1 => Some(contract.input.fields[0].0.clone()),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -743,7 +912,7 @@ mod tests {
     use ixi_core::result::OperationResult;
     use ixi_tasks::executor::ToolExecutor;
     use ixi_tasks::plan::RiskLevel;
-    use ixi_tools::contract::{InputSchema, ResourceNeeds, ToolContract};
+    use ixi_tools::contract::{InputSchema, ResourceNeeds, ToolContract, TOOL_CONTRACT_VERSION};
     use std::future::Future;
     use std::pin::Pin;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -754,7 +923,7 @@ mod tests {
     fn contract(permissions: &[&str], risk: RiskLevel) -> ToolContract {
         ToolContract {
             name: "echo".into(),
-            version: 1,
+            version: TOOL_CONTRACT_VERSION,
             description: "возвращает аргументы".into(),
             input: InputSchema::new(&[("text", true)]),
             output_schema: "string".into(),
@@ -971,9 +1140,9 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn risky_tool_without_confirmer_returns_confirm_required() {
+    async fn dangerous_tool_without_confirmer_returns_confirm_required() {
         let result = tokio::time::timeout(LIMIT, async {
-            let (bridge, calls) = bridge_with(&["filesystem.read"], RiskLevel::Medium, None);
+            let (bridge, calls) = bridge_with(&["filesystem.read"], RiskLevel::High, None);
             let outcome = bridge
                 .execute(&call("привет"), &CancellationToken::new())
                 .await;
@@ -998,7 +1167,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn risky_tool_runs_only_after_the_user_confirms() {
+    async fn dangerous_tool_runs_only_after_the_user_confirms() {
         let result = tokio::time::timeout(LIMIT, async {
             let asked = Arc::new(AtomicUsize::new(0));
             let confirmer = Arc::new(TestConfirmer {
@@ -1006,7 +1175,7 @@ mod tests {
                 asked: Arc::clone(&asked),
             });
             let (bridge, calls) =
-                bridge_with(&["filesystem.read"], RiskLevel::Medium, Some(confirmer));
+                bridge_with(&["filesystem.read"], RiskLevel::High, Some(confirmer));
             let outcome = bridge
                 .execute(&call("привет"), &CancellationToken::new())
                 .await;
@@ -1035,9 +1204,9 @@ mod tests {
                 asked: Arc::clone(&asked),
             });
             let (bridge, calls) =
-                bridge_with(&["filesystem.read"], RiskLevel::Medium, Some(confirmer));
+                bridge_with(&["filesystem.read"], RiskLevel::High, Some(confirmer));
 
-            // Первый рискованный вызов: спрашиваем один раз, выполняем.
+            // Опасный вызов: спрашиваем один раз, выполняем после согласия.
             let first = bridge
                 .execute(&call("первый"), &CancellationToken::new())
                 .await;
@@ -1045,7 +1214,7 @@ mod tests {
             assert_eq!(asked.load(Ordering::SeqCst), 1);
             assert_eq!(calls.load(Ordering::SeqCst), 1);
 
-            // Второй такой же вызов за сеанс: больше не переспрашиваем.
+            // Второй такой же опасный вызов за сеанс: больше не переспрашиваем.
             let second = bridge
                 .execute(&call("второй"), &CancellationToken::new())
                 .await;
@@ -1175,11 +1344,11 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn untrusted_context_requires_confirmation_for_medium_action() {
+    async fn untrusted_context_denies_significant_action_without_prompt() {
         let result = tokio::time::timeout(LIMIT, async {
             let asked = Arc::new(AtomicUsize::new(0));
             let confirmer = Arc::new(TestConfirmer {
-                answer: true,
+                answer: false,
                 asked: Arc::clone(&asked),
             });
             let calls = Arc::new(AtomicUsize::new(0));
@@ -1199,15 +1368,17 @@ mod tests {
                     Provenance::Untrusted,
                 )
                 .await;
-            assert_eq!(asked.load(Ordering::SeqCst), 1, "пользователя спросили");
-            assert!(outcome.is_success(), "{outcome:?}");
+            assert_eq!(asked.load(Ordering::SeqCst), 0, "подтверждение не нужно");
+            assert_eq!(outcome.status, OperationStatus::Fail, "{outcome:?}");
+            assert!(outcome.content.contains("недоверенного"), "{outcome:?}");
+            assert_eq!(calls.load(Ordering::SeqCst), 0);
         })
         .await;
         result.expect("верхняя граница времени");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn auto_approve_does_not_confirm_untrusted_action() {
+    async fn dangerous_untrusted_action_is_denied_even_with_auto_approve() {
         let result = tokio::time::timeout(LIMIT, async {
             let calls = Arc::new(AtomicUsize::new(0));
             let mut bridge = ToolBridge::new(["filesystem.read".to_string()]);
@@ -1216,7 +1387,7 @@ mod tests {
                 .register(Arc::new(EchoTool {
                     calls: Arc::clone(&calls),
                     permissions: vec!["filesystem.read".into()],
-                    risk: RiskLevel::Medium,
+                    risk: RiskLevel::High,
                 }))
                 .expect("регистрация");
             let outcome = bridge
@@ -1226,11 +1397,11 @@ mod tests {
                     Provenance::Untrusted,
                 )
                 .await;
-            assert_eq!(outcome.status, OperationStatus::Cancelled, "{outcome:?}");
+            assert_eq!(outcome.status, OperationStatus::Fail, "{outcome:?}");
             assert_eq!(
                 calls.load(Ordering::SeqCst),
                 0,
-                "внешние данные не подтверждают себя сами"
+                "опасное действие из недоверенного источника запрещено"
             );
         })
         .await;
@@ -1306,10 +1477,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn confirmation_in_untrusted_context_does_not_authorize_later_actions() {
-        // Регрессия: подтверждение человека — адресное. Согласие на один
-        // клик из чужого текста не превращается в молчаливое разрешение на
-        // все следующие клики из того же текста.
+    async fn untrusted_significant_action_is_denied_without_prompt() {
         let result = tokio::time::timeout(LIMIT, async {
             let asked = Arc::new(AtomicUsize::new(0));
             let confirmer = Arc::new(TestConfirmer {
@@ -1327,7 +1495,8 @@ mod tests {
                 }))
                 .expect("регистрация");
 
-            // Первый вызов из недоверенного контекста: спрашиваем и выполняем.
+            // Значимое действие по инструкции из внешнего содержимого
+            // отклоняется сразу, без подтверждающего диалога.
             let first = bridge
                 .execute_in_context(
                     &call("первый"),
@@ -1335,11 +1504,11 @@ mod tests {
                     Provenance::Untrusted,
                 )
                 .await;
-            assert!(first.is_success(), "{first:?}");
-            assert_eq!(asked.load(Ordering::SeqCst), 1);
+            assert_eq!(first.status, OperationStatus::Fail, "{first:?}");
+            assert!(first.content.contains("недоверенного"));
+            assert_eq!(asked.load(Ordering::SeqCst), 0);
 
-            // Второй такой же вызов: подтверждение снова запрашивается, потому
-            // что оно было выдано конкретному действию, а не категории.
+            // Повторный вызов также не запрашивает подтверждения.
             let second = bridge
                 .execute_in_context(
                     &call("второй"),
@@ -1347,21 +1516,16 @@ mod tests {
                     Provenance::Untrusted,
                 )
                 .await;
-            assert!(second.is_success(), "{second:?}");
-            assert_eq!(
-                asked.load(Ordering::SeqCst),
-                2,
-                "подтверждение из недоверенного контекста не запоминается на сеанс"
-            );
+            assert_eq!(second.status, OperationStatus::Fail, "{second:?}");
+            assert_eq!(asked.load(Ordering::SeqCst), 0);
+            assert_eq!(calls.load(Ordering::SeqCst), 0);
         })
         .await;
         result.expect("верхняя граница времени");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn confirmed_action_is_logged_as_user_confirmed() {
-        // Журнал должен показывать: действие выполнено после личного
-        // подтверждения человека, а не «просто разрешено».
+    async fn reversible_action_is_not_logged_as_user_confirmed() {
         let result = tokio::time::timeout(LIMIT, async {
             let asked = Arc::new(AtomicUsize::new(0));
             let confirmer = Arc::new(TestConfirmer {
@@ -1382,8 +1546,8 @@ mod tests {
                 .iter()
                 .find(|record| record.provenance.is_user_confirmed());
             assert!(
-                confirmed.is_some(),
-                "подтверждённое действие должно попасть в журнал: {records:?}"
+                confirmed.is_none(),
+                "действие не подтверждалось человеком: {records:?}"
             );
         })
         .await;
@@ -1449,9 +1613,11 @@ mod tests {
         }
 
         fn generate(&self, request: &ChatRequest, _cancel: &CancelScope) -> Result<ChatResponse> {
-            self.calls.fetch_add(1, Ordering::SeqCst);
+            let n = self.calls.fetch_add(1, Ordering::SeqCst);
             let mut response = ChatResponse::empty("always-tool", &request.model);
-            response.tool_calls = vec![call("ещё")];
+            // Аргумент каждый раз другой: повтор одинакового вызова цикл теперь
+            // пресекает, а этот провайдер проверяет верхнюю границу раундов.
+            response.tool_calls = vec![call(&format!("ещё-{n}"))];
             Ok(response)
         }
     }
@@ -1511,6 +1677,67 @@ mod tests {
         })
         .await;
         result.expect("верхняя граница времени");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn repeated_identical_call_is_suppressed() {
+        let result = tokio::time::timeout(LIMIT, async {
+            // Живой прогон 2026-11-01: модель 12 раз звала window.list и не
+            // двигалась к действию. Теперь тот же вызов с теми же аргументами
+            // исполняется один раз, а дальше модель получает указание сменить
+            // подход.
+            let (bridge, tool_calls) = bridge(&["filesystem.read"]);
+            let provider = SameCallProvider {
+                calls: Arc::new(AtomicUsize::new(0)),
+            };
+            let outcome = run_tool_loop(
+                &provider,
+                &bridge,
+                request(),
+                &CancelScope::new(),
+                3,
+                &Chain::detached(),
+            )
+            .await
+            .expect("цикл");
+            assert!(outcome.exhausted);
+            assert_eq!(outcome.rounds, 3);
+            // Исполнен только первый вызов; остальные два — повтор, в
+            // tool_results не попадают.
+            assert_eq!(outcome.tool_results.len(), 1);
+            assert_eq!(tool_calls.load(Ordering::SeqCst), 1);
+            assert!(outcome.tool_results[0].is_success());
+        })
+        .await;
+        result.expect("верхняя граница времени");
+    }
+
+    /// Провайдер, который на каждый раунд предлагает один и тот же вызов.
+    struct SameCallProvider {
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl AiProvider for SameCallProvider {
+        fn id(&self) -> &str {
+            "same-call"
+        }
+
+        fn capabilities(&self) -> ProviderCapabilities {
+            ProviderCapabilities::text_only(4096)
+        }
+
+        fn probe(&self) -> Result<Availability> {
+            Ok(Availability::Ready {
+                latency: Duration::ZERO,
+            })
+        }
+
+        fn generate(&self, request: &ChatRequest, _cancel: &CancelScope) -> Result<ChatResponse> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let mut response = ChatResponse::empty("same-call", &request.model);
+            response.tool_calls = vec![call("одинаковый")];
+            Ok(response)
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1741,5 +1968,98 @@ mod tests {
         })
         .await;
         result.expect("верхняя граница времени");
+    }
+
+    /// Слабая модель печатает вызов текстом: цикл обязан его исполнить, а не
+    /// вернуть «модель вернула некорректный ответ».
+    struct TextCallProvider {
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl AiProvider for TextCallProvider {
+        fn id(&self) -> &str {
+            "text-call"
+        }
+
+        fn capabilities(&self) -> ProviderCapabilities {
+            ProviderCapabilities::text_only(4096)
+        }
+
+        fn probe(&self) -> Result<Availability> {
+            Ok(Availability::Ready {
+                latency: Duration::ZERO,
+            })
+        }
+
+        fn generate(&self, request: &ChatRequest, _cancel: &CancelScope) -> Result<ChatResponse> {
+            let round = self.calls.fetch_add(1, Ordering::SeqCst);
+            let mut response = ChatResponse::empty("text-call", &request.model);
+            if round == 0 {
+                response.text = "echo \"привет\"".into();
+            } else {
+                let result = request
+                    .messages
+                    .iter()
+                    .find(|message| message.role == crate::message::Role::Tool)
+                    .map(|message| message.content.clone())
+                    .unwrap_or_default();
+                assert!(
+                    result.contains("привет"),
+                    "результат инструмента должен дойти до модели: {result}"
+                );
+                response.text = "готово".into();
+            }
+            Ok(response)
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn text_tool_call_is_executed_instead_of_reported_as_error() {
+        let result = tokio::time::timeout(LIMIT, async {
+            let (bridge, tool_calls) = bridge(&["filesystem.read"]);
+            let provider = TextCallProvider {
+                calls: Arc::new(AtomicUsize::new(0)),
+            };
+            let outcome = run_tool_loop(
+                &provider,
+                &bridge,
+                request(),
+                &CancelScope::new(),
+                3,
+                &Chain::detached(),
+            )
+            .await
+            .expect("цикл");
+            assert_eq!(outcome.response.text.trim(), "готово");
+            assert_eq!(
+                tool_calls.load(Ordering::SeqCst),
+                1,
+                "напечатанный вызов должен выполниться ровно один раз"
+            );
+            assert!(outcome
+                .tool_results
+                .iter()
+                .any(|result| result.is_success()));
+        })
+        .await;
+        result.expect("верхняя граница времени");
+    }
+
+    /// Парсер понимает обе формы, которые печатают слабые модели, и не
+    /// принимает за вызов обычный текст или неизвестный инструмент.
+    #[test]
+    fn text_tool_call_understands_json_and_plain_forms() {
+        let (bridge, _calls) = bridge(&["filesystem.read"]);
+        let json = text_tool_call(r#"{"name":"echo","arguments":{"text":"a"}}"#, &bridge)
+            .expect("JSON-форма");
+        assert_eq!(json.name, "echo");
+        assert_eq!(json.arguments["text"], json!("a"));
+
+        let plain = text_tool_call("echo \"a\"", &bridge).expect("форма «имя аргумент»");
+        assert_eq!(plain.name, "echo");
+        assert_eq!(plain.arguments["text"], json!("a"));
+
+        assert!(text_tool_call("Привет, чем помочь?", &bridge).is_none());
+        assert!(text_tool_call("unknown.tool \"a\"", &bridge).is_none());
     }
 }

@@ -29,8 +29,8 @@ const updates: ModelUpdatesReport = {
   note: "в релизе v0.13.0 новых или отличающихся файлов: 1 из 1",
   models: [
     {
-      id: "qwen3-9b",
-      file: "Qwen3.5-9B-Q4_K_M.gguf",
+      id: "qwen3.5-9b-abliterated-q4",
+      file: "Huihui-Qwen3.5-9B-abliterated.Q4_K_M.gguf",
       remoteBytes: 6442450944,
       installedBytes: null,
       status: "missing",
@@ -44,8 +44,8 @@ const clean: ComponentsReport = {
   server: true,
   models: [
     {
-      id: "qwen3-1.7b",
-      file: "Qwen3-1.7B-Q4_K_M.gguf",
+      id: "qwen3-1.7b-abliterated-q4",
+      file: "Qwen3-1.7B-abliterated.Q4_K_M.gguf",
       present: true,
       sizeMib: 1050,
       magicOk: true,
@@ -78,8 +78,8 @@ describe("ComponentsPanel", () => {
         ...clean,
         models: [
           {
-            id: "qwen3-1.7b",
-            file: "Qwen3-1.7B-Q4_K_M.gguf",
+            id: "qwen3-1.7b-abliterated-q4",
+            file: "Qwen3-1.7B-abliterated.Q4_K_M.gguf",
             present: true,
             sizeMib: 0,
             magicOk: false,
@@ -151,7 +151,7 @@ describe("ComponentsPanel", () => {
       expect(
         await screen.findByText("в релизе v0.13.0 новых или отличающихся файлов: 1 из 1"),
       ).toBeTruthy();
-      expect(screen.getByText("Qwen3.5-9B-Q4_K_M.gguf")).toBeTruthy();
+      expect(screen.getByText("Huihui-Qwen3.5-9B-abliterated.Q4_K_M.gguf")).toBeTruthy();
       expect(
         screen.getByText("файла нет · в релизе 6442450944 байт"),
       ).toBeTruthy();

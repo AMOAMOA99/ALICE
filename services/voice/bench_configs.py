@@ -60,7 +60,7 @@ class Config:
 
     name: str
     args: list[str] = field(default_factory=list)
-    model: str = "Qwen3.5-9B-Q4_K_M.gguf"
+    model: str = "Huihui-Qwen3.5-9B-abliterated.Q4_K_M.gguf"
     port: int = 18200
 
     def command(self) -> list[str]:
@@ -103,7 +103,7 @@ def base_args(context: int, ngl: str = "99") -> list[str]:
 
 def configs() -> list[Config]:
     """Набор сравниваемых конфигураций."""
-    draft = MODELS / "Qwen3.5-4B-Q4_K_M.gguf"
+    draft = MODELS / "Huihui-Qwen3.5-4B-abliterated.Q4_K_M.gguf"
     items = [
         Config("cuda-c4096", base_args(4096)),
         Config("cuda-c8192", base_args(8192)),

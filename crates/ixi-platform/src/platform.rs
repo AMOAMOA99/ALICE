@@ -477,6 +477,78 @@ impl Platform {
         &self.system
     }
 
+    /// Прочитать температуры только из реальных доступных платформенных датчиков.
+    /// Отсутствующие датчики дают пустой список, не синтезированные значения.
+    pub fn temperatures(&self) -> Vec<crate::traits::TemperatureReading> {
+        let mut readings = Vec::new();
+
+        // Драйвер NVIDIA предоставляет температуру GPU одинаково на обеих ОС.
+        let args = [
+            "--query-gpu=name,temperature.gpu".to_string(),
+            "--format=csv,noheader,nounits".to_string(),
+        ];
+        if let Ok(output) = crate::exec::run("nvidia-smi", &args, std::time::Duration::from_secs(3))
+        {
+            if output.success() {
+                readings.extend(Self::parse_nvidia_temperatures(&output.stdout));
+            }
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            let root = std::path::Path::new("/sys/class/thermal");
+            if let Ok(entries) = std::fs::read_dir(root) {
+                for entry in entries.flatten().take(64) {
+                    let path = entry.path();
+                    if !entry
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with("thermal_zone")
+                    {
+                        continue;
+                    }
+                    let Ok(raw) = std::fs::read_to_string(path.join("temp")) else {
+                        continue;
+                    };
+                    let Ok(milli_celsius) = raw.trim().parse::<i64>() else {
+                        continue;
+                    };
+                    let celsius = milli_celsius as f32 / 1000.0;
+                    if !celsius.is_finite() || !(-20.0..=150.0).contains(&celsius) {
+                        continue;
+                    }
+                    let sensor = std::fs::read_to_string(path.join("type"))
+                        .map(|value| value.trim().to_string())
+                        .unwrap_or_else(|_| entry.file_name().to_string_lossy().to_string());
+                    readings.push(crate::traits::TemperatureReading {
+                        sensor,
+                        celsius,
+                        source: "sysfs thermal zone".to_string(),
+                    });
+                }
+            }
+        }
+
+        readings
+    }
+
+    /// Парсер вывода `nvidia-smi --format=csv,noheader,nounits`.
+    pub fn parse_nvidia_temperatures(text: &str) -> Vec<crate::traits::TemperatureReading> {
+        text.lines()
+            .filter_map(|line| {
+                let (name, raw) = line.rsplit_once(',')?;
+                let celsius = raw.trim().parse::<f32>().ok()?;
+                (celsius.is_finite() && (-20.0..=150.0).contains(&celsius)).then(|| {
+                    crate::traits::TemperatureReading {
+                        sensor: name.trim().to_string(),
+                        celsius,
+                        source: "nvidia-smi".to_string(),
+                    }
+                })
+            })
+            .collect()
+    }
+
     /// Сеть.
     pub fn network(&self) -> &dyn NetworkService {
         &self.network
@@ -651,6 +723,25 @@ mod tests {
         assert_eq!(platform.capabilities.os, current_os());
         let info = platform.system().info().expect("системная информация");
         assert_eq!(info.os, platform.os);
+    }
+
+    #[test]
+    fn nvidia_temperature_parser_rejects_headers_non_finite_and_implausible_values() {
+        let readings = Platform::parse_nvidia_temperatures(
+            "NVIDIA GeForce RTX, 61\nGPU, temperature\nAnother GPU, nan\nHot GPU, 999\n",
+        );
+        assert_eq!(readings.len(), 1);
+        assert_eq!(readings[0].sensor, "NVIDIA GeForce RTX");
+        assert_eq!(readings[0].celsius, 61.0);
+        assert_eq!(readings[0].source, "nvidia-smi");
+    }
+
+    #[test]
+    fn nvidia_temperature_parser_handles_multiple_gpus() {
+        let readings = Platform::parse_nvidia_temperatures("GPU 0, 40\nGPU 1, 55\n");
+        assert_eq!(readings.len(), 2);
+        assert_eq!(readings[1].sensor, "GPU 1");
+        assert_eq!(readings[1].celsius, 55.0);
     }
 
     #[test]

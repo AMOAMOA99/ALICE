@@ -1,39 +1,40 @@
 :root {
   color-scheme: dark;
 
-  --bg: #07070c;
-  --bg-soft: #0b0b13;
-  --bg-elev: #10101a;
-  --panel: rgba(255, 255, 255, 0.032);
-  --panel-strong: rgba(255, 255, 255, 0.055);
-  --border: rgba(255, 255, 255, 0.075);
-  --border-strong: rgba(255, 255, 255, 0.13);
+  --bg: #080910;
+  --bg-soft: #10111a;
+  --bg-elev: #171825;
+  --panel: rgba(153, 156, 206, 0.032);
+  --panel-strong: rgba(153, 156, 206, 0.055);
+  --border: rgba(176, 174, 218, 0.075);
+  --border-strong: rgba(176, 174, 218, 0.13);
 
   --text: #ececf5;
-  --text-soft: #c3c3d4;
-  --muted: #8a8a9e;
-  --faint: #5d5d70;
+  --text-soft: #c9c9dd;
+  --muted: #9996b0;
+  --faint: #77738d;
 
-  --violet: #8b5cf6;
-  --violet-bright: #a78bfa;
-  --indigo: #6366f1;
+  --violet: #805eea;
+  --violet-bright: #aa91ff;
+  --indigo: #5e61d8;
   --cyan: #38bdf8;
   --green: #34d399;
   --amber: #fbbf24;
   --red: #f87171;
 
-  --accent-soft: rgba(139, 92, 246, 0.14);
-  --accent-line: rgba(139, 92, 246, 0.38);
+  --accent-soft: rgba(128, 94, 234, 0.14);
+  --accent-line: rgba(170, 145, 255, 0.32);
 
   --radius-xl: 26px;
   --radius-lg: 18px;
   --radius-md: 12px;
   --radius-sm: 9px;
 
-  --shadow-panel: 0 18px 50px rgba(0, 0, 0, 0.35);
-  --shadow-glow: 0 0 60px rgba(139, 92, 246, 0.18);
+  --shadow-panel: 0 18px 50px rgba(0, 0, 0, 0.48);
+  --shadow-glow: 0 0 60px rgba(92, 97, 216, 0.075);
 
-  --font: "Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font: "Onest", "Segoe UI Variable", "Aptos", "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-display: "Onest", "Segoe UI Variable Display", "Aptos Display", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
   --mono: "Cascadia Mono", "Cascadia Code", "Consolas", ui-monospace, monospace;
 
   --sidebar: 248px;

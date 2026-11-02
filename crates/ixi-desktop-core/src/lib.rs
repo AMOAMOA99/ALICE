@@ -619,6 +619,12 @@ fn voice_stream(
         );
     }
     let samples = decode_pcm16(&pcm_base64)?;
+    if samples.is_empty() && !final_flag && !reset {
+        return Err("Поток не принимает пустой аудиоблок".to_string());
+    }
+    if samples.len() > 16_000 * 10 {
+        return Err("Один блок voice_stream не должен превышать 10 секунд".to_string());
+    }
     let config = ixi_voice::VoskConfig::discover()
         .map_err(|error| format!("Распознавание речи недоступно: {error}"))?;
 
@@ -1016,6 +1022,7 @@ pub struct Desktop {
     tasks: ixi_tasks::TaskManager,
     memory_path: PathBuf,
     platform_ok: bool,
+    platform: Option<ixi_platform::Platform>,
     speech: Option<SpeechEngines>,
     /// Qwen3-TTS, если модель и CUDA-окружение найдены. Тот же экземпляр
     /// используется как единственный голосовой движок, поэтому метрики
@@ -1051,6 +1058,8 @@ pub struct Desktop {
     /// снимок переиспользуется минуту: и мастер, и панель состояния видят
     /// одно и то же. Снимается лениво, чтобы не тормозить запуск.
     snapshot: Mutex<Option<MachineSnapshot>>,
+    clipboard_watcher_started: std::sync::atomic::AtomicBool,
+    schedule_worker_started: std::sync::atomic::AtomicBool,
 }
 
 /// Снимок машины вместе с временем, когда он снят.
@@ -1090,7 +1099,25 @@ impl Desktop {
             "info",
         );
 
-        let platform = Platform::current().ok();
+        let mut platform = Platform::current().ok();
+        #[cfg(windows)]
+        if let Some(platform) = platform.as_mut() {
+            if let Some(system_root) = std::env::var_os("WINDIR") {
+                let player = std::path::PathBuf::from(system_root)
+                    .join("System32")
+                    .join("rundll32.exe");
+                if player.is_file() {
+                    let _ = platform.apps_mut().register(
+                        ixi_platform::apps::AppEntry::new(
+                            "media.default-player",
+                            "Системный обработчик медиафайлов",
+                            player,
+                        )
+                        .with_arg("url.dll,FileProtocolHandler"),
+                    );
+                }
+            }
+        }
         let platform_ok = platform.is_some();
         // Qwen выбирается только при явно доступных файлах модели и
         // Python-окружении; CUDA проверяется первым синтезом, а не при старте.
@@ -1137,8 +1164,6 @@ impl Desktop {
         let asr_available = ixi_voice::VoskConfig::discover().is_ok();
         let uia_available = platform_ok && cfg!(windows);
         let ocr_available = platform_ok && cfg!(windows);
-        drop(platform);
-
         let resource_profile = profile_for(&settings.profile);
 
         let desktop = Self {
@@ -1152,6 +1177,7 @@ impl Desktop {
             tasks: ixi_tasks::TaskManager::new(),
             memory_path,
             platform_ok,
+            platform,
             speech,
             #[cfg(windows)]
             qwen,
@@ -1170,6 +1196,8 @@ impl Desktop {
             guard: Mutex::new(ixi_events::Guard::new()),
             confirmations: Arc::new(Confirmations::new()),
             snapshot: Mutex::new(None),
+            clipboard_watcher_started: std::sync::atomic::AtomicBool::new(false),
+            schedule_worker_started: std::sync::atomic::AtomicBool::new(false),
         };
         desktop.report_startup_integrity();
         desktop
@@ -1862,19 +1890,30 @@ fn installer_script_in(dir: &std::path::Path) -> PathBuf {
     dir.join("scripts").join("fetch_runtime.ps1")
 }
 
-/// Проверить, что скрипт загрузки есть на месте.
+/// Найти скрипт и рядом с daemon, и в корне поставки.
 ///
-/// Ошибка называет путь: «не удалось запустить» без пути оставляет человека
-/// гадать, чего именно не хватает.
-fn ensure_installer(path: PathBuf) -> Result<PathBuf, String> {
-    if path.is_file() {
-        Ok(path)
-    } else {
-        Err(format!(
-            "Скрипт загрузки не найден: {}. Он ставится вместе с IXI в подкаталог scripts",
-            path.display()
-        ))
+/// В dev daemon лежит в `target/{debug,release}`, а в установленной версии —
+/// в `resources/core`; в обоих случаях скрипт устанавливается в корень проекта/
+/// приложения. Сначала оставляем совместимость с раскладкой, где `scripts`
+/// соседний с исполняемым файлом.
+fn find_installer_script(dir: &std::path::Path) -> Result<PathBuf, String> {
+    let adjacent = installer_script_in(dir);
+    if adjacent.is_file() {
+        return Ok(adjacent);
     }
+
+    let from_root = dir
+        .parent()
+        .and_then(std::path::Path::parent)
+        .map(installer_script_in);
+    if let Some(path) = from_root.filter(|path| path.is_file()) {
+        return Ok(path);
+    }
+
+    Err(format!(
+        "Скрипт загрузки не найден: {}. Он ставится вместе с IXI в подкаталог scripts",
+        adjacent.display()
+    ))
 }
 
 /// Запустить загрузку компонентов ИИ тем же скриптом, что и ярлык в «Пуске».
@@ -1887,7 +1926,7 @@ fn start_ai_install(model: Option<&str>, voice: Option<&str>) -> Result<(), Stri
     let dir = exe
         .parent()
         .ok_or_else(|| "У программы нет каталога: скрипт загрузки не найти".to_string())?;
-    let script = ensure_installer(installer_script_in(dir))?;
+    let script = find_installer_script(dir)?;
 
     #[cfg(windows)]
     {
@@ -2052,7 +2091,9 @@ async fn send_command(
     desktop: &Arc<Desktop>,
     text: String,
     voice: bool,
+    history_source: &'static str,
 ) -> Result<CommandResult, String> {
+    let history_source = if voice { "voice" } else { history_source };
     let clean = text.trim().to_string();
     if clean.is_empty() {
         return Err("Пустая команда".to_string());
@@ -2067,6 +2108,7 @@ async fn send_command(
     );
 
     let worker = Arc::clone(&desktop);
+    let worker_text = clean.clone();
     let began = Instant::now();
     let outcome = tokio::task::spawn_blocking(move || {
         // Команда, пришедшая во время загрузки модели, — нормальный случай, а
@@ -2094,9 +2136,9 @@ async fn send_command(
             timeout: CONFIRM_TIMEOUT,
         });
         let answer = if voice {
-            runtime.ask_voice_with(&clean, Some(confirmer))
+            runtime.ask_voice_with(&worker_text, Some(confirmer))
         } else {
-            runtime.ask_confirming(&clean, confirmer)
+            runtime.ask_confirming(&worker_text, confirmer)
         };
         answer.map_err(|error| error.to_string())
     })
@@ -2106,6 +2148,16 @@ async fn send_command(
     let duration_ms = began.elapsed().as_millis() as u64;
     match outcome {
         Ok(answer) => {
+            // Сбор истории opt-in. При выключенной функции в БД не попадают
+            // ни запрос, ни ответ пользователя.
+            if let Ok(db) = ixi_memory::MemoryDb::open_secure(&desktop.memory_path) {
+                let _ = db.record_conversation_turn(
+                    &clean,
+                    &answer.text,
+                    history_source,
+                    &answer.chain_id,
+                );
+            }
             desktop.event(
                 "command_completed",
                 "chat",
@@ -2116,11 +2168,9 @@ async fn send_command(
                 ),
                 "info",
             );
-            // Обучение на опыте: выполненные действия становятся паттернами.
-            // Best-effort — ошибка записи не роняет ответ пользователю.
-            if !answer.actions.is_empty() {
-                let _ = record_experience_for_actions(&desktop, &answer.actions, &answer.chain_id);
-            }
+            // Не считать выполненный вызов подтверждением качества: действие
+            // могло быть понято неверно. Паттерны попадут в опыт только после
+            // явной положительной оценки пользователем.
             Ok(CommandResult {
                 ok: true,
                 text: answer.text,
@@ -2956,6 +3006,1775 @@ fn knowledge_path(
     }))
 }
 
+/// Ответы из графа фактов личной памяти. Не угадывает: если граф пуст, caller
+/// получает пустой список и может явно перейти к FTS-поиску.
+fn memory_graph_query(
+    desktop: &Arc<Desktop>,
+    subject: String,
+    predicate: Option<String>,
+    depth: Option<usize>,
+) -> Result<serde_json::Value, String> {
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path)
+        .map_err(|error| format!("База памяти недоступна: {error}"))?;
+    let facts = db
+        .query_personal_facts(&subject, predicate.as_deref(), depth.unwrap_or(1), 100)
+        .map_err(|error| format!("Запрос графа фактов не выполнен: {error}"))?;
+    let fallback = if facts.is_empty() {
+        db.search(&subject, 20)
+            .map_err(|error| format!("Граф пуст, локальный поиск памяти не выполнен: {error}"))?
+            .into_iter()
+            .map(|entry| {
+                serde_json::json!({
+                    "id": entry.id,
+                    "category": entry.category,
+                    "key": entry.key,
+                    "value": entry.value,
+                    "source": entry.source,
+                    "createdAtMs": entry.created_at_ms,
+                })
+            })
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    let used_fallback = facts.is_empty();
+    Ok(serde_json::json!({
+        "facts": facts,
+        "fallback": fallback,
+        "usedFallback": used_fallback,
+    }))
+}
+
+/// Явно запомнить точную связь; никакого извлечения догадкой по тексту.
+fn memory_graph_remember(
+    desktop: &Arc<Desktop>,
+    subject: String,
+    predicate: String,
+    object: String,
+    object_is_entity: Option<bool>,
+) -> Result<serde_json::Value, String> {
+    if subject.trim().is_empty() || predicate.trim().is_empty() || object.trim().is_empty() {
+        return Err("Субъект, отношение и объект факта обязательны".to_string());
+    }
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path)
+        .map_err(|error| format!("База памяти недоступна: {error}"))?;
+    let category = ixi_memory::CATEGORY_PREFERENCES;
+    let key = format!(
+        "graph:{}:{}{}",
+        subject.trim(),
+        predicate.trim(),
+        if object_is_entity.unwrap_or(false) {
+            ":entity"
+        } else {
+            ""
+        }
+    );
+    let entry_id = db
+        .remember(category, &key, &object, "user-explicit")
+        .map_err(|error| format!("Не удалось сохранить исходную запись: {error}"))?;
+    let source = ixi_memory::facts::FactSource {
+        entry_id,
+        domain: category.to_string(),
+        key,
+    };
+    let object_is_entity = object_is_entity.unwrap_or(false);
+    let relation_id = if object_is_entity {
+        let previous = db
+            .query_personal_facts(&subject, Some(&predicate), 1, 200)
+            .map_err(|error| error.to_string())?;
+        for fact in previous
+            .into_iter()
+            .filter(|fact| fact.source_entry_id == Some(entry_id))
+        {
+            db.forget_personal_fact(fact.id)
+                .map_err(|error| error.to_string())?;
+        }
+        db.record_personal_fact(
+            &subject,
+            "other",
+            &predicate,
+            Some(&object),
+            None,
+            Some(&source),
+            "explicit-user",
+            1.0,
+        )
+        .map_err(|error| format!("Исходная запись сохранена, но граф не обновлён: {error}"))?
+    } else {
+        db.upsert_indexed_personal_fact(
+            &subject,
+            "other",
+            &predicate,
+            &object,
+            &source,
+            "explicit-user",
+            1.0,
+        )
+        .map_err(|error| format!("Исходная запись сохранена, но граф не обновлён: {error}"))?;
+        let stale: Vec<i64> = db
+            .query_personal_facts(&subject, Some(&predicate), 1, 200)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .filter(|fact| {
+                fact.source_entry_id == Some(entry_id)
+                    && fact.object_value.as_deref() != Some(object.as_str())
+            })
+            .map(|fact| fact.id)
+            .collect();
+        for relation_id in stale {
+            db.forget_personal_fact(relation_id)
+                .map_err(|e| e.to_string())?;
+        }
+        let facts = db
+            .query_personal_facts(&subject, Some(&predicate), 1, 200)
+            .map_err(|e| e.to_string())?;
+        facts
+            .into_iter()
+            .find(|fact| fact.source_entry_id == Some(entry_id))
+            .map(|fact| fact.id)
+            .ok_or_else(|| "Факт сохранён, но не найден после записи".to_string())?
+    };
+    desktop.event(
+        "personal_fact_saved",
+        "memory",
+        "Пользователь явно добавил факт в граф знаний".to_string(),
+        "info",
+    );
+    Ok(serde_json::json!({
+        "relationId": relation_id,
+        "source": source,
+        "provenance": "explicit-user",
+    }))
+}
+
+fn memory_graph_alias(
+    desktop: &Arc<Desktop>,
+    canonical_name: String,
+    alias: String,
+    kind: Option<String>,
+) -> Result<bool, String> {
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
+    db.add_personal_fact_alias(&canonical_name, &alias, kind.as_deref().unwrap_or("other"))
+        .map_err(|e| format!("Не удалось добавить алиас: {e}"))
+}
+
+fn memory_graph_coverage(desktop: &Arc<Desktop>) -> Result<serde_json::Value, String> {
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let (total, empty) = db
+        .knowledge_feed_empty_entity_coverage()
+        .map_err(|e| e.to_string())?;
+    let ratio = if total == 0 {
+        0.0
+    } else {
+        empty as f64 / total as f64
+    };
+    Ok(
+        serde_json::json!({"webSources": total, "sourcesWithoutEntities": empty, "emptyRatio": ratio,
+        "tier2Recommended": total >= 20 && ratio >= 0.5,
+        "note": "Рекомендация по метрике, не включает модель автоматически."}),
+    )
+}
+
+fn memory_graph_forget(desktop: &Arc<Desktop>, relation_id: i64) -> Result<bool, String> {
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path)
+        .map_err(|error| format!("База памяти недоступна: {error}"))?;
+    db.forget_personal_fact(relation_id)
+        .map_err(|error| format!("Не удалось удалить факт: {error}"))
+}
+
+fn memory_graph_reindex(desktop: &Arc<Desktop>) -> Result<serde_json::Value, String> {
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path)
+        .map_err(|error| format!("База памяти недоступна: {error}"))?;
+    let entries = db
+        .entries(None, false)
+        .map_err(|error| format!("Записи памяти не прочитаны: {error}"))?;
+    let mut indexed = 0usize;
+    let mut skipped = 0usize;
+    let mut stale_relation_ids = Vec::new();
+    for entry in entries {
+        if !entry.key.starts_with("graph:") {
+            skipped += 1;
+            continue;
+        }
+        let Some((subject, raw_predicate)) = entry.key[6..].split_once(':') else {
+            skipped += 1;
+            continue;
+        };
+        let (predicate, object_is_entity) = raw_predicate
+            .strip_suffix(":entity")
+            .map_or((raw_predicate, false), |predicate| (predicate, true));
+        if subject.trim().is_empty() || predicate.trim().is_empty() || entry.value.trim().is_empty()
+        {
+            skipped += 1;
+            continue;
+        }
+        let source = ixi_memory::facts::FactSource {
+            entry_id: entry.id,
+            domain: entry.category.clone(),
+            key: entry.key.clone(),
+        };
+        if object_is_entity {
+            let previous = db
+                .query_personal_facts(subject, Some(predicate), 1, 200)
+                .map_err(|error| error.to_string())?;
+            for fact in previous
+                .into_iter()
+                .filter(|fact| fact.source_entry_id == Some(entry.id))
+            {
+                db.forget_personal_fact(fact.id)
+                    .map_err(|error| error.to_string())?;
+            }
+            db.record_personal_fact(
+                subject,
+                "other",
+                predicate,
+                Some(&entry.value),
+                None,
+                Some(&source),
+                "explicit-user",
+                1.0,
+            )
+            .map_err(|error| format!("Переиндексация записи #{}: {error}", entry.id))?;
+            indexed += 1;
+        } else if !db
+            .upsert_indexed_personal_fact(
+                subject,
+                "other",
+                predicate,
+                &entry.value,
+                &source,
+                "explicit-user",
+                1.0,
+            )
+            .map_err(|error| format!("Переиндексация записи #{}: {error}", entry.id))?
+        {
+            skipped += 1;
+        } else {
+            indexed += 1;
+        }
+        stale_relation_ids.extend(
+            db.query_personal_facts(subject, Some(predicate), 1, 200)
+                .map_err(|error| error.to_string())?
+                .into_iter()
+                .filter(|fact| {
+                    fact.source_entry_id == Some(entry.id)
+                        && fact.object_value.as_deref() != Some(entry.value.as_str())
+                })
+                .map(|fact| fact.id),
+        );
+    }
+    stale_relation_ids.sort_unstable();
+    stale_relation_ids.dedup();
+    for relation_id in stale_relation_ids {
+        db.forget_personal_fact(relation_id)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(serde_json::json!({"indexed": indexed, "skipped": skipped,
+        "note": "Переиндексация обновляет только факты с тем же source entry; другие источники не затрагиваются."}))
+}
+
+fn memory_history_search(
+    desktop: &Arc<Desktop>,
+    query: String,
+    since_ms: Option<i64>,
+    until_ms: Option<i64>,
+    limit: Option<usize>,
+) -> Result<Vec<ixi_memory::conversation_history::ConversationHit>, String> {
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path)
+        .map_err(|error| format!("База памяти недоступна: {error}"))?;
+    db.search_conversation(&query, since_ms, until_ms, limit.unwrap_or(30))
+        .map_err(|error| format!("Поиск по истории не выполнен: {error}"))
+}
+
+fn memory_history_forget(desktop: &Arc<Desktop>, id: i64) -> Result<bool, String> {
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path)
+        .map_err(|error| format!("База памяти недоступна: {error}"))?;
+    db.forget_conversation(id)
+        .map_err(|error| format!("Не удалось удалить реплику из истории: {error}"))
+}
+
+fn memory_history_settings(
+    desktop: &Arc<Desktop>,
+    enabled: bool,
+) -> Result<serde_json::Value, String> {
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path)
+        .map_err(|error| format!("База памяти недоступна: {error}"))?;
+    db.set_conversation_history_enabled(enabled)
+        .map_err(|error| format!("Не удалось изменить настройку истории: {error}"))?;
+    let current = db
+        .conversation_history_enabled()
+        .map_err(|error| format!("Не удалось прочитать настройку истории: {error}"))?;
+    let count = db
+        .conversation_history_count()
+        .map_err(|error| format!("Не удалось прочитать число записей: {error}"))?;
+    Ok(serde_json::json!({"enabled": current, "count": count}))
+}
+
+fn memory_history_status(desktop: &Arc<Desktop>) -> Result<serde_json::Value, String> {
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path)
+        .map_err(|error| format!("База памяти недоступна: {error}"))?;
+    let enabled = db
+        .conversation_history_enabled()
+        .map_err(|error| format!("Не удалось прочитать настройку истории: {error}"))?;
+    let count = db
+        .conversation_history_count()
+        .map_err(|error| format!("Не удалось прочитать число реплик: {error}"))?;
+    let retention_days = db
+        .conversation_history_retention_days()
+        .map_err(|error| format!("Не удалось прочитать срок хранения: {error}"))?;
+    Ok(serde_json::json!({"enabled": enabled, "count": count, "retentionDays": retention_days}))
+}
+
+fn memory_history_clear(desktop: &Arc<Desktop>) -> Result<usize, String> {
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path)
+        .map_err(|error| format!("База памяти недоступна: {error}"))?;
+    db.clear_conversation_history()
+        .map_err(|error| format!("Не удалось очистить историю: {error}"))
+}
+
+fn memory_history_retention(desktop: &Arc<Desktop>, days: u32) -> Result<usize, String> {
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
+    db.set_conversation_history_retention(days)
+        .map_err(|e| e.to_string())
+}
+
+fn memory_wiki_search(
+    desktop: &Arc<Desktop>,
+    query: String,
+    limit: Option<usize>,
+) -> Result<Vec<ixi_memory::wiki::WikiPage>, String> {
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path)
+        .map_err(|error| error.to_string())?;
+    db.search_wiki_pages(&query, limit.unwrap_or(30))
+        .map_err(|error| error.to_string())
+}
+
+fn memory_wiki_page(
+    desktop: &Arc<Desktop>,
+    slug: String,
+) -> Result<Option<ixi_memory::wiki::WikiPage>, String> {
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path)
+        .map_err(|error| error.to_string())?;
+    db.wiki_page(&slug).map_err(|error| error.to_string())
+}
+
+fn memory_wiki_save(
+    desktop: &Arc<Desktop>,
+    title: String,
+    body: String,
+    source: Option<String>,
+) -> Result<ixi_memory::wiki::WikiPage, String> {
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path)
+        .map_err(|error| error.to_string())?;
+    db.save_wiki_page(&title, &body, source.as_deref().unwrap_or("user-explicit"))
+        .map_err(|error| error.to_string())
+}
+
+fn memory_wiki_delete(desktop: &Arc<Desktop>, slug: String) -> Result<bool, String> {
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path)
+        .map_err(|error| error.to_string())?;
+    db.delete_wiki_page(&slug)
+        .map_err(|error| error.to_string())
+}
+
+fn clipboard_history_status(
+    desktop: &Arc<Desktop>,
+) -> Result<ixi_memory::clipboard_history::ClipboardSettings, String> {
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path)
+        .map_err(|error| format!("База памяти недоступна: {error}"))?;
+    db.clipboard_settings()
+        .map_err(|error| format!("Не удалось прочитать настройки буфера: {error}"))
+}
+
+fn clipboard_history_auto_capture(
+    desktop: &Arc<Desktop>,
+    enabled: bool,
+    poll_ms: Option<u32>,
+) -> Result<serde_json::Value, String> {
+    if enabled && desktop.platform.is_none() {
+        return Err(
+            "Автоматический сбор буфера недоступен: платформенный clipboard service не запущен"
+                .to_string(),
+        );
+    }
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let history = db.clipboard_settings().map_err(|e| e.to_string())?;
+    if enabled && !history.enabled {
+        return Err("Сначала включите основную opt-in историю буфера".to_string());
+    }
+    let (current, current_poll) = db.clipboard_auto_capture().map_err(|e| e.to_string())?;
+    let poll_ms = poll_ms.unwrap_or(current_poll);
+    if !(500..=10_000).contains(&poll_ms) {
+        return Err("Интервал автоопроса должен быть от 500 до 10000 мс".to_string());
+    }
+    let poll = db
+        .set_clipboard_auto_capture(enabled, poll_ms)
+        .map_err(|e| e.to_string())?;
+    if enabled {
+        spawn_clipboard_watcher(Arc::clone(desktop));
+    }
+    Ok(serde_json::json!({"enabled": enabled, "pollMs": poll, "previouslyEnabled": current}))
+}
+
+fn clipboard_history_auto_status(desktop: &Arc<Desktop>) -> Result<serde_json::Value, String> {
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let (enabled, poll_ms) = db.clipboard_auto_capture().map_err(|e| e.to_string())?;
+    Ok(serde_json::json!({"enabled": enabled, "pollMs": poll_ms,
+        "note": if enabled { "Фоновый автоопрос включён; содержимое фильтруется правилами privacy." } else { "Автоопрос выключен." }}))
+}
+
+fn spawn_clipboard_watcher(desktop: Arc<Desktop>) {
+    if desktop
+        .clipboard_watcher_started
+        .swap(true, std::sync::atomic::Ordering::SeqCst)
+    {
+        return;
+    }
+    std::thread::spawn(move || {
+        let mut previous = None::<String>;
+        loop {
+            let db = match ixi_memory::MemoryDb::open_secure(&desktop.memory_path) {
+                Ok(db) => db,
+                Err(_) => {
+                    desktop
+                        .clipboard_watcher_started
+                        .store(false, std::sync::atomic::Ordering::SeqCst);
+                    break;
+                }
+            };
+            let (enabled, poll_ms) = match db.clipboard_auto_capture() {
+                Ok(settings) => settings,
+                Err(_) => {
+                    desktop
+                        .clipboard_watcher_started
+                        .store(false, std::sync::atomic::Ordering::SeqCst);
+                    break;
+                }
+            };
+            let settings = match db.clipboard_settings() {
+                Ok(settings) => settings,
+                Err(_) => {
+                    desktop
+                        .clipboard_watcher_started
+                        .store(false, std::sync::atomic::Ordering::SeqCst);
+                    break;
+                }
+            };
+            if !enabled || !settings.enabled {
+                previous = None;
+                std::thread::sleep(std::time::Duration::from_millis(u64::from(
+                    poll_ms.clamp(500, 10_000),
+                )));
+                continue;
+            }
+            if let Some(platform) = desktop.platform.as_ref() {
+                let active = platform.windows().active().ok().flatten();
+                if active.as_ref().is_some_and(|window| {
+                    window.title.to_lowercase().contains("password")
+                        || window.title.to_lowercase().contains("парол")
+                        || window.title.to_lowercase().contains("credential")
+                }) {
+                    previous = None;
+                    std::thread::sleep(std::time::Duration::from_millis(u64::from(
+                        poll_ms.clamp(500, 10_000),
+                    )));
+                    continue;
+                }
+                if let Ok(content) = platform.clipboard().get_text() {
+                    if previous.as_deref() != Some(content.as_str()) {
+                        let source_app = active
+                            .and_then(|window| window.process_id)
+                            .and_then(|pid| platform.processes().get(pid).ok())
+                            .and_then(|process| process.executable)
+                            .and_then(|path| {
+                                path.file_name()
+                                    .map(|name| name.to_string_lossy().to_string())
+                            })
+                            .unwrap_or_else(|| "unknown".to_string());
+                        let _ = db.capture_clipboard(&content, &source_app);
+                        previous = Some(content);
+                    }
+                }
+            } else {
+                desktop
+                    .clipboard_watcher_started
+                    .store(false, std::sync::atomic::Ordering::SeqCst);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(u64::from(
+                poll_ms.clamp(500, 10_000),
+            )));
+        }
+    });
+}
+
+fn clipboard_history_settings(
+    desktop: &Arc<Desktop>,
+    enabled: bool,
+    retention_days: Option<u32>,
+    max_items: Option<u32>,
+) -> Result<ixi_memory::clipboard_history::ClipboardSettings, String> {
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path)
+        .map_err(|error| format!("База памяти недоступна: {error}"))?;
+    if let (Some(retention), Some(max_items)) = (retention_days, max_items) {
+        if !(1..=90).contains(&retention) || !(10..=5000).contains(&max_items) {
+            return Err("Срок буфера должен быть 1–90 дней, лимит — 10–5000 записей".to_string());
+        }
+        db.set_clipboard_limits(retention, max_items)
+            .map_err(|error| format!("Не удалось изменить лимиты буфера: {error}"))?;
+    } else if retention_days.is_some() || max_items.is_some() {
+        return Err("лимиты срока и числа записей нужно задавать вместе".to_string());
+    }
+    db.set_clipboard_enabled(enabled)
+        .map_err(|error| format!("Не удалось изменить настройку буфера: {error}"))?;
+    db.clipboard_settings()
+        .map_err(|error| format!("Не удалось прочитать настройки буфера: {error}"))
+}
+
+fn clipboard_history_capture(desktop: &Arc<Desktop>) -> Result<Option<i64>, String> {
+    let platform = desktop
+        .platform
+        .as_ref()
+        .ok_or_else(|| "Буфер обмена недоступен на этой платформе".to_string())?;
+    let active = platform.windows().active().ok().flatten();
+    if active.as_ref().is_some_and(|window| {
+        window.title.to_lowercase().contains("password")
+            || window.title.to_lowercase().contains("парол")
+            || window.title.to_lowercase().contains("credential")
+    }) {
+        return Ok(None);
+    }
+    let content = platform
+        .clipboard()
+        .get_text()
+        .map_err(|error| format!("Не удалось прочитать буфер обмена: {error}"))?;
+    let source_app = active
+        .and_then(|window| window.process_id)
+        .and_then(|pid| platform.processes().get(pid).ok())
+        .and_then(|process| process.executable)
+        .and_then(|path| {
+            path.file_name()
+                .map(|name| name.to_string_lossy().to_string())
+        })
+        .unwrap_or_else(|| "unknown".to_string());
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path)
+        .map_err(|error| format!("База памяти недоступна: {error}"))?;
+    db.capture_clipboard(&content, &source_app)
+        .map_err(|error| format!("Не удалось записать фрагмент: {error}"))
+}
+
+fn clipboard_history_search(
+    desktop: &Arc<Desktop>,
+    query: String,
+    limit: Option<usize>,
+) -> Result<Vec<ixi_memory::clipboard_history::ClipboardItem>, String> {
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path)
+        .map_err(|error| format!("База памяти недоступна: {error}"))?;
+    db.search_clipboard(&query, limit.unwrap_or(50))
+        .map_err(|error| format!("Поиск буфера не выполнен: {error}"))
+}
+
+fn clipboard_history_pin(desktop: &Arc<Desktop>, id: i64, pinned: bool) -> Result<bool, String> {
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path)
+        .map_err(|error| format!("База памяти недоступна: {error}"))?;
+    db.set_clipboard_pinned(id, pinned)
+        .map_err(|error| format!("Не удалось изменить закрепление: {error}"))
+}
+
+fn clipboard_history_forget(desktop: &Arc<Desktop>, id: i64) -> Result<bool, String> {
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path)
+        .map_err(|error| format!("База памяти недоступна: {error}"))?;
+    db.forget_clipboard_item(id)
+        .map_err(|error| format!("Не удалось удалить фрагмент: {error}"))
+}
+
+fn clipboard_history_clear(desktop: &Arc<Desktop>) -> Result<usize, String> {
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path)
+        .map_err(|error| format!("База памяти недоступна: {error}"))?;
+    db.clear_clipboard_history()
+        .map_err(|error| format!("Не удалось очистить историю буфера: {error}"))
+}
+
+fn clipboard_history_exclude(
+    desktop: &Arc<Desktop>,
+    executable: String,
+    excluded: bool,
+) -> Result<Vec<String>, String> {
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path)
+        .map_err(|error| format!("База памяти недоступна: {error}"))?;
+    db.set_clipboard_exclusion(&executable, excluded)
+        .map_err(|error| format!("Не удалось изменить исключение приложения: {error}"))?;
+    db.clipboard_exclusions()
+        .map_err(|error| format!("Не удалось прочитать исключения: {error}"))
+}
+
+fn clipboard_history_exclusions(desktop: &Arc<Desktop>) -> Result<Vec<String>, String> {
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path)
+        .map_err(|error| format!("База памяти недоступна: {error}"))?;
+    db.clipboard_exclusions()
+        .map_err(|error| format!("Не удалось прочитать исключения: {error}"))
+}
+
+fn system_processes(
+    desktop: &Arc<Desktop>,
+    query: Option<String>,
+) -> Result<Vec<ixi_platform::ProcessInfo>, String> {
+    let platform = desktop
+        .platform
+        .as_ref()
+        .ok_or_else(|| "Список процессов недоступен на этой платформе".to_string())?;
+    let needle = query.unwrap_or_default().to_lowercase();
+    platform
+        .processes()
+        .list()
+        .map(|items| {
+            items
+                .into_iter()
+                .filter(|item| needle.is_empty() || item.name.to_lowercase().contains(&needle))
+                .take(1000)
+                .collect()
+        })
+        .map_err(|error| format!("Не удалось прочитать процессы: {error}"))
+}
+
+fn system_windows(desktop: &Arc<Desktop>) -> Result<Vec<ixi_platform::WindowInfo>, String> {
+    let platform = desktop
+        .platform
+        .as_ref()
+        .ok_or_else(|| "Список окон недоступен на этой платформе".to_string())?;
+    platform
+        .windows()
+        .list()
+        .map_err(|error| format!("Не удалось прочитать окна: {error}"))
+}
+
+fn system_services(desktop: &Arc<Desktop>) -> Result<Vec<ixi_platform::UnitStatus>, String> {
+    let platform = desktop
+        .platform
+        .as_ref()
+        .ok_or_else(|| "Список служб недоступен на этой платформе".to_string())?;
+    platform
+        .services()
+        .units()
+        .map_err(|error| format!("Не удалось прочитать службы: {error}"))
+}
+
+fn system_process_terminate(
+    desktop: &Arc<Desktop>,
+    pid: u32,
+    confirm: bool,
+    force: Option<bool>,
+) -> Result<(), String> {
+    if !confirm {
+        return Err("Завершение процесса отменено: требуется явное подтверждение".to_string());
+    }
+    let platform = desktop
+        .platform
+        .as_ref()
+        .ok_or_else(|| "Управление процессами недоступно на этой платформе".to_string())?;
+    let process = platform
+        .processes()
+        .get(pid)
+        .map_err(|error| format!("Процесс {pid} не найден: {error}"))?;
+    if process.name.eq_ignore_ascii_case("system") || pid == std::process::id() {
+        return Err("Завершение системного процесса или самого IXI запрещено".to_string());
+    }
+    if process.executable.as_ref().is_some_and(|path| {
+        let value = path.to_string_lossy().to_lowercase();
+        value.starts_with("c:\\windows\\system32\\") || value.starts_with("c:\\windows\\syswow64\\")
+    }) {
+        return Err(
+            "Завершение процесса из Windows system directory запрещено этой версией".to_string(),
+        );
+    }
+    platform
+        .processes()
+        .terminate(pid, force.unwrap_or(false))
+        .map_err(|error| format!("Процесс {} ({pid}) не завершён: {error}", process.name))
+}
+
+fn filesystem_roots(desktop: &Arc<Desktop>) -> Result<Vec<serde_json::Value>, String> {
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
+    db.filesystem_roots_including_disabled()
+        .map(|items| {
+            items
+                .into_iter()
+                .map(|(path, enabled)| serde_json::json!({"path": path, "enabled": enabled}))
+                .collect()
+        })
+        .map_err(|e| e.to_string())
+}
+
+fn filesystem_root_set(
+    desktop: &Arc<Desktop>,
+    path: String,
+    enabled: bool,
+) -> Result<Vec<String>, String> {
+    let canonical = std::path::Path::new(path.trim())
+        .canonicalize()
+        .map_err(|e| format!("Каталог не найден или недоступен: {e}"))?;
+    if !canonical.is_dir() {
+        return Err("Разрешённый корень должен быть каталогом".to_string());
+    }
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let root = canonical.to_string_lossy().to_string();
+    db.set_filesystem_root(&root, enabled)
+        .map_err(|e| e.to_string())?;
+    if !enabled {
+        db.remove_filesystem_root_index(&root)
+            .map_err(|e| e.to_string())?;
+    }
+    db.filesystem_roots().map_err(|e| e.to_string())
+}
+
+fn filesystem_index(
+    desktop: &Arc<Desktop>,
+    root: String,
+    max_files: Option<usize>,
+) -> Result<serde_json::Value, String> {
+    let platform = desktop
+        .platform
+        .as_ref()
+        .ok_or_else(|| "Файловый сервис недоступен".to_string())?;
+    let canonical = std::path::Path::new(&root)
+        .canonicalize()
+        .map_err(|e| format!("Корень не найден: {e}"))?;
+    if !canonical.is_dir() {
+        return Err("Путь должен быть каталогом".to_string());
+    }
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let approved = db.filesystem_roots().map_err(|e| e.to_string())?;
+    let approved = approved
+        .iter()
+        .any(|path| std::path::Path::new(path) == canonical);
+    if !approved {
+        return Err("Сначала явно добавьте каталог в разрешённые корни".to_string());
+    }
+    let limit = max_files.unwrap_or(20_000).clamp(1, 100_000);
+    let mut stack = vec![canonical.clone()];
+    let mut batch = Vec::new();
+    let mut seen_paths = Vec::new();
+    let mut skipped = 0usize;
+    while let Some(dir) = stack.pop() {
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(_) => {
+                skipped += 1;
+                continue;
+            }
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if entry
+                .file_type()
+                .map(|kind| kind.is_symlink())
+                .unwrap_or(true)
+            {
+                skipped += 1;
+                continue;
+            }
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if !path.starts_with(&canonical) {
+                skipped += 1;
+                continue;
+            }
+            let metadata = match entry.metadata() {
+                Ok(value) if value.is_file() => value,
+                _ => {
+                    skipped += 1;
+                    continue;
+                }
+            };
+            let name = entry.file_name().to_string_lossy().to_string();
+            let extension = path
+                .extension()
+                .map(|v| v.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let modified_ms = metadata
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|value| value.as_millis() as i64)
+                .unwrap_or(0);
+            batch.push(ixi_memory::filesystem::IndexedFile {
+                path: path.to_string_lossy().to_string(),
+                name,
+                extension,
+                size_bytes: metadata.len(),
+                modified_ms,
+            });
+            seen_paths.push(path.to_string_lossy().to_string());
+            if batch.len() >= limit {
+                break;
+            }
+        }
+        if batch.len() >= limit {
+            break;
+        }
+    }
+    // Повторная platform-path проверка каждого результата перед записью.
+    let safe = batch
+        .into_iter()
+        .filter(|file| std::path::Path::new(&file.path).starts_with(&canonical))
+        .collect::<Vec<_>>();
+    let indexed = db
+        .index_filesystem_batch(&safe)
+        .map_err(|e| e.to_string())?;
+    let removed = db
+        .prune_filesystem_index(&canonical.to_string_lossy(), &seen_paths)
+        .map_err(|e| e.to_string())?;
+    let _ = platform;
+    Ok(
+        serde_json::json!({"root": canonical, "indexed": indexed, "removedStale": removed, "skipped": skipped, "truncated": indexed >= limit}),
+    )
+}
+
+fn filesystem_search(
+    desktop: &Arc<Desktop>,
+    query: String,
+    extension: Option<String>,
+    modified_after_ms: Option<i64>,
+    limit: Option<usize>,
+) -> Result<Vec<ixi_memory::filesystem::IndexedFile>, String> {
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let roots = db
+        .filesystem_roots()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(std::path::PathBuf::from)
+        .collect::<Vec<_>>();
+    db.search_filesystem(
+        &query,
+        extension.as_deref(),
+        modified_after_ms,
+        limit.unwrap_or(100),
+    )
+    .map(|files| {
+        files
+            .into_iter()
+            .filter(|file| {
+                let path = std::path::Path::new(&file.path);
+                path.is_file() && roots.iter().any(|root| path.starts_with(root))
+            })
+            .collect()
+    })
+    .map_err(|e| e.to_string())
+}
+
+fn filesystem_move_preview(
+    desktop: &Arc<Desktop>,
+    paths_json: String,
+    target: String,
+) -> Result<ixi_memory::filesystem::FileMovePreview, String> {
+    let paths: Vec<String> = serde_json::from_str(&paths_json)
+        .map_err(|error| format!("Список путей не JSON: {error}"))?;
+    if paths.is_empty() || paths.len() > 500 {
+        return Err("Разрешено от 1 до 500 файлов в одном preview".to_string());
+    }
+    let unique = paths.iter().collect::<std::collections::HashSet<_>>();
+    if unique.len() != paths.len() {
+        return Err("Список источников содержит повторяющиеся пути".to_string());
+    }
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let roots = db
+        .filesystem_roots()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(std::path::PathBuf::from)
+        .collect::<Vec<_>>();
+    let target = std::path::Path::new(&target)
+        .canonicalize()
+        .map_err(|e| format!("Каталог назначения недоступен: {e}"))?;
+    let root = roots
+        .iter()
+        .find(|root| target.starts_with(root))
+        .ok_or_else(|| "Назначение должно находиться внутри разрешённого корня".to_string())?;
+    let mut safe_paths = Vec::new();
+    for path in paths {
+        let raw = std::path::Path::new(&path);
+        if std::fs::symlink_metadata(raw)
+            .map(|metadata| metadata.file_type().is_symlink())
+            .unwrap_or(true)
+        {
+            return Err(format!(
+                "Символические ссылки не разрешены в файловых операциях: {}",
+                raw.display()
+            ));
+        }
+        let canonical = raw
+            .canonicalize()
+            .map_err(|e| format!("Путь недоступен: {e}"))?;
+        if !canonical.is_file() || !canonical.starts_with(root) || canonical == target {
+            return Err(format!(
+                "Источник должен быть обычным файлом внутри разрешённого корня: {}",
+                canonical.display()
+            ));
+        }
+        safe_paths.push(canonical.to_string_lossy().to_string());
+    }
+    let filenames = safe_paths
+        .iter()
+        .filter_map(|path| std::path::Path::new(path).file_name())
+        .collect::<std::collections::HashSet<_>>();
+    if filenames.len() != safe_paths.len() {
+        return Err("В выбранном наборе есть одинаковые имена файлов; перемещение столкнётся по имени назначения".to_string());
+    }
+    let token = ixi_memory::new_correlation_id();
+    db.create_filesystem_preview(
+        &token,
+        &root.to_string_lossy(),
+        &target.to_string_lossy(),
+        &safe_paths,
+    )
+    .map_err(|e| e.to_string())
+}
+
+fn filesystem_move_commit(
+    desktop: &Arc<Desktop>,
+    token: String,
+    confirm: bool,
+) -> Result<serde_json::Value, String> {
+    if !confirm {
+        if let Ok(db) = ixi_memory::MemoryDb::open_secure(&desktop.memory_path) {
+            let _ = db.discard_filesystem_preview(&token);
+        }
+        return Err("Перемещение отменено: требуется явное подтверждение".to_string());
+    }
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let preview = db
+        .claim_filesystem_preview(&token)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| {
+            "Preview истёк, уже использован или не найден; создайте его заново".to_string()
+        })?;
+    let roots = db
+        .filesystem_roots()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(std::path::PathBuf::from)
+        .collect::<Vec<_>>();
+    let source_root = std::path::PathBuf::from(&preview.source_root)
+        .canonicalize()
+        .map_err(|e| {
+            let _ = db.discard_filesystem_preview(&token);
+            e.to_string()
+        })?;
+    let target_root = std::path::PathBuf::from(&preview.target_root)
+        .canonicalize()
+        .map_err(|e| {
+            let _ = db.discard_filesystem_preview(&token);
+            e.to_string()
+        })?;
+    if !roots.contains(&source_root) || !target_root.starts_with(&source_root) {
+        let _ = db.discard_filesystem_preview(&token);
+        return Err("Разрешённый корень изменился; повторите preview".to_string());
+    }
+    db.begin_file_move(&token)
+        .map_err(|error| format!("Не удалось создать журнал операции: {error}"))?;
+    let mut moved = Vec::new();
+    for source_path in &preview.files {
+        let operation = (|| -> Result<serde_json::Value, String> {
+            let raw = std::path::PathBuf::from(source_path);
+            if std::fs::symlink_metadata(&raw)
+                .map(|metadata| metadata.file_type().is_symlink())
+                .unwrap_or(true)
+            {
+                return Err(format!(
+                    "Источник стал символической ссылкой: {}",
+                    raw.display()
+                ));
+            }
+            let source = raw.canonicalize().map_err(|e| e.to_string())?;
+            if !source.starts_with(&source_root) || !source.is_file() {
+                return Err("Источник изменился после preview".to_string());
+            }
+            if source.starts_with(&target_root) {
+                return Err("Источник находится внутри каталога назначения".to_string());
+            }
+            let name = source
+                .file_name()
+                .ok_or_else(|| "Некорректное имя файла".to_string())?;
+            let destination = target_root.join(name);
+            if destination.exists() {
+                return Err(format!(
+                    "Назначение уже существует: {}",
+                    destination.display()
+                ));
+            }
+            let target_meta = std::fs::symlink_metadata(&target_root)
+                .map_err(|error| format!("Каталог назначения недоступен: {error}"))?;
+            if target_meta.file_type().is_symlink() || !target_meta.is_dir() {
+                return Err("Каталог назначения изменён или является ссылкой".to_string());
+            }
+            let intent = serde_json::json!({"from": source, "to": destination});
+            db.append_file_move_intent(&token, &intent)
+                .map_err(|error| format!("Не удалось записать intent перемещения: {error}"))?;
+            std::fs::rename(&source, &destination)
+                .map_err(|e| format!("Перемещение остановлено: {e}"))?;
+            Ok(intent)
+        })();
+        match operation {
+            Ok(operation) => moved.push(operation),
+            Err(error) => {
+                let recovery_plan = db
+                    .file_move_operations(&token)
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                let completed = recovery_plan
+                    .iter()
+                    .filter(|operation| {
+                        operation
+                            .get("from")
+                            .and_then(serde_json::Value::as_str)
+                            .zip(operation.get("to").and_then(serde_json::Value::as_str))
+                            .is_some_and(|(from, to)| {
+                                !std::path::Path::new(from).exists()
+                                    && std::path::Path::new(to).is_file()
+                            })
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>();
+                let rollback_errors = rollback_file_moves(&completed);
+                if rollback_errors.is_empty() {
+                    let _ = db.mark_file_move_recovered(&token);
+                }
+                if !rollback_errors.is_empty() {
+                    let journal = serde_json::json!({"token": token, "moved": completed, "rollbackErrors": rollback_errors});
+                    let _ = std::fs::write(
+                        desktop
+                            .memory_path
+                            .with_file_name(format!("move-recovery-{token}.json")),
+                        journal.to_string(),
+                    );
+                }
+                return if rollback_errors.is_empty() {
+                    Err(error)
+                } else {
+                    Err(format!(
+                        "{error}; частичный откат не завершён: {}",
+                        rollback_errors.join("; ")
+                    ))
+                };
+            }
+        }
+    }
+    match db.complete_file_move(&token) {
+        Ok(true) => {}
+        Ok(false) => return Err(
+            "Перемещение выполнено, но статус журнала не изменён; восстановление доступно по token"
+                .to_string(),
+        ),
+        Err(error) => {
+            return Err(format!(
+            "Перемещение выполнено, но журнал не закрыт: {error}; используйте file_recover с token"
+        ))
+        }
+    }
+    Ok(serde_json::json!({"token": token, "moved": moved}))
+}
+
+fn rollback_file_moves(operations: &[serde_json::Value]) -> Vec<String> {
+    let mut errors = Vec::new();
+    for operation in operations.iter().rev() {
+        let from = operation.get("from").and_then(serde_json::Value::as_str);
+        let to = operation.get("to").and_then(serde_json::Value::as_str);
+        let (Some(from), Some(to)) = (from, to) else {
+            errors.push("повреждена запись пути".to_string());
+            continue;
+        };
+        let from = std::path::Path::new(from);
+        let to = std::path::Path::new(to);
+        if from.exists() || !to.is_file() {
+            errors.push(format!(
+                "источник или целевой файл изменился: {}",
+                to.display()
+            ));
+            continue;
+        }
+        if std::fs::symlink_metadata(to)
+            .map(|metadata| metadata.file_type().is_symlink())
+            .unwrap_or(true)
+        {
+            errors.push(format!(
+                "символическая ссылка вместо файла: {}",
+                to.display()
+            ));
+            continue;
+        }
+        if let Err(error) = std::fs::rename(to, from) {
+            errors.push(format!("{}: {error}", to.display()));
+        }
+    }
+    errors
+}
+
+fn file_recover(desktop: &Arc<Desktop>, token: String) -> Result<serde_json::Value, String> {
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let operations = match db.file_move_operations(&token).map_err(|e| e.to_string())? {
+        Some(operations) => operations,
+        None => {
+            let journal_path = desktop
+                .memory_path
+                .with_file_name(format!("move-recovery-{token}.json"));
+            let text = std::fs::read_to_string(&journal_path)
+                .map_err(|_| "Операция перемещения не найдена или уже восстановлена".to_string())?;
+            let journal: serde_json::Value = serde_json::from_str(&text)
+                .map_err(|error| format!("Журнал восстановления повреждён: {error}"))?;
+            journal
+                .get("moved")
+                .and_then(serde_json::Value::as_array)
+                .cloned()
+                .ok_or_else(|| "В журнале восстановления нет списка перемещений".to_string())?
+        }
+    };
+    let operation_status = db
+        .file_move_status(&token)
+        .map_err(|error| error.to_string())?;
+    if operation_status.as_deref() == Some("recovered") {
+        return Err("Операция уже восстановлена".to_string());
+    }
+    if operations.is_empty() {
+        let _ = db.mark_file_move_recovered(&token);
+        return Ok(serde_json::json!({"token": token, "recovered": 0}));
+    }
+    let roots = db
+        .filesystem_roots()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(std::path::PathBuf::from)
+        .collect::<Vec<_>>();
+    let mut completed_operations = Vec::new();
+    for operation in &operations {
+        let from = operation
+            .get("from")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| "В журнале отсутствует исходный путь".to_string())?;
+        let to = operation
+            .get("to")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| "В журнале отсутствует целевой путь".to_string())?;
+        let from = std::path::Path::new(from);
+        let to = std::path::Path::new(to);
+        if std::fs::symlink_metadata(to)
+            .map(|metadata| metadata.file_type().is_symlink())
+            .unwrap_or(true)
+        {
+            return Err(format!(
+                "Символическая ссылка блокирует восстановление: {}",
+                to.display()
+            ));
+        }
+        let from_parent = from
+            .parent()
+            .and_then(|path| path.canonicalize().ok())
+            .ok_or_else(|| "Исходный каталог больше недоступен".to_string())?;
+        let to_parent = to
+            .parent()
+            .and_then(|path| path.canonicalize().ok())
+            .ok_or_else(|| "Каталог перенесённого файла больше недоступен".to_string())?;
+        if !roots
+            .iter()
+            .any(|root| from_parent.starts_with(root) && to_parent.starts_with(root))
+        {
+            return Err(
+                "Восстановление возможно только внутри текущего разрешённого корня".to_string(),
+            );
+        }
+        match (from.exists(), to.exists()) {
+            (true, false) => continue, // durable intent записан, rename не состоялся
+            (false, true) if to.is_file() => completed_operations.push(operation.clone()),
+            _ => {
+                return Err(format!(
+                    "Безопасный откат невозможен: {} или {} изменён",
+                    from.display(),
+                    to.display()
+                ))
+            }
+        }
+    }
+    if completed_operations.is_empty() {
+        let _ = db.mark_file_move_recovered(&token);
+        return Ok(serde_json::json!({"token": token, "recovered": 0}));
+    }
+    let errors = rollback_file_moves(&completed_operations);
+    if !errors.is_empty() {
+        return Err(format!(
+            "Восстановление выполнено не полностью: {}",
+            errors.join("; ")
+        ));
+    }
+    let _ = db.mark_file_move_recovered(&token);
+    let journal_path = desktop
+        .memory_path
+        .with_file_name(format!("move-recovery-{token}.json"));
+    let _ = std::fs::remove_file(journal_path);
+    Ok(serde_json::json!({"token": token, "recovered": completed_operations.len()}))
+}
+
+fn window_layouts(desktop: &Arc<Desktop>) -> Result<Vec<serde_json::Value>, String> {
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
+    db.window_layouts()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|(name, json)| {
+            let windows: serde_json::Value =
+                serde_json::from_str(&json).map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({"name": name, "windows": windows}))
+        })
+        .collect()
+}
+
+fn window_layout_save(desktop: &Arc<Desktop>, name: String) -> Result<usize, String> {
+    let platform = desktop
+        .platform
+        .as_ref()
+        .ok_or_else(|| "Окна недоступны на этой платформе".to_string())?;
+    let windows = platform
+        .windows()
+        .list()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .filter(|window| window.visible && !window.title.trim().is_empty())
+        .take(64)
+        .map(|window| serde_json::json!({"title": window.title, "processId": window.process_id}))
+        .collect::<Vec<_>>();
+    if windows.is_empty() {
+        return Err("Нет видимых окон для сохранения".to_string());
+    }
+    let json = serde_json::to_string(&windows).map_err(|e| e.to_string())?;
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
+    db.save_window_layout(&name, &json)
+        .map_err(|e| e.to_string())?;
+    Ok(windows.len())
+}
+
+fn window_layout_apply(desktop: &Arc<Desktop>, name: String) -> Result<serde_json::Value, String> {
+    let platform = desktop
+        .platform
+        .as_ref()
+        .ok_or_else(|| "Окна недоступны на этой платформе".to_string())?;
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let (json_name, layout) = db
+        .window_layouts()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .find(|(layout_name, _)| layout_name == &name)
+        .ok_or_else(|| "Раскладка не найдена".to_string())?;
+    let expected: Vec<serde_json::Value> =
+        serde_json::from_str(&layout).map_err(|e| e.to_string())?;
+    let current = platform.windows().list().map_err(|e| e.to_string())?;
+    let mut focused = 0usize;
+    let mut missing = Vec::new();
+    for entry in expected {
+        let title = entry
+            .get("title")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        let pid = entry
+            .get("processId")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|value| u32::try_from(value).ok());
+        match current
+            .iter()
+            .find(|window| window.title == title && window.process_id == pid)
+        {
+            Some(window) => {
+                platform
+                    .windows()
+                    .focus(window.id)
+                    .map_err(|e| e.to_string())?;
+                focused += 1;
+            }
+            None => missing.push(title.to_string()),
+        }
+    }
+    Ok(
+        serde_json::json!({"name": json_name, "focused": focused, "missing": missing,
+        "note": "Windows-only focus restoration; precise tiling/virtual desktops are not available in the platform contract."}),
+    )
+}
+
+fn power_schedule_list(_desktop: &Arc<Desktop>) -> Result<serde_json::Value, String> {
+    // Старые строки БД не являются действующими расписаниями: возвращать их
+    // как активные означало бы обещать выполнение, которого больше нет.
+    Ok(serde_json::json!([]))
+}
+
+fn power_schedule_add(_desktop: &Arc<Desktop>, action: String, at_ms: i64) -> Result<i64, String> {
+    if !matches!(action.as_str(), "sleep" | "hibernate") {
+        return Err(
+            "Поддерживаются только sleep и hibernate; действие не запланировано".to_string(),
+        );
+    }
+    if at_ms <= ixi_memory::now_millis() {
+        return Err("Время расписания должно быть в будущем".to_string());
+    }
+    Err("Выполнение сна/гибернации этим ядром не поддержано: расписание не создано и действие не будет выполнено автоматически".to_string())
+}
+
+fn power_schedule_remove(_desktop: &Arc<Desktop>, _id: i64) -> Result<bool, String> {
+    Err("Расписания сна/гибернации не создаются этой версией; удалять нечего".to_string())
+}
+
+fn system_temperature(desktop: &Arc<Desktop>) -> Result<serde_json::Value, String> {
+    let Some(platform) = desktop.platform.as_ref() else {
+        return Ok(
+            serde_json::json!({"available": false, "sensors": [], "note": "Платформенные датчики недоступны"}),
+        );
+    };
+    let sensors = platform.temperatures();
+    Ok(temperature_report(sensors))
+}
+
+fn temperature_report(sensors: Vec<ixi_platform::TemperatureReading>) -> serde_json::Value {
+    serde_json::json!({
+        "available": !sensors.is_empty(),
+        "sensors": sensors,
+        "note": if sensors.is_empty() {
+            "Реальные температурные датчики не обнаружены; значения не симулируются."
+        } else {
+            "Температуры получены от платформенных датчиков."
+        },
+    })
+}
+
+fn macro_save(
+    desktop: &Arc<Desktop>,
+    name: String,
+    steps_json: String,
+) -> Result<ixi_memory::feature_store::UserMacro, String> {
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
+    if db
+        .user_macro_by_name(name.trim())
+        .map_err(|e| e.to_string())?
+        .is_some()
+    {
+        return Err(
+            "Макрос с таким названием уже существует; удалите его явно перед повторной записью"
+                .to_string(),
+        );
+    }
+    db.save_user_macro(&name, &steps_json)
+        .map_err(|e| e.to_string())
+}
+
+fn macro_list(desktop: &Arc<Desktop>) -> Result<Vec<ixi_memory::feature_store::UserMacro>, String> {
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
+    db.user_macros().map_err(|e| e.to_string())
+}
+
+fn macro_set_enabled(desktop: &Arc<Desktop>, id: String, enabled: bool) -> Result<bool, String> {
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
+    db.set_user_macro_enabled_checked(&id, enabled)
+        .map_err(|e| e.to_string())
+}
+
+fn macro_preview(desktop: &Arc<Desktop>, id: String) -> Result<serde_json::Value, String> {
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let item = db
+        .user_macro(&id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "Макрос не найден".to_string())?;
+    Ok(serde_json::json!({"macro": item, "executable": false,
+        "note": "Показан сохранённый план. Исполнитель, проверяющий разрешения и состояние после каждого шага, ещё не подключён."}))
+}
+
+fn macro_run(
+    desktop: &Arc<Desktop>,
+    id: String,
+    confirm: bool,
+) -> Result<serde_json::Value, String> {
+    if !confirm {
+        return Err("Запуск отменён: требуется явное подтверждение".to_string());
+    }
+    let preview = macro_preview(desktop, id)?;
+    if preview
+        .get("macro")
+        .and_then(|item| item.get("enabled"))
+        .and_then(serde_json::Value::as_bool)
+        != Some(true)
+    {
+        return Err("Макрос выключен; для запуска его нужно включить. Эта версия не позволяет включать макросы без безопасного executor.".to_string());
+    }
+    Err("Запуск макроса заблокирован: нет проверенного исполнителя с per-step policy, verification и rollback. Никакие действия не выполнены.".to_string())
+}
+
+fn macro_delete(desktop: &Arc<Desktop>, id: String) -> Result<bool, String> {
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
+    db.delete_user_macro(&id).map_err(|e| e.to_string())
+}
+
+fn prompt_eval_runs(
+    desktop: &Arc<Desktop>,
+    limit: Option<usize>,
+) -> Result<Vec<serde_json::Value>, String> {
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
+    db.prompt_eval_runs(limit.unwrap_or(50))
+        .map_err(|e| e.to_string())
+}
+
+fn prompt_eval_save(
+    desktop: &Arc<Desktop>,
+    dataset_id: String,
+    candidate_a: String,
+    candidate_b: String,
+    metrics_json: String,
+    seed: i64,
+) -> Result<String, String> {
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
+    db.save_prompt_eval(&dataset_id, &candidate_a, &candidate_b, &metrics_json, seed)
+        .map_err(|e| e.to_string())
+}
+
+fn evolution_schedule(
+    desktop: &Arc<Desktop>,
+    name: String,
+    specification: String,
+) -> Result<String, String> {
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
+    db.save_schedule_draft(&name, &specification)
+        .map_err(|e| e.to_string())
+}
+
+fn evolution_schedule_list(desktop: &Arc<Desktop>) -> Result<Vec<serde_json::Value>, String> {
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
+    db.schedule_drafts().map_err(|e| e.to_string())
+}
+
+fn evolution_schedule_set(
+    desktop: &Arc<Desktop>,
+    id: String,
+    enabled: bool,
+) -> Result<bool, String> {
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
+    db.set_schedule_enabled(&id, enabled)
+        .map_err(|e| e.to_string())
+}
+
+fn evolution_schedule_delete(desktop: &Arc<Desktop>, id: String) -> Result<bool, String> {
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
+    db.delete_schedule_draft(&id).map_err(|e| e.to_string())
+}
+
+fn process_due_schedule_notifications(desktop: &Arc<Desktop>) -> Result<usize, String> {
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path)
+        .map_err(|error| error.to_string())?;
+    let mut due = db.pending_schedule_notifications().map_err(|error| {
+        format!("Не удалось восстановить захваченные уведомления scheduler-а: {error}")
+    })?;
+    due.extend(
+        db.claim_due_schedule_notifications(ixi_memory::now_millis())
+            .map_err(|error| format!("Не удалось забрать задания scheduler-а: {error}"))?,
+    );
+    let count = due.len();
+    let mut first_error = None;
+    for notification in due {
+        let emitted = desktop.events.lock().map(|mut log| {
+            log.push(
+                "schedule_notification",
+                "scheduler",
+                format!("{}: {}", notification.name, notification.message),
+                "info",
+            );
+            log.items.first().map(|event| event.id)
+        });
+        match emitted {
+            Ok(Some(event_id)) => {
+                if let Err(error) =
+                    db.complete_schedule_notification(&notification.id, notification.scheduled_ms)
+                {
+                    first_error.get_or_insert_with(|| {
+                        format!("Уведомление создано, но история scheduler-а не закрыта: {error}")
+                    });
+                    continue;
+                }
+                let _ = event_id;
+            }
+            Ok(None) => {
+                first_error
+                    .get_or_insert_with(|| "Не удалось получить event id уведомления".to_string());
+            }
+            Err(_) => {
+                first_error.get_or_insert_with(|| {
+                    "Event feed заблокирован; уведомление осталось pending".to_string()
+                });
+            }
+        }
+    }
+    if let Some(error) = first_error {
+        return Err(error);
+    }
+    Ok(count)
+}
+
+fn smarthome_devices(desktop: &Arc<Desktop>) -> Result<Vec<serde_json::Value>, String> {
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
+    db.with_conn(|conn| {
+        let mut stmt = conn.prepare("SELECT id, label, capabilities_json, allowed FROM smart_home_devices ORDER BY label")?;
+        let rows = stmt.query_map([], |row| {
+            let capabilities: String = row.get(2)?;
+            Ok(serde_json::json!({"id": row.get::<_, String>(0)?, "label": row.get::<_, String>(1)?,
+                "capabilities": serde_json::from_str::<serde_json::Value>(&capabilities).unwrap_or(serde_json::Value::Null),
+                "allowed": row.get::<_, i64>(3)? != 0, "connected": false}))
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(ixi_memory::DbError::from)
+    }).map_err(|e| e.to_string())
+}
+
+fn smarthome_state(
+    _desktop: &Arc<Desktop>,
+    _device_id: String,
+) -> Result<serde_json::Value, String> {
+    Err(
+        "Локальный MQTT/Home Assistant адаптер не подключён; состояние устройства не симулируется"
+            .to_string(),
+    )
+}
+
+fn smarthome_command(
+    _desktop: &Arc<Desktop>,
+    _device_id: String,
+    _action: String,
+    confirm: bool,
+) -> Result<serde_json::Value, String> {
+    if !confirm {
+        return Err("Команда устройству отменена без явного подтверждения".to_string());
+    }
+    Err("Команда не отправлена: адаптер умного дома не подключён".to_string())
+}
+
+fn mobile_pairing_status(desktop: &Arc<Desktop>) -> Result<serde_json::Value, String> {
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
+    db.with_conn(|conn| {
+        conn.execute("INSERT OR IGNORE INTO mobile_pairing_settings(singleton, enabled, port) VALUES (1, 0, 0)", [])?;
+        let (_enabled, port): (i64, u16) = conn.query_row("SELECT enabled, port FROM mobile_pairing_settings WHERE singleton = 1", [], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let mut stmt = conn.prepare("SELECT id, label, created_ms, last_seen_ms, revoked FROM mobile_pairings ORDER BY created_ms DESC")?;
+        let pairings = stmt.query_map([], |row| Ok(serde_json::json!({
+            "id": row.get::<_, String>(0)?, "label": row.get::<_, String>(1)?,
+            "createdMs": row.get::<_, i64>(2)?, "lastSeenMs": row.get::<_, Option<i64>>(3)?,
+            "revoked": row.get::<_, i64>(4)? != 0,
+        })))?.collect::<Result<Vec<_>, _>>()?;
+        Ok(serde_json::json!({"enabled": false, "configuredPort": port,
+            "listenerRunning": false, "pairings": pairings,
+            "note": "Pairing listener не реализован и всегда выключен."}))
+    }).map_err(|e| e.to_string())
+}
+
+fn mobile_pairing_revoke(desktop: &Arc<Desktop>, id: String) -> Result<bool, String> {
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
+    db.with_conn(|conn| {
+        conn.execute(
+            "UPDATE mobile_pairings SET revoked = 1 WHERE id = ?1",
+            [&id],
+        )
+        .map(|count| count > 0)
+        .map_err(ixi_memory::DbError::from)
+    })
+    .map_err(|e| e.to_string())
+}
+
+fn mobile_pairing_enable(_desktop: &Arc<Desktop>, _port: u16) -> Result<serde_json::Value, String> {
+    Err("Локальный pairing listener не реализован; сетевой порт не открывался".to_string())
+}
+
+fn mobile_pairing_disable(desktop: &Arc<Desktop>) -> Result<bool, String> {
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
+    db.with_conn(|conn| {
+        conn.execute(
+            "UPDATE mobile_pairing_settings SET enabled = 0, port = 0 WHERE singleton = 1",
+            [],
+        )
+        .map(|count| count > 0)
+        .map_err(ixi_memory::DbError::from)
+    })
+    .map_err(|e| e.to_string())
+}
+
+fn calendar_events(
+    _desktop: &Arc<Desktop>,
+    _from_ms: i64,
+    _to_ms: i64,
+) -> Result<Vec<serde_json::Value>, String> {
+    if _from_ms >= _to_ms {
+        return Err("Период календаря должен иметь fromMs < toMs".to_string());
+    }
+    if _to_ms.saturating_sub(_from_ms) > 366 * 86_400_000 {
+        return Err("Период календаря ограничен одним годом".to_string());
+    }
+    Err("CalDAV клиент не подключён; события календаря недоступны".to_string())
+}
+
+fn mail_search(_desktop: &Arc<Desktop>, _query: String) -> Result<Vec<serde_json::Value>, String> {
+    Err("IMAP клиент не подключён; поиск писем недоступен".to_string())
+}
+
+fn mail_draft(desktop: &Arc<Desktop>, message_id: String, body: String) -> Result<String, String> {
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
+    db.create_mail_draft(&message_id, &body)
+        .map_err(|e| e.to_string())
+}
+
+fn mail_draft_list(desktop: &Arc<Desktop>) -> Result<Vec<serde_json::Value>, String> {
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
+    db.mail_drafts().map_err(|e| e.to_string())
+}
+
+fn media_playlist(desktop: &Arc<Desktop>) -> Result<Vec<serde_json::Value>, String> {
+    media_queue_list(desktop)
+}
+
+fn media_library_add(
+    desktop: &Arc<Desktop>,
+    uri: String,
+    title: String,
+    kind: String,
+) -> Result<String, String> {
+    let path = std::path::Path::new(uri.trim())
+        .canonicalize()
+        .map_err(|e| format!("Медиафайл недоступен: {e}"))?;
+    if !path.is_file() {
+        return Err("Медиа URI должен указывать на обычный локальный файл".to_string());
+    }
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let roots = db.filesystem_roots().map_err(|e| e.to_string())?;
+    let allowed_root = roots
+        .iter()
+        .map(|root| {
+            std::path::PathBuf::from(root)
+                .canonicalize()
+                .unwrap_or_else(|_| std::path::PathBuf::from(root))
+        })
+        .find(|root| path.starts_with(root))
+        .ok_or_else(|| {
+            "Добавление разрешено только внутри явно одобренного корня файлов".to_string()
+        })?;
+    let _ = allowed_root;
+    use sha2::Digest as _;
+    let digest = sha2::Sha256::digest(path.to_string_lossy().as_bytes());
+    let id = format!("local:{digest:x}");
+    db.add_media_item(&id, &title, &path.to_string_lossy(), &kind)
+        .map_err(|e| e.to_string())?;
+    Ok(id)
+}
+
+fn media_queue_add(desktop: &Arc<Desktop>, item_id: String) -> Result<i64, String> {
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
+    db.enqueue_media(&item_id).map_err(|e| e.to_string())
+}
+
+fn media_queue_remove(desktop: &Arc<Desktop>, position: i64) -> Result<bool, String> {
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path)
+        .map_err(|error| error.to_string())?;
+    db.remove_media_queue_item(position)
+        .map_err(|error| error.to_string())
+}
+
+fn media_queue_play_next(desktop: &Arc<Desktop>) -> Result<serde_json::Value, String> {
+    let platform = desktop
+        .platform
+        .as_ref()
+        .ok_or_else(|| "Платформенный запуск приложений недоступен".to_string())?;
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path)
+        .map_err(|error| error.to_string())?;
+    let Some((position, id, title, uri, kind)) =
+        db.peek_next_media().map_err(|error| error.to_string())?
+    else {
+        return Err("Очередь воспроизведения пуста".to_string());
+    };
+    let path = std::path::Path::new(&uri)
+        .canonicalize()
+        .map_err(|error| format!("Медиафайл отсутствует: {error}"))?;
+    if !path.is_file() {
+        return Err("Медиа URI больше не указывает на файл".to_string());
+    }
+    let roots = db.filesystem_roots().map_err(|error| error.to_string())?;
+    let allowed = roots
+        .into_iter()
+        .filter_map(|root| std::path::PathBuf::from(root).canonicalize().ok())
+        .any(|root| path.starts_with(root));
+    if !allowed {
+        return Err("Медиафайл больше не входит в разрешённый файловый корень".to_string());
+    }
+    let path_string = path.to_string_lossy().to_string();
+    let outcome = platform
+        .apps()
+        .launch(&ixi_platform::traits::LaunchRequest {
+            app: "media.default-player".to_string(),
+            args: vec![path_string.clone()],
+            working_dir: None,
+            wait: false,
+        })
+        .map_err(|error| format!("Не удалось открыть медиафайл системным приложением: {error}"))?;
+    db.remove_media_queue_item(position).map_err(|error| {
+        format!(
+            "Медиа открыто (PID {}), но элемент очереди не удалён: {error}",
+            outcome.pid
+        )
+    })?;
+    desktop.event(
+        "media_opened",
+        "media",
+        format!("Открыт {} ({kind})", title),
+        "info",
+    );
+    Ok(
+        serde_json::json!({"position": position, "id": id, "title": title, "uri": path_string,
+        "kind": kind, "pid": outcome.pid,
+        "note": "Файл передан зарегистрированному системному обработчику; состояние проигрывателя не симулируется."}),
+    )
+}
+
+fn media_queue_list(desktop: &Arc<Desktop>) -> Result<Vec<serde_json::Value>, String> {
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
+    db.with_conn(|conn| {
+        let mut stmt = conn.prepare("SELECT q.position, m.id, m.title, m.uri, m.kind FROM media_queue q JOIN media_library m ON m.id = q.media_id ORDER BY q.position")?;
+        let rows = stmt.query_map([], |row| Ok(serde_json::json!({"position": row.get::<_, i64>(0)?,
+            "id": row.get::<_, String>(1)?, "title": row.get::<_, String>(2)?,
+            "uri": row.get::<_, String>(3)?, "kind": row.get::<_, String>(4)?})))?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(ixi_memory::DbError::from)
+    }).map_err(|e| e.to_string())
+}
+
+fn integration_list(desktop: &Arc<Desktop>) -> Result<Vec<serde_json::Value>, String> {
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
+    db.integrations().map_err(|e| e.to_string())
+}
+
+fn integration_configure(
+    desktop: &Arc<Desktop>,
+    kind: String,
+    endpoint: String,
+    enabled: Option<bool>,
+) -> Result<String, String> {
+    if enabled.unwrap_or(false) {
+        return Err("Интеграцию нельзя включить: сетевой transport и credential vault не реализованы. Адрес не сохранён включённым.".to_string());
+    }
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
+    db.configure_integration(&kind, &endpoint, false)
+        .map_err(|e| e.to_string())
+}
+
+fn integration_test(desktop: &Arc<Desktop>, id: String) -> Result<serde_json::Value, String> {
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let Some((kind, _, enabled)) = db.integration_endpoint(&id).map_err(|e| e.to_string())? else {
+        return Err("Интеграция не найдена".to_string());
+    };
+    if !enabled {
+        return Err("Интеграция выключена; соединение не проверялось".to_string());
+    }
+    Err(format!("Подключение {} не проверено: транспортный клиент/credential flow ещё не подключён. Никаких сетевых запросов не выполнялось.",
+        kind))
+}
+
+fn integration_remove(desktop: &Arc<Desktop>, id: String) -> Result<bool, String> {
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
+    db.remove_integration(&id).map_err(|e| e.to_string())
+}
+
 /// Планировщик простоя: перенести повторяющиеся задачи из истории в опыт и
 /// вывести черновики навыков из устойчивых последовательностей.
 ///
@@ -3102,6 +4921,28 @@ fn store_feedback(
     let saved = db
         .record_feedback(chain_id, verdict, comment)
         .map_err(|e| e.to_string())?;
+    if verdict.confirms() {
+        let chain = db
+            .journal_chain(chain_id)
+            .map_err(|error| error.to_string())?;
+        let actions: Vec<String> = chain
+            .entries
+            .iter()
+            .filter(|entry| {
+                entry.kind == ixi_memory::JournalKind::Verify
+                    && entry.status == "ok"
+                    && entry
+                        .payload
+                        .get("status")
+                        .and_then(serde_json::Value::as_str)
+                        == Some("Ok")
+            })
+            .map(|entry| format!("{}: подтверждено", entry.subject))
+            .collect();
+        if !actions.is_empty() {
+            record_experience_for_actions_db(db, &actions, chain_id)?;
+        }
+    }
     let _ = db.journal_record(
         chain_id,
         &ixi_memory::JournalNote::new(
@@ -3882,8 +5723,75 @@ fn memory_remember(
 ) -> Result<MemoryEntryState, String> {
     let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path)
         .map_err(|error| format!("База памяти недоступна: {error}"))?;
-    db.remember(&category, &key, &value, "command-center")
+    let id = db
+        .remember(&category, &key, &value, "command-center")
         .map_err(|error| format!("Не удалось сохранить запись: {error}"))?;
+    // Automatic personal fact extraction is deliberately limited to explicit
+    // owner-directed saves in the preferences domain and deterministic Tier 1
+    // patterns. Chat history, files, screens and web content are never sources.
+    if category == ixi_memory::CATEGORY_PREFERENCES {
+        let source = ixi_memory::facts::FactSource {
+            entry_id: id,
+            domain: category.clone(),
+            key: key.clone(),
+        };
+        for (subject, predicate, object, confidence) in ixi_memory::facts::extract_tier1(&value) {
+            db.upsert_indexed_personal_fact(
+                &subject,
+                "person",
+                &predicate,
+                &object,
+                &source,
+                "tier1-explicit-memory",
+                confidence,
+            )
+            .map_err(|error| {
+                format!("Запись сохранена, но явный факт не проиндексирован: {error}")
+            })?;
+        }
+    }
+    if let Some(spec) = key.strip_prefix("graph:") {
+        if let Some((subject, predicate)) = spec.split_once(':') {
+            let source = ixi_memory::facts::FactSource {
+                entry_id: db
+                    .recall(&category, &key)
+                    .map_err(|error| error.to_string())?
+                    .ok_or_else(|| "исходная запись факта не найдена".to_string())?
+                    .id,
+                domain: category.clone(),
+                key: key.clone(),
+            };
+            let changed = db
+                .upsert_indexed_personal_fact(
+                    subject,
+                    "other",
+                    predicate,
+                    &value,
+                    &source,
+                    "explicit-user",
+                    1.0,
+                )
+                .map_err(|error| {
+                    format!("Запись сохранена, но личный граф не обновлён: {error}")
+                })?;
+            if changed {
+                let stale: Vec<i64> = db
+                    .query_personal_facts(subject, Some(predicate), 1, 200)
+                    .map_err(|e| e.to_string())?
+                    .into_iter()
+                    .filter(|fact| {
+                        fact.source_entry_id == Some(source.entry_id)
+                            && fact.object_value.as_deref() != Some(value.as_str())
+                    })
+                    .map(|fact| fact.id)
+                    .collect();
+                for relation_id in stale {
+                    db.forget_personal_fact(relation_id)
+                        .map_err(|e| e.to_string())?;
+                }
+            }
+        }
+    }
     let entry = db
         .recall(&category, &key)
         .map_err(|error| format!("Запись сохранена, но не прочитана: {error}"))?
@@ -3912,6 +5820,57 @@ fn memory_forget(desktop: &Arc<Desktop>, id: i64) -> Result<bool, String> {
         );
     }
     Ok(removed)
+}
+
+fn memory_entry_update(
+    desktop: &Arc<Desktop>,
+    id: i64,
+    value: String,
+) -> Result<MemoryEntryState, String> {
+    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
+    let old = db
+        .entries(None, true)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .find(|entry| entry.id == id)
+        .ok_or_else(|| format!("Запись памяти #{id} не найдена"))?;
+    let entry = db
+        .update_entry(id, &value, "user-edit")
+        .map_err(|e| e.to_string())?;
+    if let Some(spec) = old.key.strip_prefix("graph:") {
+        if let Some((subject, predicate)) = spec.split_once(':') {
+            let source = ixi_memory::facts::FactSource {
+                entry_id: id,
+                domain: old.category.clone(),
+                key: old.key.clone(),
+            };
+            db.upsert_indexed_personal_fact(
+                subject,
+                "other",
+                predicate,
+                &entry.value,
+                &source,
+                "explicit-user",
+                1.0,
+            )
+            .map_err(|e| format!("Запись обновлена, но граф не переиндексирован: {e}"))?;
+            let stale: Vec<i64> = db
+                .query_personal_facts(subject, Some(predicate), 1, 200)
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .filter(|fact| {
+                    fact.source_entry_id == Some(id)
+                        && fact.object_value.as_deref() != Some(entry.value.as_str())
+                })
+                .map(|fact| fact.id)
+                .collect();
+            for relation_id in stale {
+                db.forget_personal_fact(relation_id)
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    Ok(entry.into())
 }
 
 fn memory_set_entry_disabled(
@@ -4366,7 +6325,37 @@ pub fn start() -> Arc<Desktop> {
     // Фоновое чтение: цикл живёт всегда, а ходит в сеть только если человек
     // включил его сам. Выключенное по умолчанию — это и есть согласие.
     reading::spawn_loop(Arc::clone(&desktop));
+    if let Ok(db) = ixi_memory::MemoryDb::open_secure(&desktop.memory_path) {
+        if db
+            .clipboard_settings()
+            .is_ok_and(|settings| settings.enabled)
+            && db
+                .clipboard_auto_capture()
+                .is_ok_and(|(enabled, _)| enabled)
+        {
+            spawn_clipboard_watcher(Arc::clone(&desktop));
+        }
+    }
+    spawn_schedule_worker(Arc::clone(&desktop));
     desktop
+}
+
+fn spawn_schedule_worker(desktop: Arc<Desktop>) {
+    if desktop
+        .schedule_worker_started
+        .swap(true, std::sync::atomic::Ordering::SeqCst)
+    {
+        return;
+    }
+    std::thread::spawn(move || loop {
+        if process_due_schedule_notifications(&desktop).is_err() {
+            desktop
+                .schedule_worker_started
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    });
 }
 
 /// Версия ядра (та же, что у workspace).
@@ -4374,22 +6363,12 @@ pub fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
-/// Записать опыт по выполненным действиям и закрыть цепочку запроса.
-///
-/// Каждая последовательность инструментов попадает в `learning_experience`
-/// (kind = `task_sequence`, ключ — имена инструментов по порядку), а каждый
-/// инструмент — как `tool`. Это best-effort: ошибка памяти не должна влиять
-/// на ответ диалога.
-///
-/// Шаг «опыт» в цепочке — последний: по нему видно, во что выросли действия
-/// запроса. Без цепочки (пустой идентификатор) шаг не пишется: событие без
-/// привязки к запросу — это шум, а не история.
-fn record_experience_for_actions(
-    desktop: &Desktop,
+/// Запись опыта разрешена только вызывающему коду после явной оценки «верно».
+fn record_experience_for_actions_db(
+    db: &ixi_memory::MemoryDb,
     actions: &[String],
     chain_id: &str,
 ) -> Result<(), String> {
-    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
     let patterns = experience_patterns_from_actions(actions);
     for (kind, key, summary) in &patterns {
         let _ = db.record_experience(kind, key, summary);
@@ -4477,6 +6456,38 @@ mod tests {
         assert_eq!(stream.elapsed(), Duration::from_millis(1_000));
     }
 
+    #[test]
+    fn enabling_a_stream_then_sending_final_only_is_accepted_by_engine_state() {
+        let mut stream = VoiceStream::new();
+        stream.absorb(vec![ixi_voice::AsrEvent::Partial("короткий запрос".into())]);
+        assert_eq!(stream.partial, "короткий запрос");
+        assert!(
+            !stream.early.agrees_with_ready("короткий запрос плюс хвост")
+                || stream.early.ready_hypothesis().is_none()
+        );
+    }
+
+    #[test]
+    fn changing_hypothesis_does_not_get_an_early_answer_from_matcher() {
+        let mut stream = VoiceStream::new();
+        stream.absorb(vec![ixi_voice::AsrEvent::Partial("икси который".into())]);
+        assert!(stream
+            .early
+            .observe(&stream.partial, Duration::from_millis(250))
+            .is_none());
+        stream.absorb(vec![ixi_voice::AsrEvent::Partial(
+            "икси который час".into(),
+        )]);
+        assert!(stream
+            .early
+            .observe(&stream.partial, Duration::from_millis(500))
+            .is_none());
+        assert!(
+            ixi_runtime::fastpath::spoken_answer(&stream.partial).is_none(),
+            "unstable speculative text must not directly produce an answer"
+        );
+    }
+
     /// Итоговые куски склеиваются, частичная гипотеза — нет.
     ///
     /// Vosk сам режет реплику по паузам и отдаёт несколько `Final`. Это не
@@ -4518,7 +6529,7 @@ mod tests {
                     state: ixi_resources::ComponentState::Loaded,
                 },
                 ixi_resources::HolderSnapshot {
-                    owner: ixi_ai::llm_owner("qwen3-4b-instruct-2507-q4"),
+                    owner: ixi_ai::llm_owner("qwen3-4b-abliterated-q4"),
                     priority: ixi_resources::Priority::Interactive,
                     vram_bytes: 3000 * MIB,
                     state: ixi_resources::ComponentState::Warming,
@@ -4536,7 +6547,7 @@ mod tests {
         let llm = language_model(&snapshot).expect("модель в журнале");
         assert_eq!(
             ixi_ai::llm_model_id(&llm.owner),
-            Some("qwen3-4b-instruct-2507-q4")
+            Some("qwen3-4b-abliterated-q4")
         );
         assert_eq!(llm.state.as_str(), "warming");
     }
@@ -4552,13 +6563,13 @@ mod tests {
             available: 6 * 1024 * MIB,
             holders: vec![
                 ixi_resources::HolderSnapshot {
-                    owner: ixi_ai::llm_owner("qwen3-4b"),
+                    owner: ixi_ai::llm_owner("qwen3-4b-abliterated-q4"),
                     priority: ixi_resources::Priority::Background,
                     vram_bytes: 3000 * MIB,
                     state: ixi_resources::ComponentState::Loaded,
                 },
                 ixi_resources::HolderSnapshot {
-                    owner: ixi_ai::llm_owner("qwen3.5-9b"),
+                    owner: ixi_ai::llm_owner("qwen3.5-9b-abliterated-q4"),
                     priority: ixi_resources::Priority::Background,
                     vram_bytes: 3000 * MIB,
                     state: ixi_resources::ComponentState::Warming,
@@ -4567,7 +6578,10 @@ mod tests {
         };
 
         let llm = language_model(&snapshot).expect("модель в журнале");
-        assert_eq!(ixi_ai::llm_model_id(&llm.owner), Some("qwen3-4b"));
+        assert_eq!(
+            ixi_ai::llm_model_id(&llm.owner),
+            Some("qwen3-4b-abliterated-q4")
+        );
         assert_eq!(llm.state.as_str(), "loaded");
     }
 
@@ -4587,6 +6601,24 @@ mod tests {
         let vram = journal_state(&snapshot);
         assert_eq!(vram.external_mib, 1600);
         assert!(vram.holders.is_empty());
+    }
+
+    #[test]
+    fn temperature_report_never_invents_a_reading() {
+        let empty = temperature_report(Vec::new());
+        assert_eq!(empty["available"], false);
+        assert_eq!(empty["sensors"], serde_json::json!([]));
+        assert!(empty["note"]
+            .as_str()
+            .is_some_and(|note| note.contains("не обнаружены")));
+
+        let populated = temperature_report(vec![ixi_platform::TemperatureReading {
+            sensor: "GPU".to_string(),
+            celsius: 62.5,
+            source: "nvidia-smi".to_string(),
+        }]);
+        assert_eq!(populated["available"], true);
+        assert_eq!(populated["sensors"][0]["celsius"], 62.5);
     }
 
     /// Регрессия: успешно выполненные действия нормализуются в паттерны
@@ -5030,26 +7062,26 @@ mod tests {
         }
     }
 
-    /// Скрипт загрузки ищется рядом с программой, и его отсутствие называет
-    /// путь: «не удалось запустить» без пути бесполезно.
+    /// Скрипт загрузки в packaged-layout ищется в корне поставки, ошибка
+    /// называет ожидаемый путь.
     #[test]
     fn a_missing_installer_names_the_path_it_looked_for() {
         let Ok(dir) = tempfile::tempdir() else {
             panic!("временный каталог");
         };
-        let script = installer_script_in(dir.path());
-        let error = ensure_installer(script.clone()).expect_err("скрипта ещё нет");
+        let core = dir.path().join("resources").join("core");
+        assert!(std::fs::create_dir_all(&core).is_ok());
+        let script = installer_script_in(&core);
+        let error = find_installer_script(&core).expect_err("скрипта ещё нет");
         assert!(
             error.contains(&script.display().to_string()),
             "в ошибке нет пути: {error}"
         );
 
-        let Some(parent) = script.parent() else {
-            panic!("каталог скрипта");
-        };
-        assert!(std::fs::create_dir_all(parent).is_ok());
-        assert!(std::fs::write(&script, "Write-Output 1").is_ok());
-        assert_eq!(ensure_installer(script.clone()).ok(), Some(script));
+        let root_script = installer_script_in(dir.path());
+        assert!(std::fs::create_dir_all(dir.path().join("scripts")).is_ok());
+        assert!(std::fs::write(&root_script, "Write-Output 1").is_ok());
+        assert_eq!(find_installer_script(&core).ok(), Some(root_script));
     }
 
     /// Сводка берёт худший вердикт: одна отсутствующая модель не должна

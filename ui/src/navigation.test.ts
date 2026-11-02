@@ -11,6 +11,7 @@ const TEST_TIMEOUT = 2000;
 const ALL_SECTIONS: SectionId[] = [
   "home",
   "chat",
+  "operations",
   "tasks",
   "memory",
   "voice",
@@ -27,11 +28,12 @@ describe("navigation", () => {
   const items = NAV_GROUPS.flatMap((group) => group.items);
 
   it(
-    "keeps the rail at five points",
+    "keeps the rail at six points",
     () => {
       expect(items.map((item) => item.id)).toEqual([
         "home",
         "chat",
+        "operations",
         "memory",
         "learning",
         "settings",

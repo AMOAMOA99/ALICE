@@ -934,7 +934,10 @@ mod tests {
         }
 
         fn capabilities(&self) -> ixi_ai::ProviderCapabilities {
-            ixi_ai::ProviderCapabilities::text_only(4096)
+            // 8192 — реальное окно резидентной модели (каталог 32768 под капой
+            // малых моделей): тест обязан моделировать продакшн, иначе полный
+            // арсенал инструментов не помещается в бюджет и тесты лгут.
+            ixi_ai::ProviderCapabilities::text_only(8192)
         }
 
         fn probe(&self) -> ixi_ai::Result<ixi_ai::Availability> {
@@ -1142,7 +1145,7 @@ mod tests {
     #[test]
     fn a_profile_change_without_a_model_change_keeps_the_model() {
         // Резидентна 9B: её выбирают и `Balanced`, и `Performance`.
-        let resident_id = "qwen3.5-9b-instruct-q4";
+        let resident_id = "qwen3.5-9b-abliterated-q4";
         let resident_profiles = vec![Profile::Balanced, Profile::Performance];
         assert!(serves(
             resident_id,
@@ -1168,16 +1171,16 @@ mod tests {
     /// требованием (поместиться рядом с синтезом речи), а не размером.
     #[test]
     fn an_exact_target_matches_only_its_own_model() {
-        let resident_id = "qwen3-4b-instruct-2507-q4";
+        let resident_id = "qwen3-4b-abliterated-q4";
         assert!(serves(
             resident_id,
             &[],
-            Target::Exact("qwen3-4b-instruct-2507-q4")
+            Target::Exact("qwen3-4b-abliterated-q4")
         ));
         assert!(!serves(
             resident_id,
             &[Profile::Performance],
-            Target::Exact("qwen3.5-9b-instruct-q4")
+            Target::Exact("qwen3.5-9b-abliterated-q4")
         ));
     }
 
@@ -1207,7 +1210,7 @@ mod tests {
             reserve
         );
         // 9B в такую компанию не входит: это и была причина требования.
-        let main = ixi_ai::find_model("qwen3.5-9b-instruct-q4").expect("основная модель");
+        let main = ixi_ai::find_model("qwen3.5-9b-abliterated-q4").expect("основная модель");
         assert!(
             main.vram_bytes / MIB + reserve + EXTERNAL_MIB > card,
             "9B помещается рядом с синтезом — тогда требование к 4B не нужно"

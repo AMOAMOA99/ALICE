@@ -229,14 +229,17 @@ fn need_of(spec: &ModelSpec) -> ModelNeed {
 
 /// Имя модели для установщика (`scripts/fetch_runtime.ps1`).
 ///
-/// Перечислены только те модели, у которых в установщике есть прямая
-/// ссылка. Остальные в каталоге есть, но скачать их одним нажатием нельзя —
-/// и мастер обязан сказать об этом, а не предлагать кнопку, которая ничего
-/// не сделает.
+/// Для моделей каталога задаёт alias, по которому shell-скрипт выбирает GGUF.
 pub fn installer_name(model_id: &str) -> Option<&'static str> {
     match model_id {
-        "qwen3.5-9b-instruct-q4" => Some("qwen3.5-9b"),
-        "qwen3-4b-instruct-2507-q4" => Some("qwen3-4b"),
+        "qwen2.5-0.5b-abliterated-q4" => Some("qwen2.5-0.5b-abliterated"),
+        "qwen2.5-1.5b-abliterated-q4" => Some("qwen2.5-1.5b-abliterated"),
+        "qwen2.5-3b-abliterated-q4" => Some("qwen2.5-3b-abliterated"),
+        "qwen3-1.7b-abliterated-q4" => Some("qwen3-1.7b-abliterated"),
+        "qwen3-4b-abliterated-q4" => Some("qwen3-4b-abliterated"),
+        "qwen2.5-7b-abliterated-q4" => Some("qwen2.5-7b-abliterated"),
+        "qwen3.5-4b-abliterated-q4" => Some("qwen3.5-4b-abliterated"),
+        "qwen3.5-9b-abliterated-q4" => Some("qwen3.5-9b-abliterated"),
         "qwen3.8-27b-ud-q2-xl" => Some("qwen3.8-27b"),
         _ => None,
     }
@@ -248,14 +251,14 @@ pub fn installer_name(model_id: &str) -> Option<&'static str> {
 /// выдуманное название.
 pub fn human_name(model_id: &str) -> &'static str {
     match model_id {
-        "qwen2.5-0.5b-instruct-q4" => "Qwen2.5 0.5B",
-        "qwen2.5-1.5b-instruct-q4" => "Qwen2.5 1.5B",
-        "qwen2.5-3b-instruct-q4" => "Qwen2.5 3B",
-        "qwen2.5-7b-instruct-q4" => "Qwen2.5 7B",
-        "qwen3-1.7b-instruct-q4" => "Qwen3 1.7B",
-        "qwen3-4b-instruct-2507-q4" => "Qwen3 4B",
-        "qwen3.5-4b-instruct-q4" => "Qwen3.5 4B",
-        "qwen3.5-9b-instruct-q4" => "Qwen3.5 9B",
+        "qwen2.5-0.5b-abliterated-q4" => "Qwen2.5 0.5B",
+        "qwen2.5-1.5b-abliterated-q4" => "Qwen2.5 1.5B",
+        "qwen2.5-3b-abliterated-q4" => "Qwen2.5 3B",
+        "qwen2.5-7b-abliterated-q4" => "Qwen2.5 7B",
+        "qwen3-1.7b-abliterated-q4" => "Qwen3 1.7B",
+        "qwen3-4b-abliterated-q4" => "Qwen3 4B",
+        "qwen3.5-4b-abliterated-q4" => "Qwen3.5 4B",
+        "qwen3.5-9b-abliterated-q4" => "Qwen3.5 9B",
         "qwen3.8-27b-ud-q2-xl" => "Qwen3.8 27B",
         _ => "неизвестная модель",
     }
@@ -342,8 +345,8 @@ mod tests {
         let snap = snapshot(Some(12 * GIB), 32 * GIB);
         let eco = profile_view(&snap, Profile::Eco);
         let performance = profile_view(&snap, Profile::Performance);
-        assert_eq!(eco.model, Some("qwen2.5-1.5b-instruct-q4"));
-        assert_eq!(performance.model, Some("qwen3.5-9b-instruct-q4"));
+        assert_eq!(eco.model, Some("qwen2.5-1.5b-abliterated-q4"));
+        assert_eq!(performance.model, Some("qwen3.5-9b-abliterated-q4"));
         assert!(eco.title.contains("Экономный"));
         assert!(performance.summary.contains("ускорение"));
         assert!(eco.note.is_none());
@@ -368,9 +371,9 @@ mod tests {
     fn the_dialogue_need_matches_the_profile_choice() {
         let snap = snapshot(Some(12 * GIB), 32 * GIB);
         let need = dialogue_need(&snap, Profile::Performance).expect("модель");
-        assert_eq!(need.id, "qwen3.5-9b-instruct-q4");
+        assert_eq!(need.id, "qwen3.5-9b-abliterated-q4");
         assert_eq!(need.name, "Qwen3.5 9B");
-        assert_eq!(need.installer, Some("qwen3.5-9b"));
+        assert_eq!(need.installer, Some("qwen3.5-9b-abliterated"));
         assert!(need.bytes > 0);
     }
 
@@ -378,32 +381,71 @@ mod tests {
     #[test]
     fn the_voice_need_is_a_separate_downloadable_model() {
         let need = voice_need().expect("голосовая модель");
-        assert_eq!(need.id, "qwen3-4b-instruct-2507-q4");
-        assert_eq!(need.installer, Some("qwen3-4b"));
+        assert_eq!(need.id, "qwen3-4b-abliterated-q4");
+        assert_eq!(need.installer, Some("qwen3-4b-abliterated"));
     }
 
-    /// Установщик умеет не всё: обещать кнопку «скачать» для модели без
-    /// прямой ссылки — значит показать кнопку, которая ничего не сделает.
+    /// Малые модели также доступны установщику, чтобы профиль Eco не
+    /// показывал кнопку загрузки, которая ничего не делает.
     #[test]
-    fn a_model_the_installer_cannot_fetch_says_so() {
-        assert_eq!(installer_name("qwen2.5-1.5b-instruct-q4"), None);
+    fn eco_model_is_available_from_the_installer() {
+        assert_eq!(
+            installer_name("qwen2.5-1.5b-abliterated-q4"),
+            Some("qwen2.5-1.5b-abliterated")
+        );
         let need =
             dialogue_need(&snapshot(Some(12 * GIB), 32 * GIB), Profile::Eco).expect("модель");
-        assert_eq!(need.id, "qwen2.5-1.5b-instruct-q4");
-        assert!(need.installer.is_none());
+        assert_eq!(need.id, "qwen2.5-1.5b-abliterated-q4");
+        assert_eq!(need.installer, Some("qwen2.5-1.5b-abliterated"));
     }
 
     /// Каталог и установщик не должны разойтись: у каждой модели, которую
     /// установщик качает, есть имя в его списке.
     #[test]
     fn every_installable_model_is_named_by_the_installer() {
-        const INSTALLER_NAMES: [&str; 3] = ["qwen3.5-9b", "qwen3-4b", "qwen3.8-27b"];
+        const RUNTIME_INSTALLER: &str = include_str!("../../../scripts/fetch_runtime.ps1");
+        const MODEL_INSTALLER: &str = include_str!("../../../scripts/fetch_model.ps1");
+        const INSTALLER_NAMES: [&str; 9] = [
+            "qwen2.5-0.5b-abliterated",
+            "qwen2.5-1.5b-abliterated",
+            "qwen2.5-3b-abliterated",
+            "qwen3-1.7b-abliterated",
+            "qwen3-4b-abliterated",
+            "qwen2.5-7b-abliterated",
+            "qwen3.5-4b-abliterated",
+            "qwen3.5-9b-abliterated",
+            "qwen3.8-27b",
+        ];
         for spec in builtin_catalog() {
             match installer_name(spec.id) {
-                Some(name) => assert!(
-                    INSTALLER_NAMES.contains(&name),
-                    "установщик не знает модели {name}"
-                ),
+                Some(name) => {
+                    assert!(
+                        INSTALLER_NAMES.contains(&name),
+                        "установщик не знает модели {name}"
+                    );
+                    assert!(
+                        RUNTIME_INSTALLER.contains(&format!("\"{name}\"")),
+                        "runtime installer не знает alias {name}"
+                    );
+                    assert!(
+                        RUNTIME_INSTALLER.contains(spec.file),
+                        "runtime installer не скачивает каталоговый файл {}",
+                        spec.file
+                    );
+                    // Отдельный fetch_model.ps1 не содержит handoff 27B — он
+                    // устанавливается runtime-скриптом вместе с окружением.
+                    if name != "qwen3.8-27b" {
+                        assert!(
+                            MODEL_INSTALLER.contains(&format!("\"{name}\"")),
+                            "model installer не знает alias {name}"
+                        );
+                        assert!(
+                            MODEL_INSTALLER.contains(spec.file),
+                            "model installer не скачивает каталоговый файл {}",
+                            spec.file
+                        );
+                    }
+                }
                 None => continue,
             }
         }

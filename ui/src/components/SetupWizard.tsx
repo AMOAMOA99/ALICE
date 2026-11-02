@@ -371,7 +371,7 @@ function profileTitle(data: OnboardingState, id: string): string {  return data.
 function machineLine(data: OnboardingState): string {
   const { machine } = data;
   const gpu = machine.gpu
-    ? `${machine.gpuName}${machine.vramMib > 0 ? ` · ${(machine.vramMib / 1024).toFixed(0)} ГиБ VRAM` : ""}`
+    ? `${machine.gpuName}${machine.vramMib > 0 ? ` · ${(machine.vramMib / 1024).toFixed(0)} ГиБ видеопамяти` : ""}`
     : "видеокарта не определена — работа пойдёт на процессоре";
   return `${gpu}. Оперативной памяти ${(machine.ramTotalMib / 1024).toFixed(0)} ГиБ, свободно ${(
     machine.ramFreeMib / 1024

@@ -16,19 +16,22 @@
   - [Концепт интерфейса](docs/UI_CONCEPT.md) — сцена, нить, состояние; приёмы Cloud и Hermes AI; пульт для телефона
   - [Спецификации](docs/SPECS.md), [План внедрения](docs/PLAN.md)
   - [Проект и архитектура](docs/PROJECT.md), [Реализация](docs/IMPLEMENTATION.md)
+  - [Чек-лист релиза 1.0.0](docs/RELEASE_CHECKLIST.md) — обязательные проверки, установщик и отложенные функции
   - [Интерактивная версия аудита](docs/audit-v2/index.html)
 
-Версия: **0.12.0**.
+Версия: **1.0.0**.
 
 ## Что умеет
 
 - **Локальная модель**: `llama-server` + GGUF, по умолчанию
-  Qwen3.5-9B Q4_K_M (CUDA, основная диалоговая; проверена по качеству,
-  ADR-0020). Qwen3-4B остаётся как draft для speculative decoding (выключен по
-  умолчанию). В каталоге также Qwen3-1.7B и Qwen2.5 0.5B/1.5B/3B/7B; модель
-  выбирается под доступную память.
+  Huihui-Qwen3.5-9B-abliterated Q4_K_M (CUDA, основная диалоговая; проверена по
+  качеству, ADR-0020). Huihui-Qwen3.5-4B-abliterated и huihui-ai Qwen3-4B-abliterated
+  остаются как draft для speculative decoding (выключен по умолчанию). В каталоге
+  также Qwen3-1.7B-abliterated и Qwen2.5 0.5B/1.5B/3B/7B abliterated; модель
+  выбирается под доступную память. Тяжёлая Qwen3.8-27B-UD-Q2_K_XL оставлена без
+  изменений.
 - **Command Center**: Electron + React 19 + TypeScript. Страницы «Командный
-  центр», «Диалог», «Память», «Обучение», «Голос», «Настройки»; данные из
+  центр», «Диалог», «Память», «Обучение», «Операции», «Голос», «Настройки»; данные из
   реальных API, недоступное помечено честно.
 - **Голос**: распознавание Vosk (16 кГц, VAD, активация по имени) и синтез
   **только клонированным голосом** Qwen3-TTS-12Hz-1.7B-Base по записи владельца
@@ -59,18 +62,21 @@ Linux не заявлен: проект Windows-first, реального про
 
 ### Готовый установщик
 
-В [Releases](https://github.com/fapinoalbert-pixel/IXI/releases) лежат
-`IXI-Setup-*.exe`. Важно: текущий установщик собирает **легаси egui-версию**
-(`ixi-ui.exe`, версия в `scripts/ixi.iss` — 0.7.0). Упаковка Electron +
-daemon в установщик — этап 14; до этого приложение запускается из исходников.
+В [Releases](https://github.com/fapinoalbert-pixel/IXI/releases) публикуются
+`IXI-Setup-*.exe`. Установщик Electron + daemon собирается скриптами
+`scripts/build.ps1`, `scripts/package_electron.ps1` и Inno Setup; перед
+публикацией проверяйте состав/установку командой `scripts/verify_install.ps1`.
+Версия релиза определяется workspace в `Cargo.toml` и должна совпадать с
+`scripts/ixi.iss` и package metadata.
 
-При установке можно отметить «Скачать компоненты ИИ»: модель и движки кладутся
-в `%LOCALAPPDATA%\IXI\runtime`. Программа ставится в
-`%LOCALAPPDATA%\Programs\IXI`, поэтому обновления не задевают модели.
-Повторная установка не затирает `config\ixi.toml`.
+При установке можно отметить «Скачать компоненты ИИ»: модели и движки кладутся
+в `%LOCALAPPDATA%\IXI\runtime`. Electron-приложение ставится в
+`%LOCALAPPDATA%\Programs\IXI`; daemon находится в `resources\core`, UI — в
+`ui\dist`. Настройки и память остаются в профиле пользователя и не должны
+удаляться при обновлении или деинсталляции.
 
 Если компоненты не скачаны: меню «Пуск» → **IXI** → **Загрузить компоненты
-ИИ**.
+ИИ** или `scripts\fetch_runtime.ps1`.
 
 ### Из исходников
 
@@ -99,11 +105,10 @@ npm --prefix apps/electron run smoke   # дымовой прогон без по
 все разделы интерфейса; пустая страница или `.notice--error` считаются
 провалом. Полные инструкции запуска, сборки и восстановления — `docs/IMPLEMENTATION.md` §4.2.
 
-Полный набор тестов — `cargo test --workspace --locked`; фактический прогон:
-**949 passed, 0 failed** (70 прогонов `ok`, см. `docs/STATUS.md`).
-Паритет команд — `cargo test -p ixi-core-daemon --test parity`
-(поднимает настоящий daemon с изолированным `LOCALAPPDATA`).
-Точечные прогоны:
+Полный release gate и его актуальное состояние записаны в
+[`docs/RELEASE_CHECKLIST.md`](docs/RELEASE_CHECKLIST.md). Перед релизом прогоняйте
+`cargo test --workspace --offline` и UI/Electron проверки; исторические числа
+тестов не считаются подтверждением текущего дерева.
 
 ```powershell
 cargo test -p ixi-memory --lib
@@ -120,12 +125,12 @@ powershell -ExecutionPolicy Bypass -File scripts\fetch_runtime.ps1
 powershell -ExecutionPolicy Bypass -File scripts\fetch_runtime.ps1 -Check
 ```
 
-Скрипт умеет выбрать модель: `-Model qwen3.5-9b | qwen3.5-4b | qwen3-4b | qwen3-1.7b | qwen2.5-1.5b`,
+Скрипт умеет выбрать модель: `-Model qwen3.5-9b-abliterated | qwen3.5-4b-abliterated | qwen3-4b-abliterated | qwen3-1.7b-abliterated | qwen2.5-1.5b-abliterated`,
 а также русскую модель Vosk:
 `-VoskModel small-ru-0.22 | ru-0.22 | ru-0.42`.
 
 Модель голоса качается отдельно от основной (`-VoiceModel`, по умолчанию
-`qwen3-4b`): синтез речи занимает ≈4,8 ГиБ, и 9B рядом с ним на карте 12 ГиБ не
+`qwen3-4b-abliterated`): синтез речи занимает ≈4,8 ГиБ, и 9B рядом с ним на карте 12 ГиБ не
 помещается — голосовой ход идёт на 4B. Без неё голос откатывается на самую
 лёгкую модель: `-VoiceModel none` качает только то, что нужно.
 
@@ -139,7 +144,8 @@ powershell -ExecutionPolicy Bypass -File scripts\build.ps1
 ```
 
 Нужен [Inno Setup 6](https://jrsoftware.org/isinfo.php). Результат —
-`dist\IXI-Setup-<версия>.exe`. Сейчас собирается egui-версия.
+`dist\IXI-Setup-<версия>.exe`; собираются Electron + daemon и проверяется
+согласованность версий.
 
 ### Проверка установщика
 
@@ -147,10 +153,9 @@ powershell -ExecutionPolicy Bypass -File scripts\build.ps1
 powershell -ExecutionPolicy Bypass -File scripts\verify_install.ps1
 ```
 
-Скрипт ставит установщик во временный каталог, проверяет состав, запускает окно
-и `--self-check`, убеждается, что повторная установка не затирает
-`config\ixi.toml`, и удаляет всё за собой. Компоненты ИИ при этом не
-скачиваются.
+Скрипт ставит установщик во временный каталог, проверяет Electron-раскладку,
+`--self-check`, packaged smoke, повторную установку и сохранение конфигурации,
+затем удаляет тестовую установку. Каталог LOCALAPPDATA изолирован.
 
 ## Требования
 

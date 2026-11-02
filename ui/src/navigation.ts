@@ -3,6 +3,7 @@ import {
   GraduationCap,
   LayoutDashboard,
   MessageSquare,
+  MonitorCog,
   Settings,
   type LucideIcon,
 } from "lucide-react";
@@ -17,6 +18,7 @@ export type SectionId =
   | "models"
   | "integrations"
   | "monitoring"
+  | "operations"
   | "events"
   | "learning"
   | "settings";
@@ -47,49 +49,52 @@ export const NAV_GROUPS: NavGroup[] = [
   {
     title: "Работа",
     items: [
-      { id: "home", label: "Сцена", icon: LayoutDashboard },
-      { id: "chat", label: "Диалог", icon: MessageSquare },
+        { id: "home", label: "Главная", icon: LayoutDashboard },
+        { id: "chat", label: "Общение", icon: MessageSquare },
+        { id: "operations", label: "Процессы и файлы", icon: MonitorCog },
     ],
   },
   {
     title: "Знание",
     items: [
-      { id: "memory", label: "Память", icon: Brain },
-      { id: "learning", label: "Обучение", icon: GraduationCap },
+      { id: "memory", label: "Что я помню", icon: Brain },
+      { id: "learning", label: "Как я учусь", icon: GraduationCap },
     ],
   },
   {
     title: "Приложение",
-    items: [{ id: "settings", label: "Настройки", icon: Settings }],
+    items: [{ id: "settings", label: "Приложение", icon: Settings }],
   },
 ];
 
 export const SECTION_TITLES: Record<SectionId, string> = {
-  home: "Сцена",
-  chat: "Диалог",
-  tasks: "Задачи",
-  memory: "Память",
+  home: "Главная",
+  chat: "Общение",
+  tasks: "Мои просьбы",
+  memory: "Что я помню",
   voice: "Голос",
-  vision: "Зрение",
-  models: "Модели",
-  integrations: "Интеграции",
-  monitoring: "Мониторинг",
-  events: "События",
-  learning: "Обучение",
-  settings: "Настройки",
+  vision: "Экран и действия",
+  models: "Модель помощника",
+  integrations: "Подключённые сервисы",
+  monitoring: "Компьютер",
+  events: "История",
+  operations: "Процессы, файлы и окна",
+  learning: "Как я учусь",
+  settings: "Приложение",
 };
 
 export const SECTION_SUBTITLES: Record<SectionId, string> = {
-  home: "Что IXI делает сейчас: реплики, действия и состояние",
-  chat: "Запросы к ядру через существующий runtime",
-  tasks: "Очередь задач ядра",
-  memory: "Долговременная память IXI",
-  voice: "Синтез и распознавание речи",
-  vision: "Машинное зрение и UI Automation",
-  models: "Языковые модели и провайдеры",
-  integrations: "Подключённые сервисы",
-  monitoring: "Ресурсы компьютера",
-  events: "Журнал реальных событий",
-  learning: "Автономное обучение и навыки",
-  settings: "Профиль и параметры оболочки",
+  home: "Состояние компьютера, недавние события и быстрый доступ к IXI",
+  chat: "Задайте вопрос или попросите IXI о помощи",
+  tasks: "Что IXI выполняет сейчас и что ждёт своей очереди",
+  memory: "Факты и предпочтения, которые IXI сохранила о вас",
+  voice: "Голос IXI и параметры общения вслух",
+  vision: "Распознавание содержимого экрана и управление компьютером",
+  models: "Выбранная модель и занятое место в видеопамяти",
+  integrations: "Сервисы и приложения, связанные с IXI",
+  monitoring: "Загрузка процессора, памяти и накопителей",
+  events: "Что происходило в IXI и когда",
+  operations: "Безопасное управление процессами, разрешёнными файлами и окнами",
+  learning: "Источники, навыки и опыт IXI",
+  settings: "Внешний вид, безопасность и параметры приложения",
 };

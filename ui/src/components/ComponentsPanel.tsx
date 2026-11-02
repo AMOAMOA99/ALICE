@@ -62,7 +62,7 @@ export function ComponentsPanel() {
 
   return (
     <Panel
-      title="Файлы компонентов"
+      title="Установленные файлы для IXI"
       icon={<HardDrive size={16} />}
       aside={
         data ? (

@@ -42,6 +42,13 @@ import type {
   JournalChainView,
   KnowledgeGraphView,
   KnowledgePath,
+  PersonalFactQuery,
+  ConversationHit,
+  ClipboardItem,
+  ClipboardSettings,
+  ProcessInfo,
+  WindowInfo,
+  UnitStatus,
   LearningExperiment,
   TrainingCandidate,
   TrainingSample,
@@ -186,6 +193,8 @@ export const bridge = {
     call<MemoryEntry>("memory_remember", { category, key, value }),
   memoryForget: (id: number): Promise<boolean> =>
     call<boolean>("memory_forget", { id }),
+  memoryEntryUpdate: (id: number, value: string): Promise<MemoryEntry> =>
+    call("memory_entry_update", { id, value }),
   memorySetEntryDisabled: (id: number, disabled: boolean): Promise<boolean> =>
     call<boolean>("memory_set_entry_disabled", { id, disabled }),
   memorySetDomain: (domain: string, enabled: boolean): Promise<boolean> =>
@@ -247,6 +256,120 @@ export const bridge = {
     call<KnowledgeGraphView>("knowledge_graph", limit ? { limit } : {}),
   knowledgePath: (from: string, to: string, depth?: number): Promise<KnowledgePath> =>
     call<KnowledgePath>("knowledge_path", depth ? { from, to, depth } : { from, to }),
+  memoryGraphQuery: (
+    subject: string,
+    predicate?: string,
+    depth?: number,
+  ): Promise<PersonalFactQuery> =>
+    call<PersonalFactQuery>("memory_graph_query", { subject, predicate, depth }),
+  memoryGraphRemember: (
+    subject: string,
+    predicate: string,
+    object: string,
+    objectIsEntity = false,
+  ): Promise<{ relationId: number; source: { entryId: number; domain: string; key: string }; provenance: string }> =>
+    call("memory_graph_remember", { subject, predicate, object, objectIsEntity }),
+  memoryGraphForget: (relationId: number): Promise<boolean> =>
+    call<boolean>("memory_graph_forget", { relationId }),
+  memoryGraphAlias: (canonicalName: string, alias: string, kind = "other"): Promise<boolean> =>
+    call<boolean>("memory_graph_alias", { canonicalName, alias, kind }),
+  memoryGraphCoverage: (): Promise<{ webSources: number; sourcesWithoutEntities: number; emptyRatio: number; tier2Recommended: boolean; note: string }> =>
+    call("memory_graph_coverage"),
+  memoryGraphReindex: (): Promise<{ indexed: number; skipped: number; note: string }> =>
+    call("memory_graph_reindex"),
+  memoryHistorySearch: (
+    query: string,
+    options?: { sinceMs?: number; untilMs?: number; limit?: number },
+  ): Promise<ConversationHit[]> =>
+    call("memory_history_search", { query, ...options }),
+  memoryHistoryForget: (id: number): Promise<boolean> =>
+    call<boolean>("memory_history_forget", { id }),
+  memoryHistorySettings: (enabled: boolean): Promise<{ enabled: boolean; count: number }> =>
+    call("memory_history_settings", { enabled }),
+  memoryHistoryStatus: (): Promise<{ enabled: boolean; count: number; retentionDays: number }> => call("memory_history_status"),
+  memoryHistoryClear: (): Promise<number> => call<number>("memory_history_clear"),
+  memoryHistoryRetention: (days: number): Promise<number> => call<number>("memory_history_retention", { days }),
+  memoryWikiSearch: (query: string, limit = 30): Promise<import("./types").WikiPage[]> =>
+    call("memory_wiki_search", { query, limit }),
+  memoryWikiPage: (slug: string): Promise<import("./types").WikiPage | null> =>
+    call("memory_wiki_page", { slug }),
+  memoryWikiSave: (title: string, body: string, source = "user-explicit"): Promise<import("./types").WikiPage> =>
+    call("memory_wiki_save", { title, body, source }),
+  memoryWikiDelete: (slug: string): Promise<boolean> => call("memory_wiki_delete", { slug }),
+  clipboardHistoryStatus: (): Promise<ClipboardSettings> => call("clipboard_history_status"),
+  clipboardHistorySettings: (
+    enabled: boolean,
+    retentionDays?: number,
+    maxItems?: number,
+  ): Promise<ClipboardSettings> =>
+    call("clipboard_history_settings", { enabled, retentionDays, maxItems }),
+  clipboardHistoryCapture: (): Promise<number | null> => call("clipboard_history_capture"),
+  clipboardHistorySearch: (query: string, limit?: number): Promise<ClipboardItem[]> =>
+    call("clipboard_history_search", { query, limit }),
+  clipboardHistoryPin: (id: number, pinned: boolean): Promise<boolean> =>
+    call("clipboard_history_pin", { id, pinned }),
+  clipboardHistoryForget: (id: number): Promise<boolean> =>
+    call("clipboard_history_forget", { id }),
+  clipboardHistoryExclude: (executable: string, excluded: boolean): Promise<string[]> =>
+    call("clipboard_history_exclude", { executable, excluded }),
+  clipboardHistoryExclusions: (): Promise<string[]> => call("clipboard_history_exclusions"),
+  clipboardHistoryAutoCapture: (enabled: boolean, pollMs?: number): Promise<{ enabled: boolean; pollMs: number; previouslyEnabled: boolean }> =>
+    call("clipboard_history_auto_capture", { enabled, pollMs }),
+  clipboardHistoryAutoStatus: (): Promise<{ enabled: boolean; pollMs: number; note: string }> =>
+    call("clipboard_history_auto_status"),
+  filesystemRoots: (): Promise<Array<{ path: string; enabled: boolean }>> => call("filesystem_roots"),
+  filesystemRootSet: (path: string, enabled: boolean): Promise<string[]> => call("filesystem_root_set", { path, enabled }),
+  filesystemIndex: (root: string, maxFiles?: number): Promise<{ root: string; indexed: number; skipped: number; truncated: boolean }> =>
+    call("filesystem_index", { root, maxFiles }),
+  filesystemSearch: (query: string, options: { extension?: string; modifiedAfterMs?: number; limit?: number } = {}): Promise<import("./types").IndexedFile[]> =>
+    call("filesystem_search", { query, ...options }),
+  filesystemMovePreview: (paths: string[], target: string): Promise<import("./types").FileMovePreview> =>
+    call("filesystem_move_preview", { paths: JSON.stringify(paths), target }),
+  filesystemMoveCommit: (token: string, confirm: boolean): Promise<{ token: string; moved: Array<{ from: string; to: string }> }> =>
+    call("filesystem_move_commit", { token, confirm }),
+  fileRecover: (token: string): Promise<{ token: string; recovered: number }> => call("file_recover", { token }),
+  windowLayouts: (): Promise<Array<{ name: string; windows: unknown[] }>> => call("window_layouts"),
+  windowLayoutSave: (name: string): Promise<number> => call("window_layout_save", { name }),
+  windowLayoutApply: (name: string): Promise<{ name: string; focused: number; missing: string[]; note: string }> => call("window_layout_apply", { name }),
+  powerScheduleList: (): Promise<Array<{ id: number; action: string; atMs: number }>> => call("power_schedule_list"),
+  powerScheduleAdd: (action: "sleep" | "hibernate", atMs: number): Promise<number> => call("power_schedule_add", { action, atMs }),
+  powerScheduleRemove: (id: number): Promise<boolean> => call("power_schedule_remove", { id }),
+  systemTemperature: (): Promise<{ available: boolean; sensors: Array<{ sensor: string; celsius: number; source: string }>; note: string }> => call("system_temperature"),
+  macroSave: (name: string, steps: Array<{ tool: string; args: Record<string, unknown> }>): Promise<import("./types").UserMacro> =>
+    call("macro_save", { name, stepsJson: JSON.stringify(steps) }),
+  macroList: (): Promise<import("./types").UserMacro[]> => call("macro_list"),
+  macroSetEnabled: (id: string, enabled: boolean): Promise<boolean> => call("macro_set_enabled", { id, enabled }),
+  macroPreview: (id: string): Promise<{ macro: import("./types").UserMacro; executable: boolean; note: string }> => call("macro_preview", { id }),
+  macroRun: (id: string, confirm: boolean): Promise<unknown> => call("macro_run", { id, confirm }),
+  macroDelete: (id: string): Promise<boolean> => call("macro_delete", { id }),
+  promptEvalRuns: (limit = 50): Promise<import("./types").PromptEvalRun[]> => call("prompt_eval_runs", { limit }),
+  promptEvalSave: (datasetId: string, candidateA: string, candidateB: string, metrics: Record<string, unknown>, seed: number): Promise<string> =>
+    call("prompt_eval_save", { datasetId, candidateA, candidateB, metricsJson: JSON.stringify(metrics), seed }),
+  scheduleDraft: (name: string, specification: Record<string, unknown>): Promise<number> =>
+    call("evolution_schedule", { name, specification: JSON.stringify(specification) }),
+  scheduleDrafts: (): Promise<import("./types").ScheduleDraft[]> => call("evolution_schedule_list"),
+  scheduleSetEnabled: (id: string, enabled: boolean): Promise<boolean> => call("evolution_schedule_set", { id, enabled }),
+  scheduleDelete: (id: string): Promise<boolean> => call("evolution_schedule_delete", { id }),
+  integrations: (): Promise<import("./types").IntegrationConfig[]> => call("integration_list"),
+  integrationConfigure: (kind: "imap" | "caldav" | "mqtt", endpoint: string, enabled = false): Promise<string> =>
+    call("integration_configure", { kind, endpoint, enabled }),
+  integrationTest: (id: string): Promise<unknown> => call("integration_test", { id }),
+  integrationRemove: (id: string): Promise<boolean> => call("integration_remove", { id }),
+  mailDraft: (messageId: string, body: string): Promise<string> => call("mail_draft", { messageId, body }),
+  mailDrafts: (): Promise<Array<{ id: string; messageId: string; body: string; createdMs: number; editedMs: number }>> => call("mail_draft_list"),
+  calendarEvents: (fromMs: number, toMs: number): Promise<unknown[]> => call("calendar_events", { fromMs, toMs }),
+  mailSearch: (query: string): Promise<unknown[]> => call("mail_search", { query }),
+  mediaLibraryAdd: (uri: string, title: string, kind: "audio" | "video"): Promise<string> => call("media_library_add", { uri, title, kind }),
+  mediaQueueAdd: (itemId: string): Promise<number> => call("media_queue_add", { itemId }),
+  mediaQueueRemove: (position: number): Promise<boolean> => call("media_queue_remove", { position }),
+  mediaQueuePlayNext: (): Promise<{ position: number; id: string; title: string; uri: string; kind: string; pid: number; note: string }> => call("media_queue_play_next"),
+  mediaQueue: (): Promise<Array<{ position: number; id: string; title: string; uri: string; kind: string }>> => call("media_queue_list"),
+  systemProcesses: (query?: string): Promise<ProcessInfo[]> => call("system_processes", query ? { query } : {}),
+  systemWindows: (): Promise<WindowInfo[]> => call("system_windows"),
+  systemServices: (): Promise<UnitStatus[]> => call("system_services"),
+  systemProcessTerminate: (pid: number, force = false, confirm = false): Promise<void> =>
+    call("system_process_terminate", { pid, force, confirm }),
+  clipboardHistoryClear: (): Promise<number> => call("clipboard_history_clear"),
   journalRecent: (limit?: number): Promise<JournalChainView[]> =>
     call<JournalChainView[]>("journal_recent", limit ? { limit } : {}),
   journalChain: (id: string): Promise<JournalChainView> =>

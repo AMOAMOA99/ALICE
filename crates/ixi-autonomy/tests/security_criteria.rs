@@ -48,15 +48,47 @@ fn action_without_permission_is_denied() {
     );
 }
 
+/// Средний риск (обычный ввод) подтверждения не требует: диалог остаётся
+/// только для опасных действий. Проверяем на уровне политики, чтобы тест не
+/// нажимал клавиши в активном окне пользователя.
 #[test]
-fn unconfirmed_action_requires_confirmation() {
+fn unconfirmed_medium_action_needs_no_confirmation() {
     bounded(
-        "подтверждение",
+        "средний риск без подтверждения",
+        Duration::from_secs(10),
+        || {
+            let policy = PermissionPolicy::new(["input.control".to_string()]);
+            let step = Step::input("ввод", InputAction::KeyPress { key: 0x41 }, false);
+            let request = ixi_security::PermissionRequest::new(
+                step.action.clone(),
+                step.permissions.clone(),
+                step.risk,
+                step.confirmed,
+                false,
+            );
+            let decision = policy.decide(&request);
+            assert_eq!(decision, ixi_security::Decision::Allow, "{decision:?}");
+        },
+    );
+}
+
+#[test]
+fn unconfirmed_dangerous_action_requires_confirmation() {
+    bounded(
+        "опасное без подтверждения",
         Duration::from_secs(10),
         || {
             let platform = platform();
             let policy = PermissionPolicy::new(["input.control".to_string()]);
-            let step = Step::input("ввод", InputAction::KeyPress { key: 0x41 }, false);
+            let step = Step {
+                action: "опасный ввод".to_string(),
+                input: InputAction::KeyPress { key: 0x41 },
+                permissions: vec!["input.control".to_string()],
+                risk: RiskLevel::High,
+                confirmed: false,
+                postcondition: ixi_tools::contract::Postcondition::InterfaceChange,
+                inverse: Vec::new(),
+            };
             let outcome = run_step(&platform, &policy, &step, Duration::from_millis(300));
             assert!(outcome.is_denied(), "{outcome:?}");
             assert!(

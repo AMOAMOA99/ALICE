@@ -1,9 +1,9 @@
 ﻿# IXI — проверка чистой установки.
 #
-# Берёт готовый установщик `dist\IXI-Setup-<версия>.exe`, ставит его во
-# временный каталог, проверяет состав, запускает установленное окно и
-# `--self-check`, затем удаляет. Система после проверки остаётся чистой:
-# компоненты ИИ (4 ГБ) не скачиваются, ярлыки не создаются.
+# Берёт готовый установщик `dist\IXI-Setup-<версия>.exe`, ставит во временный
+# каталог и проверяет Electron-раскладку, daemon, packaged smoke, повторную
+# установку, сохранность пользовательских данных и uninstall. Ничего не
+# удаляется из пользовательского `%LOCALAPPDATA%`.
 #
 # Запуск:
 #   powershell -ExecutionPolicy Bypass -File scripts\verify_install.ps1
@@ -33,61 +33,66 @@ if (-not $Setup) {
 if (-not (Test-Path $Setup)) { Fail "нет установщика: $Setup (сначала scripts\build.ps1)" }
 $Setup = (Resolve-Path $Setup).Path
 $log = Join-Path $env:TEMP "ixi-install.log"
+$savedLocalAppData = $env:LOCALAPPDATA
+$testData = Join-Path $env:TEMP ("ixi-install-data-" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Force -Path $testData | Out-Null
+$env:LOCALAPPDATA = $testData
 
-Write-Host "1/6 удаление прошлой попытки"
+Write-Host "1/7 подготовка тестового каталога"
 if (Test-Path $Dir) { Remove-Item $Dir -Recurse -Force }
 
-Write-Host "2/6 тихая установка: $Setup"
+Write-Host "2/7 тихая установка: $Setup"
 $install = Start-Process -FilePath $Setup -ArgumentList @(
     "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=$Dir", "/TASKS=", "/LOG=$log"
 ) -Wait -PassThru
 if ($install.ExitCode -ne 0) { Fail "установщик вернул $($install.ExitCode), журнал: $log" }
 
-Write-Host "3/6 состав установки"
+Write-Host "3/7 состав установки"
 $required = @(
-    "ixi-ui.exe",
-    "ixi-cli.exe",
+    "IXI.exe",
+    "resources\core\ixi-core-daemon.exe",
+    "resources\scripts\fetch_runtime.ps1",
+    "resources\app\dist\main.js",
+    "ui\dist\index.html",
+    "assets\ixi.ico",
     "config\ixi.toml",
     "LICENSE",
     "README.md",
     "scripts\fetch_runtime.ps1",
+    "scripts\fetch_model.ps1",
     "unins000.exe"
 )
 foreach ($item in $required) {
     if (-not (Test-Path (Join-Path $Dir $item))) { Fail "нет $item" }
 }
+$unexpected = Get-ChildItem $Dir -Recurse -Force | Where-Object {
+    $_.FullName -match "\\secure\\|ixi-update\.key|__pycache__|\.pyc$"
+}
+if ($unexpected) {
+    $paths = ($unexpected | Select-Object -First 5 -ExpandProperty FullName) -join ", "
+    Fail "в установке обнаружен секрет или Python bytecode: $paths"
+}
 $size = [math]::Round((Get-ChildItem $Dir -Recurse -File | Measure-Object Length -Sum).Sum / 1MB, 1)
 Write-Host "   всё на месте, $size МБ"
 
-Write-Host "4/6 запуск из установленного каталога"
+Write-Host "4/7 smoke упакованного Electron"
 Push-Location $Dir
 try {
-    # `Start-Process` с перенаправлением потоков: PowerShell 5.1 иначе считает
-    # любую строку в stderr (а CLI пишет туда «завершена штатно») ошибкой и
-    # обрывает проверку, хотя код возврата 0.
     $out = Join-Path $env:TEMP "ixi-self-check.out"
     $err = Join-Path $env:TEMP "ixi-self-check.err"
-    $cli = Join-Path $Dir "ixi-cli.exe"
-    $check = Start-Process -FilePath $cli -ArgumentList @("--self-check") `
-        -WorkingDirectory $Dir -Wait -PassThru `
-        -RedirectStandardOutput $out -RedirectStandardError $err -WindowStyle Hidden
-    if ($check.ExitCode -ne 0) { Fail "self-check вернул $($check.ExitCode)" }
-    $text = (Get-Content $out -Raw) + (Get-Content $err -Raw)
-    if ($text -notmatch "READY") { Fail "self-check без READY:`n$text" }
-    Write-Host "   self-check: READY"
-
-    $ui = Start-Process -FilePath ".\ixi-ui.exe" -PassThru
-    Start-Sleep -Seconds 12
-    $ui.Refresh()
-    if ($ui.HasExited) { Fail "окно закрылось само (код $($ui.ExitCode))" }
-    if ($ui.MainWindowTitle -ne "IXI") { Fail "заголовок окна '$($ui.MainWindowTitle)'" }
-    Write-Host "   окно: $($ui.MainWindowTitle), $([math]::Round($ui.WorkingSet64 / 1MB, 1)) МБ"
-    Stop-Process -Id $ui.Id -Force
+    $smoke = Start-Process -FilePath (Join-Path $Dir "IXI.exe") -ArgumentList @("--smoke") `
+        -WorkingDirectory $Dir -Wait -PassThru -RedirectStandardOutput $out `
+        -RedirectStandardError $err -WindowStyle Hidden
+    if ($smoke.ExitCode -ne 0) { Fail "Electron packaged smoke вернул $($smoke.ExitCode): $(Get-Content $err -Raw)" }
+    $smokeText = Get-Content $out -Raw
+    if ($smokeText -notmatch '"smoke"\s*:\s*"ok"') { Fail "smoke не подтвердил успешный обход UI: $smokeText" }
+    if ($smokeText -notmatch '"failures"\s*:\s*\[\s*\]') { Fail "smoke сообщает ошибки страниц: $smokeText" }
+    Write-Host "   packaged smoke: OK"
 } finally {
     Pop-Location
 }
 
-Write-Host "5/6 повторная установка сохраняет настройки"
+Write-Host "5/7 повторная установка сохраняет config"
 $config = Join-Path $Dir "config\ixi.toml"
 Add-Content -Path $config -Value "# marker: settings survive upgrade"
 $again = Start-Process -FilePath $Setup -ArgumentList @(
@@ -99,7 +104,7 @@ if (-not (Select-String -Path $config -Pattern "settings survive upgrade" -Quiet
 }
 Write-Host "   config\ixi.toml не затёрт, код 0"
 
-Write-Host "6/6 удаление"
+Write-Host "6/7 удаление"
 $uninstaller = Join-Path $Dir "unins000.exe"
 $remove = Start-Process -FilePath $uninstaller -ArgumentList @(
     "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"
@@ -112,9 +117,9 @@ if (Test-Path $Dir) {
     Fail "каталог остался: $($left -join ', ')"
 }
 
-# Компоненты ИИ и память живут отдельно и переживают удаление — это не мусор,
-# а данные пользователя.
-$runtime = Join-Path $env:LOCALAPPDATA "IXI\runtime"
-$kept = if (Test-Path $runtime) { "да" } else { "нет (компоненты не ставились)" }
-Write-Host "   каталог удалён; runtime оставлен: $kept"
+# Деинсталлятор не должен удалять пользовательские данные, даже если тестовые
+# данные отделены от профиля запускаемой машины.
+Write-Host "7/7 очистка изолированных тестовых данных"
+if (Test-Path $testData) { Remove-Item $testData -Recurse -Force }
+$env:LOCALAPPDATA = $savedLocalAppData
 Write-Host "ГОТОВО: чистая установка проверена"

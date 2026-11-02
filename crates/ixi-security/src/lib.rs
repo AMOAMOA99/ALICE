@@ -7,7 +7,8 @@
 //!
 //! Правила:
 //! * нет разрешения — отказ, независимо от модели и содержимого страницы;
-//! * Medium/High риск без подтверждения — не выполнять, запросить его;
+//! * только опасный High-риск требует подтверждения;
+//! * обычные обратимые действия по просьбе пользователя не требуют подтверждения;
 //! * `dry_run` не требует подтверждения, но не обходит разрешения;
 //! * неизвестное разрешение трактуется как отсутствующее (fail closed).
 
@@ -44,7 +45,7 @@ impl RiskClass {
 
     /// Требуется ли подтверждение для этого класса.
     pub fn needs_confirmation(self) -> bool {
-        matches!(self, Self::Significant | Self::Dangerous)
+        matches!(self, Self::Dangerous)
     }
 
     /// Описание для журнала.
@@ -231,10 +232,10 @@ impl PermissionPolicy {
             };
         }
 
-        // 3. Происхождение: инструкция извне не запускает опасных действий
-        //    и не проходит тихо. Опасное из недоверенного источника —
-        //    отказ, а не подтверждение: подтверждать должен человек, увидев
-        //    действие, а текст со страницы человек не писал.
+        // 3. Происхождение: инструкции со страниц и из файлов не могут
+        //    запускать опасные или значимые действия. Отказываем вместо
+        //    подтверждающего диалога: текст не писал пользователь. Low-риск
+        //    чтение и управление интерфейсом остаются доступными.
         if request.provenance.is_untrusted() {
             if request.risk == RiskClass::Dangerous {
                 return Decision::Deny {
@@ -246,18 +247,18 @@ impl PermissionPolicy {
                 };
             }
             if request.risk == RiskClass::Significant && !request.dry_run {
-                return Decision::Confirm {
+                return Decision::Deny {
                     reason: format!(
-                        "действие «{}» выведено из внешних данных: нужно подтверждение \
-                         пользователя",
+                        "значимое действие «{}» выведено из недоверенного содержимого",
                         request.action
                     ),
                 };
             }
         }
 
-        // 4. Подтверждение: dry-run не требует, обычный запуск — требует.
-        //    Явное подтверждение человека равносильно доверенному источнику.
+        // 4. Подтверждение оставлено только для опасных действий. Low и
+        //    Significant включают обычные обратимые действия, запись заметок,
+        //    ввод/клики, громкость и открытие страниц; разрешения проверены выше.
         let confirmed = request.confirmed || request.provenance.is_user_confirmed();
         if request.risk.needs_confirmation() && !request.dry_run && !confirmed {
             return Decision::Confirm {
@@ -303,7 +304,7 @@ mod tests {
             "browser.control",
             vec!["browser.control".into()],
             RiskLevel::Low,
-            true,
+            false,
             false,
         );
         let decision = policy().decide(&request);
@@ -315,7 +316,7 @@ mod tests {
     }
 
     #[test]
-    fn significant_action_requires_confirmation_without_it() {
+    fn significant_action_is_allowed_without_confirmation() {
         let request = PermissionRequest::new(
             "input.control",
             vec!["input.control".into()],
@@ -323,8 +324,7 @@ mod tests {
             false,
             false,
         );
-        let decision = policy().decide(&request);
-        assert!(decision.needs_confirmation(), "{decision:?}");
+        assert_eq!(policy().decide(&request), Decision::Allow);
     }
 
     #[test]
@@ -383,7 +383,7 @@ mod tests {
         );
         assert_eq!(RiskClass::from_tool(RiskLevel::High), RiskClass::Dangerous);
         assert!(!RiskClass::Safe.needs_confirmation());
-        assert!(RiskClass::Significant.needs_confirmation());
+        assert!(!RiskClass::Significant.needs_confirmation());
         assert!(RiskClass::Dangerous.needs_confirmation());
     }
 
@@ -417,7 +417,7 @@ mod tests {
     }
 
     #[test]
-    fn untrusted_source_requires_confirmation_for_significant_action() {
+    fn untrusted_source_denies_significant_action_without_prompt() {
         let request = PermissionRequest::with_provenance(
             "ui.click",
             vec!["input.control".into()],
@@ -427,7 +427,20 @@ mod tests {
             Provenance::Untrusted,
         );
         let decision = policy().decide(&request);
-        assert!(decision.needs_confirmation(), "{decision:?}");
+        assert!(decision.is_denied(), "{decision:?}");
+        assert!(!decision.needs_confirmation());
+    }
+
+    #[test]
+    fn dangerous_action_still_requires_confirmation() {
+        let request = PermissionRequest::new(
+            "system.shutdown",
+            vec!["sys.admin".into()],
+            RiskLevel::High,
+            false,
+            false,
+        );
+        assert!(policy().decide(&request).needs_confirmation());
     }
 
     #[test]

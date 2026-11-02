@@ -402,15 +402,17 @@ pub fn wait_for_change(
         return Verification::Unknown("нулевой тайм-аут ожидания".to_string());
     }
     let deadline = Instant::now() + timeout;
-    let mut last = before.clone();
     loop {
         std::thread::sleep(Duration::from_millis(100));
         let current = Observation::capture(platform, Duration::from_secs(2));
-        let verdict = current.compare(&last);
+        // Проверяем относительно исходного снимка, а не предыдущего poll:
+        // иначе краткое изменение (например, появление нового окна) терялось
+        // бы, если следующий poll уже стабилен, и по deadline вернулся бы
+        // Unchanged.
+        let verdict = current.compare(before);
         if verdict.is_success() {
             return verdict;
         }
-        last = current;
         if Instant::now() >= deadline {
             return verdict;
         }

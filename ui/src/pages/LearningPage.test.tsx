@@ -30,6 +30,13 @@ const mocks = vi.hoisted(() => ({
   learningSourceRemove: vi.fn(),
   learningSourceSetStatus: vi.fn(),
   learningIndexSource: vi.fn(),
+  memoryHistoryStatus: vi.fn(),
+  clipboardHistoryStatus: vi.fn(),
+  clipboardHistoryAutoStatus: vi.fn(),
+  clipboardHistoryExclusions: vi.fn(),
+  macroList: vi.fn(),
+  promptEvalRuns: vi.fn(),
+  scheduleDrafts: vi.fn(),
 }));
 
 vi.mock("../lib/bridge", () => ({
@@ -69,7 +76,15 @@ beforeEach(() => {
     skills: [],
     stats: { totalObservations: 0, totalPatterns: 0, byKind: [] },
   });
+  mocks.learningSources.mockResolvedValue([]);
   mocks.knowledgeGraph.mockResolvedValue({ entities: [], relations: [] });
+  mocks.memoryHistoryStatus.mockResolvedValue({ enabled: false, count: 0, retentionDays: 365 });
+  mocks.clipboardHistoryStatus.mockResolvedValue({ enabled: false, retentionDays: 30, maxItems: 500 });
+  mocks.clipboardHistoryAutoStatus.mockResolvedValue({ enabled: false, pollMs: 1500, note: "off" });
+  mocks.clipboardHistoryExclusions.mockResolvedValue([]);
+  mocks.macroList.mockResolvedValue([]);
+  mocks.promptEvalRuns.mockResolvedValue([]);
+  mocks.scheduleDrafts.mockResolvedValue([]);
 });
 
 const state = {
@@ -96,11 +111,9 @@ describe("LearningPage — поиск по источникам", () => {
         expect(mocks.learningSkills).toHaveBeenCalled();
       });
 
-      const input = screen.getByPlaceholderText(
-        "Поиск по проиндексированным источникам…",
-      );
+      const input = document.querySelector<HTMLInputElement>(".source-search input")!;
       fireEvent.change(input, { target: { value: "Word" } });
-      fireEvent.click(screen.getByRole("button", { name: /Найти/ }));
+      fireEvent.click(screen.getAllByRole("button", { name: "Найти" })[1]!);
 
       await waitFor(() => {
         expect(mocks.learningSearch).toHaveBeenCalledWith("Word");
@@ -122,11 +135,9 @@ describe("LearningPage — поиск по источникам", () => {
         expect(mocks.learningSkills).toHaveBeenCalled();
       });
 
-      const input = screen.getByPlaceholderText(
-        "Поиск по проиндексированным источникам…",
-      );
+      const input = document.querySelector<HTMLInputElement>(".source-search input")!;
       fireEvent.change(input, { target: { value: "нет-такого" } });
-      fireEvent.click(screen.getByRole("button", { name: /Найти/ }));
+      fireEvent.click(screen.getAllByRole("button", { name: "Найти" })[1]!);
 
       await waitFor(() => {
         expect(
@@ -145,11 +156,9 @@ describe("LearningPage — поиск по источникам", () => {
         expect(mocks.learningSkills).toHaveBeenCalled();
       });
 
-      const input = screen.getByPlaceholderText(
-        "Поиск по проиндексированным источникам…",
-      );
+      const input = document.querySelector<HTMLInputElement>(".source-search input")!;
       fireEvent.change(input, { target: { value: "   " } });
-      const button = screen.getByRole("button", { name: /Найти/ });
+      const button = screen.getAllByRole("button", { name: "Найти" })[1]!;
       expect((button as HTMLButtonElement).disabled).toBe(true);
       fireEvent.click(button);
       await new Promise((resolve) => setTimeout(resolve, 50));
@@ -183,7 +192,7 @@ describe("LearningPage — граф знаний", () => {
 
       render(<LearningPage state={state} />);
       await waitFor(() => {
-        expect(screen.getByText("Граф знаний")).toBeTruthy();
+        expect(screen.getByText("Граф инструментов и знаний")).toBeTruthy();
       });
       // Вес и уровень видны рядом со связью: догадка не должна выглядеть как
       // факт.

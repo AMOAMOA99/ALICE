@@ -25,6 +25,7 @@ ixi-contract = { path = "../ixi-contract" }
 # Пополнение графа из сети: браузерный воркер (слой 4) собирается здесь.
 ixi-autonomy = { path = "../ixi-autonomy" }
 base64 = "0.22"
+sha2 = "0.10"
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

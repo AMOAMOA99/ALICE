@@ -10,6 +10,30 @@ export const STATUS_LABEL: Record<Status, string> = {
   failed: "Ошибка",
 };
 
+const TASK_STATE_LABELS: Record<string, string> = {
+  created: "Создана",
+  awaitingplanning: "Ожидает начала",
+  running: "Выполняется",
+  awaitingconfirmation: "Ждёт подтверждения",
+  suspended: "Приостановлена",
+  cancelling: "Останавливается",
+  completed: "Завершена",
+  partiallycompleted: "Завершена частично",
+  failed: "Не выполнена",
+};
+
+const EVENT_SOURCE_LABELS: Record<string, string> = {
+  core: "IXI",
+  agent: "Помощник",
+  planner: "Планирование",
+  memory: "Память",
+  voice: "Голос",
+  vision: "Экран",
+  telemetry: "Компьютер",
+  sentinel: "Безопасность",
+  learning: "Обучение",
+};
+
 export function statusLabel(status: Status): string {
   return STATUS_LABEL[status];
 }
@@ -28,28 +52,13 @@ export function engineLabel(engine: string | null | undefined): string {
 }
 
 export function taskStateLabel(state: string): string {
-  switch (state.replace(/_/g, "").toLowerCase()) {
-    case "created":
-      return "Создана";
-    case "awaitingplanning":
-      return "Ждёт плана";
-    case "running":
-      return "Выполняется";
-    case "awaitingconfirmation":
-      return "Ждёт подтверждения";
-    case "suspended":
-      return "Приостановлена";
-    case "cancelling":
-      return "Отменяется";
-    case "completed":
-      return "Завершена";
-    case "partiallycompleted":
-      return "Завершена частично";
-    case "failed":
-      return "Ошибка";
-    default:
-      return state;
-  }
+  const normalized = state.replace(/[_\s-]/g, "").toLowerCase();
+  return TASK_STATE_LABELS[normalized] ?? state;
+}
+
+export function eventSourceLabel(source: string): string {
+  const normalized = source.trim().toLowerCase();
+  return EVENT_SOURCE_LABELS[normalized] ?? source;
 }
 
 export function aiModeLabel(mode: AiMode | null | undefined): string {

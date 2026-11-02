@@ -498,7 +498,7 @@ mod tests {
     }
 
     fn request() -> ChatRequest {
-        ChatRequest::new("qwen2.5-1.5b-instruct-q4", vec![Message::user("привет")])
+        ChatRequest::new("qwen2.5-1.5b-abliterated-q4", vec![Message::user("привет")])
     }
 
     #[test]
@@ -702,7 +702,7 @@ mod tests {
         assert!(matches!(error, AiError::Unavailable { .. }));
         assert!(error
             .to_string()
-            .contains("qwen2.5-1.5b-instruct-q4_k_m.gguf"));
+            .contains("Qwen2.5-1.5B-Instruct-abliterated.Q4_K_M.gguf"));
     }
 
     #[test]
@@ -710,12 +710,12 @@ mod tests {
         let root = tempfile::tempdir().expect("каталог");
         let models = root.path().join("models");
         std::fs::create_dir_all(&models).expect("каталог");
-        let spec = find("qwen2.5-1.5b-instruct-q4").expect("модель");
+        let spec = find("qwen2.5-1.5b-abliterated-q4").expect("модель");
         std::fs::write(models.join(spec.file), b"gguf").expect("файл");
         let runtime = LocalRuntime::with_paths(root.path().join("llama-server.exe"), &models);
         let local = LocalAi::new(runtime, Profile::Eco);
         let selection = local.select(&Requirements::default()).expect("выбор");
-        assert_eq!(selection.chosen.id, "qwen2.5-1.5b-instruct-q4");
+        assert_eq!(selection.chosen.id, "qwen2.5-1.5b-abliterated-q4");
     }
 
     /// Выбор под чужой профиль даёт ту же модель, что и выбор под свой.
@@ -727,7 +727,7 @@ mod tests {
         let root = tempfile::tempdir().expect("каталог");
         let models = root.path().join("models");
         std::fs::create_dir_all(&models).expect("каталог");
-        for id in ["qwen2.5-0.5b-instruct-q4", "qwen2.5-1.5b-instruct-q4"] {
+        for id in ["qwen2.5-0.5b-abliterated-q4", "qwen2.5-1.5b-abliterated-q4"] {
             let spec = find(id).expect("модель");
             std::fs::write(models.join(spec.file), b"gguf").expect("файл");
         }
@@ -742,8 +742,8 @@ mod tests {
             .model_for(Profile::Performance, &requirements, &snapshot)
             .expect("чужой профиль");
         // Профили различаются выбором, но путь один и тот же.
-        assert_eq!(own.chosen.id, "qwen2.5-0.5b-instruct-q4");
-        assert_eq!(other.chosen.id, "qwen2.5-1.5b-instruct-q4");
+        assert_eq!(own.chosen.id, "qwen2.5-0.5b-abliterated-q4");
+        assert_eq!(other.chosen.id, "qwen2.5-1.5b-abliterated-q4");
         let again = local
             .select_in(&requirements, &snapshot)
             .expect("тот же выбор");

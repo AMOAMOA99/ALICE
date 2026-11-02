@@ -12,7 +12,10 @@ use ixi_tasks::executor::ToolLookupOnly;
 use ixi_tasks::plan::{ActionStep, Completion, OnError, RetryPolicy, RiskLevel};
 use ixi_tasks::{Plan, Task, TaskManager};
 use ixi_tools::contract::ToolContract;
-use ixi_tools::{build_base_tools, check_path_within, ContractedTool, InputSchema, ResourceNeeds};
+use ixi_tools::{
+    base_contracted_tools, build_base_tools, check_path_within, ContractedTool, InputSchema,
+    ResourceNeeds, TOOL_CONTRACT_VERSION,
+};
 
 /// ПОЛЬЗОВАТЕЛЬСКИЙ (новый) инструмент, написанный ПОСЛЕ создания планировщика:
 /// демонстрация, что контракт достаточен для регистрации.
@@ -103,6 +106,7 @@ async fn base_tools_run_through_the_whole_protection_circuit() {
     let notes = tmp.path().join("notes");
     let (registry, ctx) = build_base_tools(
         vec![tmp.path().to_path_buf()],
+        vec![tmp.path().to_path_buf()],
         notes.clone(),
         vec![
             "filesystem.read".to_string(),
@@ -123,7 +127,8 @@ async fn base_tools_run_through_the_whole_protection_circuit() {
     assert_eq!(time_result.status, OperationStatus::Ok);
     assert!(time_result.data.unwrap_or_default().contains("T"));
 
-    // 2. volume.set — честный Unavailable (аудио подключается в Этапе 12).
+    // 2. volume.set — без контроллера звука честный Unavailable:
+    //    подсистема не подключена, а не «громкость изменена».
     let vol = registry
         .lookup("volume.set")
         .unwrap()
@@ -134,8 +139,9 @@ async fn base_tools_run_through_the_whole_protection_circuit() {
         .await;
     assert_eq!(vol.status, OperationStatus::Unavailable);
 
-    // 3. note.create — Medium-риск: без confirm → подтверждение обязательно.
-    let note_low = registry
+    // 3. note.create — обратимая запись по просьбе пользователя:
+    //    выполняется без лишнего диалога подтверждения.
+    let note = registry
         .lookup("note.create")
         .unwrap()
         .execute(
@@ -143,12 +149,7 @@ async fn base_tools_run_through_the_whole_protection_circuit() {
             &tokio_util::sync::CancellationToken::new(),
         )
         .await;
-    assert_eq!(note_low.status, OperationStatus::ConfirmRequired);
-    assert!(note_low
-        .user_message
-        .as_deref()
-        .unwrap_or_default()
-        .contains("требует подтверждения"));
+    assert_eq!(note.status, OperationStatus::Ok, "{note:?}");
 
     // 4. note.create dry-run — работает без подтверждения (Шаг 5.4).
     let dry = registry
@@ -164,7 +165,7 @@ async fn base_tools_run_through_the_whole_protection_circuit() {
     assert!(dry_text.contains("[dry-run]"));
     assert!(dry_text.contains("(1 байт)"));
 
-    // 5. Реальная запись note.create с confirm → файл создаётся на диске.
+    // 5. Явный confirm остаётся совместимым, файл создаётся на диске.
     let created = registry
         .lookup("note.create")
         .unwrap()
@@ -178,6 +179,40 @@ async fn base_tools_run_through_the_whole_protection_circuit() {
 
     // 6. Аудит зафиксировал все вызовы.
     assert!(ctx.audit.len() >= 5, "аудит должен записать вызовы");
+}
+
+#[tokio::test]
+async fn tools_declare_the_current_contract_version() {
+    // Предпроверка принимает только ТОЧНОЕ совпадение версий контракта.
+    // Инструмент, объявивший «свою» версию (как однажды сделал volume.set
+    // с версией 2 при общей версии 1), отваливается целиком: предпроверка
+    // отвечает «поставщик новее потребителя» и до исполнения не доходит.
+    // Источник правды один — TOOL_CONTRACT_VERSION; тест стережёт расхождение.
+    let tools = base_contracted_tools(vec![], vec![std::env::temp_dir()], std::env::temp_dir());
+    assert!(!tools.is_empty(), "набор базовых инструментов не пуст");
+
+    for tool in &tools {
+        let contract = tool.contract();
+        assert_eq!(
+            contract.version, TOOL_CONTRACT_VERSION,
+            "инструмент '{}' объявил версию {} вместо {TOOL_CONTRACT_VERSION}",
+            contract.name, contract.version
+        );
+        // Тот же контракт глазами предпроверки: расхождения быть не должно.
+        let check = ixi_core::contracts::check_compatibility(
+            ixi_core::contracts::ContractDescriptor {
+                name: "tools",
+                schema_version: TOOL_CONTRACT_VERSION,
+            },
+            contract.version,
+        );
+        assert!(
+            check.is_ok(),
+            "инструмент '{}' несовместим с ядром: {:?}",
+            contract.name,
+            check.err()
+        );
+    }
 }
 
 #[tokio::test]

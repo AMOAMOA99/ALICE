@@ -286,11 +286,7 @@ pub fn onboarding_profile(
     })
 }
 
-/// Скачать модели одним нажатием.
-///
-/// Загрузку ведёт тот же скрипт, что и ярлык в «Пуске», и он умеет
-/// докачивать с места обрыва. Голосовая модель тянется вместе с основной:
-/// без неё голос молчит, а «скачать позже» человек забудет.
+/// Скачать выбранную модель. Установщик докачивает файл с места обрыва.
 pub fn onboarding_models(
     desktop: &Arc<Desktop>,
     model: String,
@@ -305,9 +301,9 @@ pub fn onboarding_models(
         )
     })?;
 
-    let voice_installer = ixi_ai::onboarding::voice_need()
-        .and_then(|need| need.installer)
-        .unwrap_or("none");
+    // Отдельный выбор модели не должен повторно скачивать ещё одну модель
+    // объёмом несколько гигабайт. Голос скачивается по отдельному плану.
+    let voice_installer = "none";
 
     start_ai_install(Some(installer), Some(voice_installer))?;
 
@@ -321,7 +317,7 @@ pub fn onboarding_models(
     Ok(OnboardingResult {
         id: spec.id.to_string(),
         note: format!(
-            "Загрузка запущена: {} и модель голоса. Ход виден здесь же, в шаге «Модели»; \
+            "Загрузка запущена: {}. Ход виден здесь же, в шаге «Модели»; \
              обрыв связи не теряет скачанное.",
             ixi_ai::human_name(spec.id)
         ),
@@ -381,7 +377,7 @@ mod tests {
         let state = model_state(Some(&runtime), &need);
         assert!(!state.installed);
         assert!(state.size_mib > 0, "размер модели должен быть известен");
-        assert_eq!(state.installer.as_deref(), Some("qwen3.5-9b"));
+        assert_eq!(state.installer.as_deref(), Some("qwen3.5-9b-abliterated"));
     }
 
     /// Файл модели на месте — модель установлена.
@@ -390,7 +386,7 @@ mod tests {
         let temp = tempfile::tempdir().expect("временный каталог");
         let models = temp.path().join("models");
         std::fs::create_dir_all(&models).expect("каталог моделей");
-        let spec = ixi_ai::find_model("qwen3.5-9b-instruct-q4").expect("модель");
+        let spec = ixi_ai::find_model("qwen3.5-9b-abliterated-q4").expect("модель");
         std::fs::write(models.join(spec.file), b"gguf").expect("файл модели");
         let runtime = runtime_in(temp.path());
         let need = ixi_ai::onboarding::dialogue_need(
@@ -421,18 +417,15 @@ mod tests {
         assert!(error.contains("каталоге"), "непонятно: {error}");
     }
 
-    /// Модель, которую установщик не качает, — честный отказ с указанием,
-    /// куда положить файл. Не молчание и не кнопка, которая ничего не сделает.
+    /// Малая модель Eco отображается как скачиваемая и связана с установщиком.
     #[test]
-    fn a_model_the_installer_cannot_fetch_is_refused_honestly() {
-        let desktop = Arc::new(Desktop::new());
-        let error = onboarding_models(&desktop, "qwen2.5-1.5b-instruct-q4".to_string())
-            .expect_err("установщик её не качает");
-        assert!(error.contains("Установщик не качает"), "непонятно: {error}");
-        assert!(
-            error.contains("qwen2.5-1.5b-instruct-q4_k_m.gguf"),
-            "{error}"
+    fn eco_model_has_a_matching_installer_entry() {
+        let model = ixi_ai::find_model("qwen2.5-1.5b-abliterated-q4").expect("модель в каталоге");
+        assert_eq!(
+            ixi_ai::installer_name(model.id),
+            Some("qwen2.5-1.5b-abliterated")
         );
+        assert_eq!(ixi_ai::human_name(model.id), "Qwen2.5 1.5B");
     }
 
     /// Неизвестный профиль — ошибка до записи в настройки.

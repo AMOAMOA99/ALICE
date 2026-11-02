@@ -1,6 +1,6 @@
 # IXI — реализация
 
-Версия: 0.12.0 · Дата: 2026-10-22
+Версия: 1.0.0 · Дата: 2026-11-02
 
 Документ описывает **как именно устроен код**: крейты, контракты, пайплайны,
 схемы данных, команды сборки и проверки. Планы — `PLAN.md`, проверенное
@@ -26,15 +26,20 @@ cargo run --release -p ixi-memory --example memory_bench -- 10000
   схеме `ixi://app/`.
 - CSP: `default-src 'self'`; `media-src`/`img-src` разрешают `blob:`/`data:` для
   озвучки и иконок; `connect-src` — только IPC.
-- Установщик `scripts/ixi.iss` (версия 0.12.0) ставит Electron-раскладку из
+- Установщик `scripts/ixi.iss` (версия 1.0.0) ставит Electron-раскладку из
   `dist\IXI` (`scripts/package_electron.ps1`): оболочку `IXI.exe`, ядро
   (`resources\core`), интерфейс (`ui\dist`), службы и скрипты докачки
   (`services\*`, `__pycache__` исключён), документацию. Сборка:
-  `ISCC.exe scripts/ixi.iss` → `dist\IXI-Setup-0.12.0.exe`. Подпись релиза —
-  minisign: ключи в `secure/ixi-update.{pub,key}` (секрет не коммитится),
-  `minisign -S -s secure/ixi-update.key -m <файл>`, проверка —
-  `minisign -V -p secure/ixi-update.pub`; открытый ключ вшивается в сборку
-  через `IXI_UPDATE_PUBLIC_KEY` (§10.5).
+  `ISCC.exe scripts/ixi.iss` → `dist\IXI-Setup-1.0.0.exe`. Подпись релиза —
+   minisign: открытый ключ `secure/ixi-update.pub` отслеживается в git, закрытый
+   `secure/ixi-update.key` остаётся локальным секретом и не коммитится;
+   `minisign -S -s secure/ixi-update.key -m <файл>`, проверка —
+   `minisign -V -p secure/ixi-update.pub`; `scripts/build.ps1` перед release-
+   компиляцией экспортирует ключ через `IXI_UPDATE_PUBLIC_KEY` (§10.5).
+   `scripts/sign_release.ps1 -Setup <файл>` делает шаги подписи целиком: считает
+   SHA-256 и размер, пишет `dist\ixi-update.json`, подписывает его, проверяет
+   подпись и **отказ** при изменённом манифесте и при изменённом артефакте —
+   проверка, которая не может провалиться, ничего не проверяет.
 - Модели, Vosk, Tesseract, Qwen3-TTS и `llama-server` в репозиторий не входят.
 
 ## 2. Крейты
@@ -67,7 +72,7 @@ Workspace: 23 крейт + `apps/core-daemon` (воспроизводимое я
 | `apps/electron` | Electron-оболочка: main, sandbox-preload, IPC-контракт; ядро отдельным процессом |
 | `apps/core-daemon` | Процесс ядра: JSON-RPC 2.0 по stdio, общий `dispatch` |
 | `ixi-contract` | Реестр команд ядра: имена, аргументы, типы; генерация TS-контракта и JSON Schema (Фаза 1) |
-| `ixi-desktop-core` | Состояние оболочки и 75 команд без Electron (этап 13 + 18) |
+| `ixi-desktop-core` | Состояние оболочки и 154 команды без Electron (этап 13 + 18) |
 
 Правило зависимостей: только вниз по слоям, без циклов. `ui → runtime → {ai,
 autonomy, memory, resources, tools, core}`; обратных зависимостей нет.
@@ -79,7 +84,7 @@ autonomy, memory, resources, tools, core}`; обратных зависимос�
 `null`; ошибка — `{ "ok": false, "error": "..." }`.
 
 Единый `dispatch` из `ixi-desktop-core` используется обоими процессами:
-`apps/core-daemon` (JSON-RPC по stdio) и Electron IPC. Набор (75 команд) —
+`apps/core-daemon` (JSON-RPC по stdio) и Electron IPC. Набор (154 команды) —
 реестр `ixi-contract::COMMANDS`; из него генерируется белый список IPC в
 `apps/electron/src/core-contract.ts`, поэтому renderer не может вызвать ничего
 вне него, а расхождение списков ломает сборку, а не работу у пользователя.
@@ -126,6 +131,13 @@ TypeScript-контракте, в тесте паритета и текстом 
 | Обновления | `update_check`, `update_install`, `models_update` |
 | Медиа/погода | `media_now_playing`, `weather` |
 | Безопасность | `permission_history`, `permission_clear`, `guard_metrics`, `guard_classify`, `permission_pending`, `permission_answer` |
+| Личная память: граф фактов | `memory_graph_query`, `memory_graph_alias`, `memory_entry_update`, `memory_graph_coverage`, `memory_graph_remember`, `memory_graph_forget`, `memory_graph_reindex` |
+| Личная память: история и wiki | `memory_history_search`, `memory_history_forget`, `memory_history_settings`, `memory_history_status`, `memory_history_clear`, `memory_history_retention`, `memory_wiki_search`, `memory_wiki_page`, `memory_wiki_save`, `memory_wiki_delete` |
+| Буфер обмена | `clipboard_history_status`, `clipboard_history_settings`, `clipboard_history_search`, `clipboard_history_capture`, `clipboard_history_pin`, `clipboard_history_forget`, `clipboard_history_exclude`, `clipboard_history_clear`, `clipboard_history_exclusions`, `clipboard_history_auto_capture`, `clipboard_history_auto_status` |
+| Файлы и система | `system_processes`, `system_windows`, `system_services`, `system_process_terminate`, `filesystem_roots`, `filesystem_root_set`, `filesystem_index`, `filesystem_search`, `filesystem_move_preview`, `filesystem_move_commit`, `file_recover`, `window_layouts`, `window_layout_save`, `window_layout_apply`, `power_schedule_list`, `power_schedule_add`, `power_schedule_remove`, `system_temperature` |
+| Автоматизация и эксперименты | `macro_save`, `macro_list`, `macro_set_enabled`, `macro_preview`, `macro_run`, `macro_delete`, `prompt_eval_runs`, `prompt_eval_save`, `evolution_schedule`, `evolution_schedule_list`, `evolution_schedule_set`, `evolution_schedule_delete` |
+| Интеграции и локальные сервисы | `smarthome_devices`, `smarthome_state`, `smarthome_command`, `mobile_pairing_status`, `mobile_pairing_revoke`, `mobile_pairing_enable`, `mobile_pairing_disable`, `calendar_events`, `mail_search`, `mail_draft`, `mail_draft_list`, `integration_list`, `integration_configure`, `integration_test`, `integration_remove` |
+| Медиатека | `media_playlist`, `media_queue_add`, `media_library_add`, `media_queue_list`, `media_queue_remove`, `media_queue_play_next` |
 
 `stop_speech` реально останавливает синтез: убивает CUDA-воркер Qwen; следующий
 синтез лениво загружает модель заново. UI вызывает `bridge.stopSpeech()` и
@@ -153,7 +165,7 @@ TypeScript-контракте, в тесте паритета и текстом 
 `ixi-core-daemon`; Electron не запускает Rust внутри себя.
 
 - `crates/ixi-desktop-core` — состояние `Desktop`, снимки, голос, память,
-  Sentinel, обучение, медиа и погода; 75 команд, аргументы `camelCase`.
+  Sentinel, обучение, медиа и погода; 154 команды, аргументы `camelCase`.
 - `apps/core-daemon` — JSON-RPC 2.0 поверх stdio: одна строка — запрос, одна
   строка — ответ; в stdout только протокол, диагностика в stderr. Запросы
   выполняются параллельно; при закрытии stdin ядро дожидается ответов и
@@ -166,7 +178,7 @@ TypeScript-контракте, в тесте паритета и текстом 
   `nodeIntegration=false`, `webviewTag=false`, меню убрано;
 - `ui/dist` раздаётся по схеме `ixi://app/`; CSP ставится заголовком на каждый
   ответ, `file://` не используется;
-- IPC: `ixi:invoke` проверяет имя команды по белому списку (75) и отклоняет
+- IPC: `ixi:invoke` проверяет имя команды по белому списку (154) и отклоняет
   неизвестную; ответ — `{ok:true,value}` / `{ok:false,error}`, поэтому renderer
   получает чистый текст ошибки;
 - навигация и новые окна запрещены, браузерные разрешения (микрофон, камера,
@@ -196,7 +208,7 @@ TypeScript-контракте, в тесте паритета и текстом 
   `shell: {tray, shortcut, notifications}` и `walk: {pages, failures}`.
   Прогон встроен в сборку: `scripts/package_electron.ps1 -Smoke`.
 - `apps/core-daemon/tests/parity.rs` — паритет команд: поднимает настоящий
-  daemon с изолированным `LOCALAPPDATA`, проверяет все 75 команд по JSON-RPC
+  daemon с изолированным `LOCALAPPDATA`, проверяет все 154 команды по JSON-RPC
   (формы ответов, память round-trip, импорт с подтверждением, обучение, голос,
   отказ неизвестной команде и неверным аргументам). Живые `send_command` и
   `synthesize_speech` в тесте не вызываются: им нужны модель и Qwen-TTS.
@@ -854,7 +866,7 @@ OBSERVE → INTERPRET → PLAN → VALIDATE → EXECUTE → VERIFY → (RECOVER)
   `busy_timeout` 5 с; ключ — 32 случайных байта, обёрнутых DPAPI
   (`secure/db.key`). `MemoryDb::open` остаётся открытым для тестов,
   `open_with_key` — явный ключ, `open_secure` — продуктовый путь.
-- Миграции версионируются; текущая схема — v11.
+- Миграции версионируются; текущая схема — v43.
 - Незавершённая миграция не ломает базу: пустая таблица `schema_migrations`
   читается как версия 0 (`COALESCE(MAX(version), 0)` — без этого `NULL`
   превращался бы в ошибку типа и база не открывалась бы вовсе), миграции
@@ -1352,7 +1364,7 @@ Defender: `sentinel_defender` вызывает PowerShell `Get-MpComputerStatus`
 ### 9.4. Голосовая модель: 4B, а не профиль (Фаза 2)
 
 `Runtime::ask_voice_with` поднимает **заданную** модель, а не профиль:
-`ixi_ai::VOICE_MODEL_ID` = Qwen3-4B-Instruct-2507 (3,0 ГиБ VRAM).
+`ixi_ai::VOICE_MODEL_ID` = Qwen3-4B abliterated (3,0 ГиБ VRAM).
 
 - **Почему не профиль.** Профиль выбирает модель по доступной памяти: самую
   лёгкую или самую крупную. Для голоса модель задана требованием — поместиться
@@ -1366,10 +1378,10 @@ Defender: `sentinel_defender` вызывает PowerShell `Get-MpComputerStatus`
   секунды, и голосовой ход не укладывается в порог p50 ≤ 6 с. 4B + TTS + чужие
   = 9,4 ГиБ — помещается целиком, и 4B отвечает втрое быстрее 9B (963 мс против
   2868 мс TTFT — замер для Qwen3.5-4B, см. ниже).
-- **Почему Qwen3-4B-Instruct-2507, а не Qwen3.5-4B.** В каталоге две 4B.
+- **Почему Qwen3-4B abliterated, а не Qwen3.5-4B.** В каталоге две 4B.
   Qwen3.5-4B объявлена draft-моделью (`ModelRole::Draft`) и в выбор диалога не
   попадает: она предсказывает токены, а не отвечает. Кроме того, у неё включён
-  reasoning — в голосе это секунды молчания перед ответом. У Qwen3-4B-Instruct-2507
+  reasoning — в голосе это секунды молчания перед ответом. У Qwen3-4B abliterated
   роль диалоговая, `tool_calls: Excellent`, reasoning выключен.
 - **Число «2,9 ГиБ» в прежней редакции плана** относилось к другой модели —
   Qwen3.5-4B (draft). Для голоса взята 3,0 ГиБ; арифметика запаса честно
@@ -1377,14 +1389,14 @@ Defender: `sentinel_defender` вызывает PowerShell `Get-MpComputerStatus`
 - **Отказоустойчивость.** Если 4B не поднялась (не установлена или не
   помещается) — откат на самый лёгкий профиль: откат на тяжёлую модель рядом с
   синтезом ничего бы не дал. Отсутствующая модель называется в ошибке вместе с
-  файлом (`scripts\fetch_model.ps1 -Model qwen3-4b`).
+  файлом (`scripts\fetch_model.ps1 -Model qwen3-4b-abliterated`).
 - **Цена решения.** Голос и текст делят один резидентный слот: после
   голосового хода поднята 4B, и текстовый запрос (профиль `Performance` → 9B)
   перезапустит сервер, а следующий голосовой вернёт 4B. Каждое переключение
   стоит загрузки модели с диска. Общий слот на две резидентные модели — это
   подключение `ixi_ai::routing::Router`, отдельная задача.
 - **Чего замера нет.** TTFT 963 мс измерен для Qwen3.5-4B (`bench_routing.py`,
-  `--fast`), а не для выбранной модели: для Qwen3-4B-Instruct-2507 замеров на
+  `--fast`), а не для выбранной модели: для Qwen3-4B abliterated замеров на
   эталонной машине пока нет. Вывод «4B втрое быстрее 9B» переносится на любую
   4B, конкретная цифра — нет.
 
@@ -1518,7 +1530,7 @@ PowerShell-синтез, проверка Defender) и инструментам,
   вложения релиза. SHA-256 артефакта берётся из манифеста, а не из
   `digest`/ответа GitHub.
 - Подпись проверяется minisign (Ed25519, режимы `Ed` и `ED`) ключом, вшитым
-  при компиляции: `IXI_UPDATE_PUBLIC_KEY` — содержимое файла `.pub`
+  в release-сборку через `scripts/build.ps1`: `IXI_UPDATE_PUBLIC_KEY` — содержимое `secure/ixi-update.pub`
   (`untrusted comment:` и строка base64). В рантайме ключ не читается, иначе
   подмена переменной окружения отключила бы проверку. Без ключа сборка
   отклоняет установку: «проверить нечем» — не повод доверять.
@@ -1656,6 +1668,93 @@ cargo test -p ixi-platform --test uia_criteria   # Python + uiautomation
 - Python-тесты воркера Qwen3-TTS: 7/7.
 
 ## 13. Осознанные ограничения реализации
+
+## 14. Срез реализации незавершённых команд (2026-11-01)
+
+Этот раздел фиксирует код, внесённый после предыдущего документированного среза.
+Наличие команды/UI не означает, что полный пользовательский сценарий прошёл
+платформенную проверку; сведения о текущей проверке указаны отдельно.
+
+### Реализовано в коде
+
+- **Личная история:** opt-in, FTS-поиск с временными границами, очистка,
+  persisted retention 1–3650 дней и запись пары user/assistant одним
+  SQLite-транзакционным turn. На voice/chat используется правильная метка
+  источника. Подозрительные строки с ключами и токенами не записываются.
+- **Личный граф фактов:** отдельная схема сущностей/отношений поверх schema
+  v12, provenance, alias, bounded traversal глубиной до 3, Tier-1 паттерны и
+  переиндексация явных записей. Поиск по отношению применяется к результатам,
+  но не обрезает многошаговый обход.
+- **Wiki:** схема v43: явные локальные страницы, FTS5, стабильные slug,
+  `[[slug]]` ссылки/backlinks и source provenance; create/update/search/read/delete
+  доступны через реестр IPC и память UI. Wiki не создаёт вымышленных страниц
+  для ссылок и не удаляет memory/facts при удалении страницы.
+- **Буфер обмена:** opt-in история, ограничения размера/срока, поиск, pin,
+  очистка, исключения приложений и фоновый опрос. Парольные окна и текст,
+  похожий на секрет, отсекаются; отключение не удаляет закреплённые фрагменты.
+- **Файловый индекс и перемещение:** только явные каталоги, обычные файлы,
+  запрет symlink, имена/FTS и preview. Commit сначала атомарно гасит token,
+  создаёт durable intent до каждого `rename`, затем завершает журнал; recovery
+  разбирает намерение, в том числе после падения процесса.
+- **Процессы/окна:** read-only процессы/службы и окна, завершение процесса
+  требует confirm; сохранение известных окон и восстановление фокуса не обещает
+  отсутствующее у платформенного контракта tiling.
+- **Расписания:** единый worker обрабатывает только одноразовые локальные
+  уведомления. Включение явно выполняется пользователем, каждое срабатывание
+  журналируется в event feed и Electron показывает его системным уведомлением;
+  позднее более чем на 60 секунд помечается `missed`. Не подтверждённое
+  уведомление повторно выдаётся после рестарта (at-least-once). Макросы, file
+  watcher, системные триггеры и power actions не исполняются. Legacy-команда
+  `power_schedule_add` закрыта fail-closed: не создаёт вводящую в заблуждение
+  запись, если автоматического исполнителя нет; устаревшие строки `power_schedule`
+  не выдаются как активные.
+- **Медиа:** локальная library/queue; play-next проверяет путь под разрешённым
+  корнем и передаёт его зарегистрированному Windows system handler. Очередь
+  удаляется только после удачного запуска. Состояние воспроизведения/cast не
+  симулируется; доступность зарегистрированного обработчика требует проверки
+  на целевой Windows-сборке.
+- **UI интеграции и автоматизации:** панели фактов/истории/буфера, процессов,
+  файлов, окон, расписаний, температурных показаний и локальных email drafts; макросы остаются
+  выключенными. UI для wiki размещён на странице памяти. Пользовательский
+  визуальный ориентир зафиксирован отдельно: чёрная основа, компактные панели,
+  фиолетовые акценты/свечение, сохранение оригинального логотипа IXI.
+- Схема БД — версия **43**; команда генератора обновляет
+  `apps/electron/src/core-contract.ts` и `docs/contract/schema.json`.
+
+- **Температурные датчики:** `Platform::temperatures` возвращает только
+  правдоподобные конечные значения из NVIDIA `nvidia-smi` на Windows/Linux и
+  thermal zones Linux sysfs. Renderer показывает датчик, источник и °C;
+  отсутствие сенсора — пустой список с причиной, а не ноль градусов. Windows
+  CPU sensors без доступного драйвера/WMI не заявляются.
+- **Напоминания:** Electron раз в 5 с читает event feed ядра и показывает
+  системный toast только для нового `schedule_notification`; старые события
+  при старте не воспроизводятся, polling прекращается при закрытии приложения.
+  Smoke-режим не порождает уведомления.
+
+### Честно не поддержано в этом срезе
+
+- Исполнение RPA-макросов, DAG с конкуррентностью/cancel/retry, plan self-critique,
+  реальные model A/B runs, Wasmtime sandbox, Vulkan/AMD/Intel inference.
+- IMAP/CalDAV/MQTT протокольные клиенты, credential flow, mobile pairing,
+  smart-home actions, календарные чтения и отправка почты.
+- Power scheduler для сна/гибернации. Команды/таблицы, если присутствуют,
+  не считаются подтверждением реального выполнения. Температура читается у
+  NVIDIA через `nvidia-smi` и на Linux из sysfs thermal zones; остальные
+  датчики Windows без WMI/драйверного адаптера недоступны.
+- Streaming voice остаётся частичным ASR fast-path; гипотеза не запускает
+  действия. Проверка микрофона и поведения на реальных RU/EN аудиозаписях
+  отдельно не проводилась.
+
+### Статус локальной проверки этого среза
+
+- `cargo check --workspace --offline` завершился успешно после последнего
+  Rust-редактирования; это не заменяет полный locked CI gate.
+- `cargo test -p ixi-memory --lib --offline`: **106 passed, 0 failed,
+  1 ignored** на момент прогона до последних небольших правок media/IPC.
+- `npm.cmd --prefix ui run typecheck`: успешно после восстановления UI state,
+  до последних изменений очереди медиа и документации.
+- Последняя запись состояния тестов: полные workspace tests, clippy, UI lint,
+  Electron package smoke и Windows E2E ещё не запускались для этого дерева.
 
 - TTS и LLM не работают одновременно: на 12 ГиБ они не помещаются вместе с
   чем-либо ещё, а одна видеокарта всё равно делит SM между CUDA-контекстами.

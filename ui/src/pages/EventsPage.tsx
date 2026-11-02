@@ -41,7 +41,7 @@ export function EventsPage({ events }: { events: AppEvent[] }) {
   return (
     <div className="stack">
       <Panel
-        title="Журнал событий"
+        title="Последние события"
         icon={<ScrollText size={16} />}
         aside={<span className="tag">{events.length} записей</span>}
       >
@@ -69,8 +69,8 @@ export function EventsPage({ events }: { events: AppEvent[] }) {
           }
         />
         <p className="note">
-          Это лента оболочки: 256 записей, очищается при перезапуске. Постоянная
-          история запросов — ниже, в журнале цепочек.
+          Это недавняя история работы приложения. Полный ход выполнения запросов
+          можно посмотреть ниже.
         </p>
       </Panel>
 
@@ -123,7 +123,7 @@ function ChainsPanel() {
 
   return (
     <Panel
-      title="Цепочки запросов"
+      title="Как IXI выполняла запросы"
       icon={<Workflow size={16} />}
       aside={
         <button type="button" className="button button--tiny" onClick={load}>

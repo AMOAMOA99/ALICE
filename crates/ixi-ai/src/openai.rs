@@ -173,9 +173,8 @@ impl OpenAiCompatProvider {
         if let Some(seed) = request.seed {
             body.insert("seed".into(), json!(seed));
         }
-        // Reasoning-режим моделей поколения 3.5+: llama-server принимает его
-        // через chat_template_kwargs. Для голоса выключаем явно: thinking даёт
-        // секунды молчания перед ответом, а ответ и так короткий.
+        // Reasoning на OpenAI-совместимом endpoint задаётся только явно:
+        // серверы по-разному трактуют chat_template_kwargs.
         if let Some(thinking) = request.thinking {
             body.insert(
                 "chat_template_kwargs".into(),
@@ -183,6 +182,13 @@ impl OpenAiCompatProvider {
             );
         }
         Value::Object(body)
+    }
+
+    /// Отладочный дамп тела запроса (`IXI_DEBUG_WIRE=1`).
+    fn debug_dump(body: &Value) {
+        if std::env::var("IXI_DEBUG_WIRE").is_ok() {
+            eprintln!("WIRE: {body}");
+        }
     }
 
     fn map_transport_error(&self, error: ureq::Transport) -> AiError {
@@ -226,6 +232,7 @@ impl OpenAiCompatProvider {
         let started = Instant::now();
         let deadline = started + self.timeout;
         let body = self.wire_body(request, true);
+        Self::debug_dump(&body);
         let http = self.authorized(self.agent.post(&self.endpoint("chat/completions")));
         let response = match http.send_json(body) {
             Ok(response) => response,
@@ -619,6 +626,21 @@ mod tests {
             let request = server.request();
             assert!(request.contains("\"stream\": true") || request.contains("\"stream\":true"));
         });
+    }
+
+    #[test]
+    fn generic_endpoint_does_not_receive_unrequested_template_overrides() {
+        let provider =
+            OpenAiCompatProvider::new("http://127.0.0.1:9000/v1", "qwen3-test").expect("provider");
+        let request = ChatRequest::new("qwen3-test", vec![Message::user("hello")]);
+        let body = provider.wire_body(&request, true);
+        assert!(body.get("chat_template_kwargs").is_none());
+
+        let explicit = request.with_thinking(false);
+        assert_eq!(
+            provider.wire_body(&explicit, true)["chat_template_kwargs"]["enable_thinking"],
+            false
+        );
     }
 
     #[test]

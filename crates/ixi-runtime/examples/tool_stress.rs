@@ -152,6 +152,7 @@ fn main() {
     bridge = bridge.with_confirmer(Arc::new(ixi_ai::tools::GrantedAutoApprove));
     for tool in ixi_tools::base_contracted_tools_with_app_launcher(
         vec![std::env::temp_dir()],
+        vec![std::env::temp_dir()],
         std::env::temp_dir(),
         None,
     ) {

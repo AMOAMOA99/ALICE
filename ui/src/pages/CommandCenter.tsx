@@ -45,12 +45,6 @@ export function CommandCenter({
 }: CommandCenterProps) {
   return (
     <div className="center center--home">
-      {stateError ? (
-        <div className="notice notice--error" role="alert">
-          <strong>Нет связи с ядром.</strong> {stateError}
-        </div>
-      ) : null}
-
       <Scene
         state={state}
         stateError={stateError}

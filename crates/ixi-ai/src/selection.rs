@@ -258,8 +258,27 @@ fn eligible(
         // идентификатору (`select_exact`): профиль не должен поднимать
         // тяжёлую модель «повседневно».
         match model.role {
-            ModelRole::Draft => continue,
-            ModelRole::Handoff if !include_handoff => continue,
+            // Молчаливый пропуск здесь давал `NoModel` с пустым объяснением:
+            // когда установлена только Handoff-модель, человек видел
+            // «нет подходящей модели: » и не понимал, чего не хватает.
+            ModelRole::Draft => {
+                rejected.push(Rejection {
+                    id: model.id.to_string(),
+                    reason: "draft-модель — предсказатель токенов для speculative decoding, \
+                             диалог не ведёт"
+                        .into(),
+                });
+                continue;
+            }
+            ModelRole::Handoff if !include_handoff => {
+                rejected.push(Rejection {
+                    id: model.id.to_string(),
+                    reason: "модель передачи: поднимается только по точному идентификатору \
+                             на сложный запрос, профильные выборки её не берут"
+                        .into(),
+                });
+                continue;
+            }
             _ => {}
         }
         if requirements.needs_tools && model.tool_calls < Rating::Good {
@@ -369,7 +388,7 @@ mod tests {
             Profile::Eco,
         )
         .expect("выбор");
-        assert_eq!(selection.chosen.id, "qwen2.5-0.5b-instruct-q4");
+        assert_eq!(selection.chosen.id, "qwen2.5-0.5b-abliterated-q4");
         assert!(selection.rationale.contains("eco"));
     }
 
@@ -384,7 +403,7 @@ mod tests {
         .expect("выбор");
         // Qwen3.5-9B (9 млрд) — крупнейшая диалоговая модель, что помещается
         // в 12 ГиБ VRAM. Замерено 2026-10-25 на RTX 3060.
-        assert_eq!(selection.chosen.id, "qwen3.5-9b-instruct-q4");
+        assert_eq!(selection.chosen.id, "qwen3.5-9b-abliterated-q4");
     }
 
     #[test]
@@ -401,7 +420,7 @@ mod tests {
         match error {
             AiError::NoModel(reason) => {
                 assert!(reason.contains("не помещается"));
-                assert!(reason.contains("qwen2.5-0.5b-instruct-q4"));
+                assert!(reason.contains("qwen2.5-0.5b-abliterated-q4"));
             }
             other => panic!("ожидался NoModel, получено {other:?}"),
         }
@@ -418,7 +437,7 @@ mod tests {
             Profile::Performance,
         )
         .expect("выбор");
-        assert_eq!(selection.chosen.id, "qwen3.5-9b-instruct-q4");
+        assert_eq!(selection.chosen.id, "qwen3.5-9b-abliterated-q4");
     }
 
     #[test]
@@ -432,7 +451,7 @@ mod tests {
             Profile::Eco,
         )
         .expect("выбор");
-        assert_ne!(selection.chosen.id, "qwen3.5-4b-instruct-q4");
+        assert_ne!(selection.chosen.id, "qwen3.5-4b-abliterated-q4");
     }
 
     #[test]
@@ -448,11 +467,11 @@ mod tests {
             Profile::Eco,
         )
         .expect("выбор");
-        assert_ne!(selection.chosen.id, "qwen2.5-0.5b-instruct-q4");
+        assert_ne!(selection.chosen.id, "qwen2.5-0.5b-abliterated-q4");
         assert!(selection
             .rejected
             .iter()
-            .any(|item| item.id == "qwen2.5-0.5b-instruct-q4"));
+            .any(|item| item.id == "qwen2.5-0.5b-abliterated-q4"));
     }
 
     #[test]
@@ -475,8 +494,8 @@ mod tests {
             AiError::NoModel(reason) => {
                 assert!(reason.contains("изображения"), "непонятно: {reason}");
                 // Причина названа для каждой отклонённой модели, а не для одной.
-                assert!(reason.contains("qwen3.5-9b-instruct-q4"));
-                assert!(reason.contains("qwen3-4b-instruct-2507-q4"));
+                assert!(reason.contains("qwen3.5-9b-abliterated-q4"));
+                assert!(reason.contains("qwen3-4b-abliterated-q4"));
             }
             other => panic!("ожидался NoModel, получено {other:?}"),
         }
@@ -530,7 +549,7 @@ mod tests {
         match error {
             AiError::NoModel(reason) => {
                 assert!(reason.contains("не помещается"));
-                assert!(reason.contains("qwen2.5-7b-instruct-q4"));
+                assert!(reason.contains("qwen2.5-7b-abliterated-q4"));
             }
             other => panic!("ожидался NoModel, получено {other:?}"),
         }
@@ -553,7 +572,7 @@ mod tests {
         assert!(selection
             .rejected
             .iter()
-            .any(|item| item.id == "qwen2.5-0.5b-instruct-q4"));
+            .any(|item| item.id == "qwen2.5-0.5b-abliterated-q4"));
     }
 
     #[test]
@@ -571,7 +590,7 @@ mod tests {
         .expect("выбор");
         let text = selection.explain();
         assert!(text.contains("Отклонены"));
-        assert!(find("qwen2.5-0.5b-instruct-q4").is_some());
+        assert!(find("qwen2.5-0.5b-abliterated-q4").is_some());
     }
 
     /// Точный выбор берёт именно названную модель, а не «ту, что помещается».
@@ -581,11 +600,11 @@ mod tests {
             &builtin_catalog(),
             &Requirements::default(),
             &snapshot(Some(12 * GIB), 32 * GIB),
-            "qwen3-4b-instruct-2507-q4",
+            "qwen3-4b-abliterated-q4",
         )
         .expect("выбор");
-        assert_eq!(selection.chosen.id, "qwen3-4b-instruct-2507-q4");
-        assert!(selection.rationale.contains("qwen3-4b-instruct-2507-q4"));
+        assert_eq!(selection.chosen.id, "qwen3-4b-abliterated-q4");
+        assert!(selection.rationale.contains("qwen3-4b-abliterated-q4"));
     }
 
     /// Модель передачи не выбирается профилем — только по идентификатору.
@@ -630,11 +649,11 @@ mod tests {
             &builtin_catalog(),
             &Requirements::default(),
             &snapshot(Some(12 * GIB), 32 * GIB),
-            "qwen3-4b-instruct-2507-q4",
+            "qwen3-4b-abliterated-q4",
         )
         .expect("точный выбор");
-        assert_eq!(profile_choice.chosen.id, "qwen3.5-9b-instruct-q4");
-        assert_eq!(exact_choice.chosen.id, "qwen3-4b-instruct-2507-q4");
+        assert_eq!(profile_choice.chosen.id, "qwen3.5-9b-abliterated-q4");
+        assert_eq!(exact_choice.chosen.id, "qwen3-4b-abliterated-q4");
     }
 
     /// Несуществующее имя — ошибка с перечислением причин, а не тихая
@@ -663,13 +682,13 @@ mod tests {
             &builtin_catalog(),
             &Requirements::default(),
             &snapshot(Some(12 * GIB), 32 * GIB),
-            "qwen3.5-4b-instruct-q4",
+            "qwen3.5-4b-abliterated-q4",
         )
         .expect_err("draft не выбирается");
         match error {
             AiError::NoModel(reason) => {
                 assert!(
-                    reason.contains("qwen3.5-4b-instruct-q4"),
+                    reason.contains("qwen3.5-4b-abliterated-q4"),
                     "непонятно: {reason}"
                 );
             }
@@ -685,14 +704,14 @@ mod tests {
             &builtin_catalog(),
             &Requirements::default(),
             &snapshot(Some(12 * GIB), 32 * GIB),
-            "qwen3-4b-instruct-2507-q4",
+            "qwen3-4b-abliterated-q4",
             |_| false,
         )
         .expect_err("модель не установлена");
         assert!(matches!(error, AiError::Unavailable { .. }));
         assert!(error
             .to_string()
-            .contains("qwen3-4b-instruct-2507-q4_k_m.gguf"));
+            .contains("huihui-ai.Qwen3-4B-abliterated.Q4_K_M.gguf"));
     }
 
     /// Установлена другая модель — а запрошенной нет.
@@ -705,17 +724,17 @@ mod tests {
             &builtin_catalog(),
             &Requirements::default(),
             &snapshot(Some(12 * GIB), 32 * GIB),
-            "qwen3-4b-instruct-2507-q4",
-            |model| model.id == "qwen3.5-9b-instruct-q4",
+            "qwen3-4b-abliterated-q4",
+            |model| model.id == "qwen3.5-9b-abliterated-q4",
         )
         .expect_err("модель не установлена");
         match error {
             AiError::Unavailable { what, why } => {
                 assert!(
-                    what.contains("qwen3-4b-instruct-2507-q4"),
+                    what.contains("qwen3-4b-abliterated-q4"),
                     "непонятно: {what}"
                 );
-                assert!(why.contains("qwen3-4b-instruct-2507-q4_k_m.gguf"));
+                assert!(why.contains("huihui-ai.Qwen3-4B-abliterated.Q4_K_M.gguf"));
             }
             other => panic!("ожидалась недоступность, получено {other:?}"),
         }

@@ -731,7 +731,11 @@ impl LlamaServer {
             .arg(threads.to_string())
             .arg("-tb")
             .arg(threads.to_string())
-            .arg("--jinja");
+            .arg("--jinja")
+            // llama-server's auto reasoning extraction can put every Qwen3
+            // generated token in hidden reasoning_content. User-facing local
+            // answers must therefore run with reasoning explicitly off.
+            .args(local_reasoning_args());
 
         // Flash Attention: радикально снижает VRAM для KV-кэша больших моделей
         // и ускоряет prompt processing.
@@ -981,11 +985,16 @@ const DEFAULT_CONTEXT_CAP: usize = 8192;
 
 /// Потолок контекста для моделей от 8 млрд параметров.
 ///
-/// KV-кэш растёт линейно по числу слоёв: у 8B/9B при 8k он один занимает
-/// ~1,5-2 ГБ VRAM. Диалоговому агенту хватает 4k (системная инструкция +
-/// реплика + пара ответов инструментов), а освободившееся место уходит в
-/// KV-кэш основной модели — быстрее и без риска вытеснения в ОЗУ.
-const LARGE_MODEL_CONTEXT_CAP: usize = 4096;
+/// KV-кэш растёт линейно по числу слоёв: у 8B/9B при 8k он занимает ~1,2 ГБ
+/// в f16 и ~0,6 ГБ в q8_0 (крупные модели квантуются автоматически).
+///
+/// Раньше здесь стояло 4096: «диалоговому агенту хватает 4k». С универсальным
+/// набором инструментов (21 схема: зрение, мышь, клавиатура, сеть, файлы) это
+/// перестало быть правдой — живой прогон 2026-11-01 на 9B дал «требуется
+/// ~2347 токенов при лимите 525». Промпт и схемы весят больше, чем экономит
+/// половина KV-кэша, поэтому потолок тот же, что у малых моделей: 8192.
+/// Это совпадает с измеренным потолком 27B (16384 не помещается).
+const LARGE_MODEL_CONTEXT_CAP: usize = 8192;
 
 /// Порог «большой» модели, для которого меняются параметры запуска.
 ///
@@ -993,6 +1002,11 @@ const LARGE_MODEL_CONTEXT_CAP: usize = 4096;
 /// потолок контекста, и `--mlock`, и квантование KV-кэша включаются для
 /// одних и тех же моделей. Два разных порога разъехались бы молча.
 const LARGE_MODEL_THRESHOLD_B: f32 = kv_cache::QUANTIZED_THRESHOLD_B;
+
+/// Не отдавать completion целиком в скрытый reasoning channel llama.cpp.
+fn local_reasoning_args() -> [&'static str; 2] {
+    ["--reasoning", "off"]
+}
 
 /// Контекст модели с учётом потолка (`IXI_LLM_CONTEXT` переопределяет).
 fn context_limit(spec: &ModelSpec) -> usize {
@@ -1021,7 +1035,7 @@ fn optimal_threads(logical_cpus: usize) -> usize {
 /// Draft-модель для speculative decoding.
 ///
 /// Работает только внутри одного семейства (общий словарь и токенизатор):
-/// Qwen3-1.7B → Qwen3-4B/8B, Qwen3.5-4B → Qwen3.5-9B. Совпадение словарей
+/// Qwen3.5-4B → Qwen3.5-9B. Совпадение словарей
 /// проверяется по самим файлам GGUF, а не по имени модели: у Qwen3 и Qwen3.5
 /// словари разные, и llama.cpp просто не построит draft-дерево.
 fn draft_model_for(
@@ -1030,8 +1044,7 @@ fn draft_model_for(
     model_info: Option<&GgufInfo>,
 ) -> Option<PathBuf> {
     let draft_id = match spec.id {
-        "qwen3-8b-instruct-q4" => "qwen3-1.7b-instruct-q4",
-        "qwen3.5-9b-instruct-q4" => "qwen3.5-4b-instruct-q4",
+        "qwen3.5-9b-abliterated-q4" => "qwen3.5-4b-abliterated-q4",
         _ => return None,
     };
     let draft = crate::catalog::find(draft_id)?;
@@ -1095,11 +1108,11 @@ mod tests {
     /// `system_state`, он разошёлся бы с тем, что пишет `llama-server`.
     #[test]
     fn llm_owner_round_trips_through_the_journal_name() {
-        let owner = llm_owner("qwen3-4b-instruct-2507-q4");
-        assert_eq!(owner, "llm:qwen3-4b-instruct-2507-q4");
+        let owner = llm_owner("qwen3-4b-abliterated-q4");
+        assert_eq!(owner, "llm:qwen3-4b-abliterated-q4");
         assert_eq!(
             llm_model_id(&owner),
-            Some("qwen3-4b-instruct-2507-q4"),
+            Some("qwen3-4b-abliterated-q4"),
             "модель должна читаться из имени держателя"
         );
         assert_eq!(llm_model_id("tts:qwen3"), None);
@@ -1142,7 +1155,7 @@ mod tests {
             root.path().join("llama-server.exe"),
             root.path().join("models"),
         );
-        let spec = find("qwen2.5-1.5b-instruct-q4").expect("модель");
+        let spec = find("qwen2.5-1.5b-abliterated-q4").expect("модель");
         assert!(!runtime.is_installed(&spec));
         let error = runtime.require_model(&spec).expect_err("нет модели");
         assert!(matches!(error, AiError::Unavailable { .. }));
@@ -1166,7 +1179,7 @@ mod tests {
             root.path().join("models"),
         );
         std::fs::create_dir_all(runtime.models()).expect("каталог");
-        let spec = find("qwen2.5-7b-instruct-q4").expect("модель");
+        let spec = find("qwen2.5-7b-abliterated-q4").expect("модель");
         std::fs::write(runtime.model_path(&spec), b"gguf").expect("файл");
         std::fs::write(runtime.server(), b"binary").expect("сервер");
 
@@ -1203,7 +1216,7 @@ mod tests {
             root.path().join("models"),
         );
         std::fs::create_dir_all(runtime.models()).expect("каталог");
-        let spec = find("qwen2.5-7b-instruct-q4").expect("модель");
+        let spec = find("qwen2.5-7b-abliterated-q4").expect("модель");
         std::fs::write(runtime.model_path(&spec), b"gguf").expect("файл");
         std::fs::write(runtime.server(), b"binary").expect("сервер");
 
@@ -1258,7 +1271,7 @@ mod tests {
             root.path().join("models"),
         );
         std::fs::create_dir_all(runtime.models()).expect("каталог");
-        let spec = find("qwen2.5-7b-instruct-q4").expect("модель");
+        let spec = find("qwen2.5-7b-abliterated-q4").expect("модель");
         std::fs::write(runtime.model_path(&spec), b"gguf").expect("файл");
         std::fs::write(runtime.server(), b"binary").expect("сервер");
 
@@ -1323,7 +1336,7 @@ mod tests {
 
     #[test]
     fn vram_charge_follows_the_offload_plan() {
-        let spec = find("qwen3.5-9b-instruct-q4").expect("модель");
+        let spec = find("qwen3.5-9b-abliterated-q4").expect("модель");
         // Целиком на GPU — паспортное потребление.
         let full = OffloadPlan::fully_on_gpu(32, 0);
         assert_eq!(vram_for(&spec, &full), spec.vram_bytes);
@@ -1346,7 +1359,7 @@ mod tests {
 
     #[test]
     fn budget_declares_approximate_memory_and_validates() {
-        let spec = find("qwen2.5-1.5b-instruct-q4").expect("модель");
+        let spec = find("qwen2.5-1.5b-abliterated-q4").expect("модель");
         // С GPU: модель помещается в VRAM, RAM нужна только runtime.
         let gpu = snapshot(Some(12 * 1024 * 1024 * 1024), 32 * 1024 * 1024 * 1024);
         let with_gpu = budget_for(&spec, &gpu);
@@ -1391,7 +1404,7 @@ mod tests {
 
     #[test]
     fn offload_places_the_whole_model_on_gpu_when_memory_allows() {
-        let spec = find("qwen3.5-9b-instruct-q4").expect("модель");
+        let spec = find("qwen3.5-9b-abliterated-q4").expect("модель");
         // 12 ГиБ карта, ничего не занято: 12 - 4,8 (резерв под TTS) = 7,2 ГиБ,
         // потребление 9B — 6,2 ГиБ, значит влезает целиком.
         let budget = CARD - tts_vram_reserve();
@@ -1406,7 +1419,7 @@ mod tests {
     /// иначе голос не запустится вовсе.
     #[test]
     fn the_speech_reserve_is_kept_while_speech_is_not_loaded() {
-        let spec = find("qwen3.5-9b-instruct-q4").expect("модель");
+        let spec = find("qwen3.5-9b-abliterated-q4").expect("модель");
         let arbiter = VramArbiter::new(CARD);
         let budget = vram_budget(&arbiter, FOREIGN);
         assert_eq!(
@@ -1428,7 +1441,7 @@ mod tests {
     /// CPU там, где она помещается на 30 слоях из 32.
     #[test]
     fn a_resident_speech_model_is_counted_once() {
-        let spec = find("qwen3.5-9b-instruct-q4").expect("модель");
+        let spec = find("qwen3.5-9b-abliterated-q4").expect("модель");
         let tts = tts_vram_reserve();
         let arbiter = VramArbiter::new(CARD);
         let speech = speech_lease(&arbiter, tts);
@@ -1501,7 +1514,7 @@ mod tests {
 
     #[test]
     fn offload_falls_back_to_cpu_without_gpu() {
-        let spec = find("qwen3.5-9b-instruct-q4").expect("модель");
+        let spec = find("qwen3.5-9b-abliterated-q4").expect("модель");
         // Видеокарты нет — бюджета нет.
         let plan = plan_offload(&spec, Some(&info_with_layers(32)), 0);
         assert_eq!(plan.gpu_layers, 0);
@@ -1515,7 +1528,7 @@ mod tests {
     /// в разы медленнее.
     #[test]
     fn unknown_layer_count_still_uses_the_gpu_when_memory_allows() {
-        let spec = find("qwen3.5-9b-instruct-q4").expect("модель");
+        let spec = find("qwen3.5-9b-abliterated-q4").expect("модель");
         // Метаданных нет: число слоёв неизвестно.
         let plan = plan_offload(&spec, None, CARD);
         assert!(
@@ -1535,7 +1548,7 @@ mod tests {
     /// целиком на CPU — говорить «целиком на GPU» было бы враньём.
     #[test]
     fn explanation_does_not_claim_gpu_when_the_model_runs_on_cpu() {
-        let spec = find("qwen3.5-9b-instruct-q4").expect("модель");
+        let spec = find("qwen3.5-9b-abliterated-q4").expect("модель");
         // Почти вся VRAM занята: модель не помещается даже по общей оценке.
         let plan = plan_offload(&spec, None, 1024 * 1024 * 1024);
         assert_eq!(plan.gpu_layers, 0);
@@ -1546,7 +1559,7 @@ mod tests {
 
     #[test]
     fn offload_refuses_a_useless_partial_placement() {
-        let spec = find("qwen3.5-9b-instruct-q4").expect("модель");
+        let spec = find("qwen3.5-9b-abliterated-q4").expect("модель");
         // Почти вся VRAM занята: остаток меньше четверти слоёв —
         // частичное размещение замедлит модель сильнее, чем работа на CPU.
         let plan = plan_offload(&spec, Some(&info_with_layers(32)), 1024 * 1024 * 1024);
@@ -1573,7 +1586,7 @@ mod tests {
     /// действительно понимает, и Flash Attention вместе с ними.
     #[test]
     fn large_model_launch_args_are_valid_for_llama_cpp() {
-        let spec = find("qwen3.5-9b-instruct-q4").expect("модель");
+        let spec = find("qwen3.5-9b-abliterated-q4").expect("модель");
         let geometry = crate::gguf::KvGeometry {
             layers: 32,
             kv_heads: 8,
@@ -1605,6 +1618,11 @@ mod tests {
     }
 
     #[test]
+    fn local_llama_server_exposes_generated_tokens_as_user_content() {
+        assert_eq!(local_reasoning_args(), ["--reasoning", "off"]);
+    }
+
+    #[test]
     fn draft_model_is_rejected_when_vocabularies_differ() {
         let root = tempfile::tempdir().expect("каталог");
         let runtime = LocalRuntime::with_paths(
@@ -1612,8 +1630,8 @@ mod tests {
             root.path().join("models"),
         );
         std::fs::create_dir_all(runtime.models()).expect("каталог");
-        let spec = find("qwen3.5-9b-instruct-q4").expect("модель");
-        let draft = find("qwen3.5-4b-instruct-q4").expect("модель");
+        let spec = find("qwen3.5-9b-abliterated-q4").expect("модель");
+        let draft = find("qwen3.5-4b-abliterated-q4").expect("модель");
         // Настоящий GGUF-заголовок: словарь читается из файла, а не из имени.
         crate::gguf::write_test_gguf(&runtime.model_path(&draft), "qwen35", 32, 248_320)
             .expect("файл");
@@ -1635,8 +1653,8 @@ mod tests {
             root.path().join("models"),
         );
         std::fs::create_dir_all(runtime.models()).expect("каталог");
-        let spec = find("qwen3.5-9b-instruct-q4").expect("модель");
-        let draft = find("qwen3.5-4b-instruct-q4").expect("модель");
+        let spec = find("qwen3.5-9b-abliterated-q4").expect("модель");
+        let draft = find("qwen3.5-4b-abliterated-q4").expect("модель");
         // Битый файл: без метаданных совместимость не проверить.
         std::fs::write(runtime.model_path(&draft), b"not a gguf").expect("файл");
         assert!(draft_model_for(&spec, &runtime, Some(&info_with_layers(32))).is_none());

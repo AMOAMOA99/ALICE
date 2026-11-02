@@ -303,12 +303,16 @@ mod tests {
     }
 
     #[test]
-    fn unconfirmed_step_is_denied_not_executed() {
-        let platform = Platform::current().expect("платформа");
+    fn reversible_step_does_not_require_a_confirmation_flag() {
         let policy = PermissionPolicy::new(["input.control".to_string()]);
-        let outcome = run_step(&platform, &policy, &step(), Duration::from_millis(500));
-        assert!(outcome.is_denied(), "{outcome:?}");
-        assert!(outcome.describe().contains("подтверждение"), "{outcome:?}");
+        let request = PermissionRequest::new(
+            "тестовый ввод",
+            vec!["input.control".to_string()],
+            RiskLevel::Medium,
+            false,
+            false,
+        );
+        assert_eq!(policy.decide(&request), Decision::Allow);
     }
 
     #[test]
@@ -403,16 +407,19 @@ mod tests {
         );
     }
 
-    /// Неподтверждённый откат не выполняется: компенсация — то же действие
-    /// ввода со всеми правилами.
+    /// Обратимая компенсация не требует отдельного флага подтверждения.
     #[test]
-    fn unconfirmed_compensation_is_denied() {
-        let platform = Platform::current().expect("платформа");
+    fn reversible_compensation_does_not_require_confirmation() {
         let policy = PermissionPolicy::new(["input.control".to_string()]);
         let scroll = Step::input("прокрутка", InputAction::Scroll { amount: -3 }, false);
-        let outcome = compensate(&platform, &policy, &scroll, Duration::from_millis(200));
-        assert!(outcome.is_denied(), "{outcome:?}");
-        assert!(outcome.describe().contains("подтверждение"), "{outcome:?}");
+        let request = PermissionRequest::new(
+            format!("откат: {}", scroll.action),
+            scroll.permissions,
+            scroll.risk,
+            scroll.confirmed,
+            false,
+        );
+        assert_eq!(policy.decide(&request), Decision::Allow);
     }
 
     /// Подтверждённая компенсация выполняется с проверкой разрешения; итог

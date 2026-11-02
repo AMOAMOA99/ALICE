@@ -142,7 +142,7 @@ mod tests {
     /// Запись установщика в том виде, в каком её видел настоящий скрипт.
     fn record(state: &str, downloaded: u64, total: u64, updated: u64) -> String {
         format!(
-            r#"{{"state":"{state}","stage":"Модель тест","file":"Qwen3.5-9B-Q4_K_M.gguf","downloaded":{downloaded},"total":{total},"updated":{updated},"message":""}}"#
+            r#"{{"state":"{state}","stage":"Модель тест","file":"Huihui-Qwen3.5-9B-abliterated.Q4_K_M.gguf","downloaded":{downloaded},"total":{total},"updated":{updated},"message":""}}"#
         )
     }
 
@@ -170,7 +170,7 @@ mod tests {
         assert_eq!(view.downloaded, 1024);
         assert_eq!(view.total, 4096);
         assert_eq!(view.stage, "Модель тест");
-        assert_eq!(view.file, "Qwen3.5-9B-Q4_K_M.gguf");
+        assert_eq!(view.file, "Huihui-Qwen3.5-9B-abliterated.Q4_K_M.gguf");
     }
 
     /// Размер неизвестен — процента нет. Ноль вместо него выглядел бы как

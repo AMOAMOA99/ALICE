@@ -32,8 +32,8 @@ from typing import Any
 RUNTIME = Path(os.environ.get("LOCALAPPDATA", "")) / "IXI" / "runtime"
 MODELS = RUNTIME / "models"
 SERVER = RUNTIME / "cuda" / "llama-server.exe"
-TARGET = MODELS / "Qwen3.5-9B-Q4_K_M.gguf"
-DRAFT = MODELS / "Qwen3.5-4B-Q4_K_M.gguf"
+TARGET = MODELS / "Huihui-Qwen3.5-9B-abliterated.Q4_K_M.gguf"
+DRAFT = MODELS / "Huihui-Qwen3.5-4B-abliterated.Q4_K_M.gguf"
 
 LONG_PROMPT = (
     "Подробно объясни, как операционная система Windows разрешает доменные "

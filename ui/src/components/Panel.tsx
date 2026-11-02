@@ -59,7 +59,7 @@ export function Panel({
       id={id}
       className={`panel panel--${tone}${onOpen ? " panel--clickable" : ""} ${className}`}
       onClick={onOpen ? handleClick : undefined}
-      title={onOpen ? "Открыть подробный раздел" : undefined}
+      title={onOpen ? `Открыть страницу «${title}»` : undefined}
     >
       <header className="panel__head">
         <h2 className="panel__title">
@@ -71,8 +71,8 @@ export function Panel({
           <button
             type="button"
             className="panel__open"
-            aria-label={`Открыть раздел «${title}»`}
-            title="Открыть подробный раздел"
+            aria-label={`Открыть страницу «${title}»`}
+            title="Открыть страницу"
             onClick={onOpen}
           >
             <ChevronRight size={15} />

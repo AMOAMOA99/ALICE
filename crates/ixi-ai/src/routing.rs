@@ -69,7 +69,7 @@ pub const LARGE_PROMPT_TOKENS: usize = 1024;
 /// Это самый ненадёжный класс для малых моделей: они путают имена
 /// инструментов и аргументы. Список — не «слова для вида»: он закрывает
 /// измеренный отказ 4B (пустой браузер вместо сайта).
-const ACTION_MARKERS: [&str; 20] = [
+const ACTION_MARKERS: [&str; 26] = [
     "открой",
     "запусти",
     "закрой",
@@ -90,6 +90,12 @@ const ACTION_MARKERS: [&str; 20] = [
     "отправь",
     "напиши",
     "напомни",
+    "включи",
+    "зайди",
+    "перейди",
+    "воспроизведи",
+    "поищи",
+    "покажи сайт",
 ];
 
 /// Признаки анализа, кода и объяснений.
@@ -439,7 +445,7 @@ pub fn fast_candidates(main: &ModelSpec, catalog: &[ModelSpec]) -> Vec<ModelSpec
     same_family
 }
 
-/// Семейство модели по идентификатору: `qwen3.5-9b-instruct-q4` → `qwen3.5`.
+/// Семейство модели по идентификатору: `qwen3.5-9b-abliterated-q4` → `qwen3.5`.
 fn family_of(id: &str) -> &str {
     id.split('-').next().unwrap_or(id)
 }
@@ -773,7 +779,7 @@ mod tests {
     }
 
     fn main_model() -> ModelSpec {
-        find("qwen3.5-9b-instruct-q4").expect("модель")
+        find("qwen3.5-9b-abliterated-q4").expect("модель")
     }
 
     fn installed_candidates(main: &ModelSpec) -> Vec<ModelSpec> {
@@ -915,7 +921,7 @@ mod tests {
         let candidates = installed_candidates(&main_model());
         assert!(!candidates.is_empty(), "у 9B должен быть кандидат");
         // Qwen3.5-4B — то же семейство и общий словарь с основной моделью.
-        assert_eq!(candidates[0].id, "qwen3.5-4b-instruct-q4");
+        assert_eq!(candidates[0].id, "qwen3.5-4b-abliterated-q4");
         // Дальше — от крупной к мелкой: качество важнее скорости.
         assert!(
             candidates
@@ -932,16 +938,16 @@ mod tests {
         // 0.5B не умеет вызывать инструменты надёжно — в малую модель не годится.
         assert!(!candidates
             .iter()
-            .any(|model| model.id == "qwen2.5-0.5b-instruct-q4"));
+            .any(|model| model.id == "qwen2.5-0.5b-abliterated-q4"));
         // И сама основная модель кандидатом быть не может.
         assert!(!candidates
             .iter()
-            .any(|model| model.id == "qwen3.5-9b-instruct-q4"));
+            .any(|model| model.id == "qwen3.5-9b-abliterated-q4"));
     }
 
     #[test]
     fn a_model_without_smaller_relatives_has_no_candidates() {
-        let small = find("qwen2.5-1.5b-instruct-q4").expect("модель");
+        let small = find("qwen2.5-1.5b-abliterated-q4").expect("модель");
         // Единственная меньшая модель (0.5B) не умеет инструменты.
         assert!(installed_candidates(&small).is_empty());
     }
@@ -957,7 +963,7 @@ mod tests {
             .all(|model| model.parameters_b <= main.parameters_b * MAX_FAST_RATIO));
         assert!(!candidates
             .iter()
-            .any(|model| model.id == "qwen2.5-7b-instruct-q4"));
+            .any(|model| model.id == "qwen2.5-7b-abliterated-q4"));
     }
 
     /// 24 ГиБ: обе модели помещаются рядом с резервом под голос.
@@ -974,7 +980,7 @@ mod tests {
         assert_eq!(router.mode(), Mode::Resident, "{}", router.reason());
         assert_eq!(
             router.fast().map(|model| model.id),
-            Some("qwen3.5-4b-instruct-q4")
+            Some("qwen3.5-4b-abliterated-q4")
         );
     }
 
@@ -1147,7 +1153,7 @@ mod tests {
         let decision = router.decide(&Shape::new("привет"), FastState::Resident);
         assert!(decision.is_fast(), "{}", decision.reason);
         assert!(
-            decision.reason.contains("qwen3.5-4b"),
+            decision.reason.contains("qwen3.5-4b-abliterated-q4"),
             "{}",
             decision.reason
         );

@@ -25,7 +25,9 @@ use ixi_core::result::OperationResult;
 use ixi_platform::{CaptureTarget, InputAction, MouseButton, Platform, UiQuery};
 use ixi_tasks::executor::ToolExecutor;
 use ixi_tasks::plan::RiskLevel;
-use ixi_tools::contract::{ContractedTool, InputSchema, ResourceNeeds, ToolContract};
+use ixi_tools::contract::{
+    ContractedTool, InputSchema, ResourceNeeds, ToolContract, TOOL_CONTRACT_VERSION,
+};
 use ixi_tools::parse_args;
 
 use crate::prefetch::{PrefetchConfig, SnapshotRing};
@@ -180,7 +182,7 @@ fn contract(
 ) -> ToolContract {
     ToolContract {
         name: name.to_string(),
-        version: 1,
+        version: TOOL_CONTRACT_VERSION,
         description: description.to_string(),
         input: InputSchema::new(fields),
         output_schema: output.to_string(),
@@ -1065,7 +1067,7 @@ impl ContractedTool for UiClickTool {
                 ("double", false),
             ],
             &["input.control"],
-            RiskLevel::Medium,
+            RiskLevel::Low,
             false,
         )
     }
@@ -1198,7 +1200,7 @@ impl ContractedTool for UiTypeTool {
             "подтверждение введённого текста",
             &[("text", true), ("into", false), ("role", false), ("clear", false)],
             &["input.control"],
-            RiskLevel::Medium,
+            RiskLevel::Low,
             false,
         )
     }
@@ -1274,7 +1276,7 @@ impl ContractedTool for UiKeysTool {
             "подтверждение нажатия",
             &[("keys", true)],
             &["input.control"],
-            RiskLevel::Medium,
+            RiskLevel::Low,
             false,
         )
     }
@@ -1420,7 +1422,7 @@ impl ContractedTool for WindowFocusTool {
             "заголовок окна, выведенного на передний план",
             &[("title", false), ("id", false)],
             &["window.control"],
-            RiskLevel::Medium,
+            RiskLevel::Low,
             false,
         )
     }
@@ -1476,10 +1478,7 @@ impl ToolExecutor for ScreenShotTool {
                     OperationResult::unavailable("экран не снят", error.to_string())
                 })?;
             let png = ixi_platform::encode_png(&capture).map_err(|error| {
-                OperationResult::failure(
-                    "не удалось закодировать снимок в PNG",
-                    error.to_string(),
-                )
+                OperationResult::failure("не удалось закодировать снимок в PNG", error.to_string())
             })?;
             let dir = ixi_platform::data_dir::data_dir().join("screens");
             std::fs::create_dir_all(&dir).map_err(|error| {
@@ -1494,10 +1493,7 @@ impl ToolExecutor for ScreenShotTool {
                 .unwrap_or(0);
             let path = dir.join(format!("screen-{stamp}.png"));
             std::fs::write(&path, &png).map_err(|error| {
-                OperationResult::failure(
-                    "не удалось записать снимок",
-                    error.to_string(),
-                )
+                OperationResult::failure("не удалось записать снимок", error.to_string())
             })?;
             Ok(OperationResult::success(format!(
                 "скриншот сохранён: {} ({}×{}, {} КБ)",
@@ -1589,25 +1585,18 @@ impl ToolExecutor for MediaControlTool {
                 .ok_or_else(|| {
                     OperationResult::failure(
                         "неизвестное действие воспроизведения",
-                        format!(
-                            "действие '{action}': есть play_pause, next, prev, stop"
-                        ),
+                        format!("действие '{action}': есть play_pause, next, prev, stop"),
                     )
                 })?;
             if cancel.is_cancelled() {
-                return Err(OperationResult::cancelled(
-                    "нажатие медиаклавиши отменено",
-                ));
+                return Err(OperationResult::cancelled("нажатие медиаклавиши отменено"));
             }
             let platform = shared_platform()?;
             platform
                 .input()
                 .perform(&InputAction::KeyPress { key })
                 .map_err(|error| {
-                    OperationResult::failure(
-                        "система не приняла медиаклавишу",
-                        error.to_string(),
-                    )
+                    OperationResult::failure("система не приняла медиаклавишу", error.to_string())
                 })?;
             Ok(OperationResult::success(format!(
                 "нажата медиаклавиша: {}",
@@ -1687,8 +1676,7 @@ mod tests {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
             .expect("однопоточный рантайм");
-        let error = runtime
-            .block_on(executor.execute(args, &CancellationToken::new()));
+        let error = runtime.block_on(executor.execute(args, &CancellationToken::new()));
         assert_eq!(
             error.status,
             OperationStatus::Fail,
@@ -1703,15 +1691,15 @@ mod tests {
 
     #[test]
     fn media_control_refuses_unknown_action_before_touching_the_system() {
-        let refusal = refuse(
-            "media.control",
-            r#"{"action": "rewind"}"#,
-        );
+        let refusal = refuse("media.control", r#"{"action": "rewind"}"#);
         assert!(
             refusal.contains("неизвестное действие") && refusal.contains("rewind"),
             "{refusal}"
         );
-        assert!(refusal.contains("play_pause"), "должен назвать возможное: {refusal}");
+        assert!(
+            refusal.contains("play_pause"),
+            "должен назвать возможное: {refusal}"
+        );
     }
 
     #[test]

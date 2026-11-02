@@ -58,23 +58,32 @@ function renderCenter(onNavigate: (section: SectionId) => void = () => {}) {
 
 describe("CommandCenter", () => {
   it(
-    "shows a real error instead of invented statuses",
+    "shows a clear connection state without repeating the same error",
     () => {
       renderCenter();
-      const alert = screen.getByRole("alert");
-      expect(alert.textContent).toContain("Нет связи с ядром");
-      expect(alert.textContent).toContain("Electron");
+      expect(screen.getByText("IXI не подключена")).toBeTruthy();
+      expect(screen.queryByRole("alert")).toBeNull();
     },
     TEST_TIMEOUT,
   );
 
   it(
-    "keeps the scene: a thread and an input on one screen",
+    "keeps a helpful overview and an input on one screen",
     () => {
       renderCenter();
-      expect(screen.getByRole("log", { name: "Нить диалога" })).toBeTruthy();
+      expect(screen.getByRole("region", { name: "Сводка компьютера" })).toBeTruthy();
+      expect(screen.getByText("IXI пока не может отвечать")).toBeTruthy();
       expect(screen.getByLabelText("Команда IXI")).toBeTruthy();
       expect(screen.getByRole("complementary", { name: "Состояние" })).toBeTruthy();
+    },
+    TEST_TIMEOUT,
+  );
+
+  it(
+    "uses the IXI brand artwork for the assistant mark",
+    () => {
+      renderCenter();
+      expect(screen.getByRole("img", { name: "Логотип IXI" })).toBeTruthy();
     },
     TEST_TIMEOUT,
   );
@@ -94,10 +103,7 @@ describe("CommandCenter", () => {
     "does not invent counters when the core is absent",
     () => {
       renderCenter();
-      // Очередь без ядра — это «0 задач», а не «планировщик ничего не делает»:
-      // значение приходит из снимка, а при отсутствии снимка честно «—».
-      expect(screen.getByText("0 задач")).toBeTruthy();
-      expect(screen.getByText("планировщик свободен")).toBeTruthy();
+      expect(screen.getByText("Нет данных")).toBeTruthy();
     },
     TEST_TIMEOUT,
   );
@@ -107,7 +113,7 @@ describe("CommandCenter", () => {
     () => {
       const onNavigate = vi.fn();
       renderCenter(onNavigate);
-      fireEvent.click(screen.getByText("Модель"));
+      fireEvent.click(screen.getByText("Модель помощника"));
       expect(onNavigate).toHaveBeenCalledWith("models");
     },
     TEST_TIMEOUT,
@@ -118,7 +124,7 @@ describe("CommandCenter", () => {
     () => {
       const onNavigate = vi.fn();
       renderCenter(onNavigate);
-      fireEvent.click(screen.getByText("Интеграции"));
+      fireEvent.click(screen.getByText("Сервисы"));
       expect(onNavigate).toHaveBeenCalledWith("integrations");
     },
     TEST_TIMEOUT,

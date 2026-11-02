@@ -38,12 +38,17 @@
 // утверждение «здесь ошибки быть не может», а не обработка сбоя.
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
+pub mod clipboard_history;
+pub mod conversation_history;
 pub mod corrections;
 pub mod db;
 pub mod evaluation;
 pub mod evolution_query;
 pub mod experience;
+pub mod facts;
+pub mod feature_store;
 pub mod feedback;
+pub mod filesystem;
 pub mod journal;
 pub mod knowledge;
 pub mod learning;
@@ -53,6 +58,7 @@ pub mod search;
 pub mod short_term;
 pub mod stats;
 pub mod vector;
+pub mod wiki;
 
 pub use corrections::{
     AdaptiveRule, Correction, CorrectionStatus, RuleConflict, RuleTestOutcome, CLARIFY_MARKER,

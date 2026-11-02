@@ -1,4 +1,4 @@
-import { clockTime } from "../lib/format";
+import { clockTime, eventSourceLabel } from "../lib/format";
 import type { AppEvent } from "../lib/types";
 
 interface EventFeedProps {
@@ -17,7 +17,7 @@ export function EventFeed({ events, limit = 8, empty = "Событий пока 
         <li className={`event event--${event.level}`} key={event.id}>
           <span className="event__dot" aria-hidden="true" />
           <time className="event__time">{clockTime(event.timestampMs)}</time>
-          <span className="event__source">{event.source}</span>
+          <span className="event__source">{eventSourceLabel(event.source)}</span>
           <span className="event__message">{event.message}</span>
         </li>
       ))}

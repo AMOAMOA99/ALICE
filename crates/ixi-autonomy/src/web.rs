@@ -334,6 +334,94 @@ impl Browser {
             .collect())
     }
 
+    /// Открыть URL в видимом окне браузера.
+    ///
+    /// Отличие от [`Browser::open`] только в окне: тот же Chrome, но человек
+    /// его видит и может перехватить. Возвращает итоговый адрес и заголовок —
+    /// по ним и подтверждается переход, без OCR и без буфера обмена.
+    pub fn open_visible(&self, url: &str) -> Result<(String, String), WebError> {
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            return Err(WebError::Failed(
+                "разрешены только http/https (file:// и data: запрещены)".into(),
+            ));
+        }
+        let response = self.call(&serde_json::json!({
+            "cmd": "open",
+            "url": url,
+            "visible": true,
+        }))?;
+        Ok((
+            response
+                .get("url")
+                .and_then(Value::as_str)
+                .unwrap_or(url)
+                .to_string(),
+            response
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+        ))
+    }
+
+    /// Что сейчас открыто в браузере: адрес и заголовок.
+    pub fn state(&self) -> Result<(String, String), WebError> {
+        let response = self.call(&serde_json::json!({"cmd": "state"}))?;
+        Ok((
+            response
+                .get("url")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            response
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+        ))
+    }
+
+    /// Нажать на элемент по видимому тексту; возвращает новый адрес и заголовок.
+    ///
+    /// Модель не знает вёрстку страницы, а человек нажимает именно по тексту —
+    /// поэтому здесь текст, а не селектор.
+    pub fn click_text(&self, text: &str) -> Result<(String, String), WebError> {
+        if text.trim().is_empty() {
+            return Err(WebError::Failed("пустой текст для нажатия".into()));
+        }
+        let response = self.call(&serde_json::json!({
+            "cmd": "click_text",
+            "text": text,
+            "visible": true,
+        }))?;
+        Ok((
+            response
+                .get("url")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            response
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+        ))
+    }
+
+    /// Найти страницы по запросу в видимом окне: выдача остаётся на экране.
+    pub fn search_visible(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>, WebError> {
+        if query.trim().is_empty() {
+            return Err(WebError::Failed("пустой поисковый запрос".into()));
+        }
+        let response = self.call(&serde_json::json!({
+            "cmd": "search",
+            "query": query,
+            "limit": limit.clamp(1, 10),
+            "visible": true,
+        }))?;
+        parse_hits(&response)
+    }
+
     /// Найти страницы по запросу (DuckDuckGo, версия без JavaScript).
     ///
     /// Выдача приходит очищенной: редиректы поисковика раскрыты в настоящие
@@ -347,31 +435,36 @@ impl Browser {
             "query": query,
             "limit": limit.clamp(1, 10),
         }))?;
-        let results = response
-            .get("results")
-            .and_then(Value::as_array)
-            .ok_or_else(|| WebError::Failed("ответ без results".into()))?;
-        Ok(results
-            .iter()
-            .map(|hit| SearchHit {
-                title: hit
-                    .get("title")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string(),
-                url: hit
-                    .get("href")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string(),
-                snippet: hit
-                    .get("snippet")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string(),
-            })
-            .collect())
+        parse_hits(&response)
     }
+}
+
+/// Разобрать ответ воркера с находками.
+fn parse_hits(response: &Value) -> Result<Vec<SearchHit>, WebError> {
+    let results = response
+        .get("results")
+        .and_then(Value::as_array)
+        .ok_or_else(|| WebError::Failed("ответ без results".into()))?;
+    Ok(results
+        .iter()
+        .map(|hit| SearchHit {
+            title: hit
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            url: hit
+                .get("href")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            snippet: hit
+                .get("snippet")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+        })
+        .collect())
 }
 
 impl Default for Browser {

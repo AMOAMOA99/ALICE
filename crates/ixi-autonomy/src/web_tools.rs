@@ -24,7 +24,9 @@ use tokio_util::sync::CancellationToken;
 use ixi_core::result::OperationResult;
 use ixi_tasks::executor::ToolExecutor;
 use ixi_tasks::plan::RiskLevel;
-use ixi_tools::contract::{ContractedTool, InputSchema, ResourceNeeds, ToolContract};
+use ixi_tools::contract::{
+    ContractedTool, InputSchema, ResourceNeeds, ToolContract, TOOL_CONTRACT_VERSION,
+};
 use ixi_tools::parse_args;
 
 use crate::web::{Browser, SearchHit};
@@ -129,7 +131,7 @@ impl ContractedTool for WebReadTool {
     fn contract(&self) -> ToolContract {
         ToolContract {
             name: Self::NAME.to_string(),
-            version: 1,
+            version: TOOL_CONTRACT_VERSION,
             description: "прочитать страницу по ссылке http/https: адрес, заголовок и текст; \
                           ответ по странице должен называть источник"
                 .to_string(),
@@ -137,7 +139,12 @@ impl ContractedTool for WebReadTool {
             output_schema: "источник, заголовок и текст страницы (обрезанный, с пометкой)"
                 .to_string(),
             permissions: vec!["net.open".to_string()],
-            risk: RiskLevel::Medium,
+            // Чтение — не действие: страница не меняет систему. Политика прямо
+            // разрешает чтение из недоверенного контекста
+            // (`untrusted_source_may_still_read`), а `Medium` требовал
+            // подтверждения на каждый шаг — живой прогон 2026-11-01: после
+            // первой же выдачи поиска модель получала отказ за отказом.
+            risk: RiskLevel::Low,
             resources: ResourceNeeds { lightweight: false },
             timeout: READ_TIMEOUT,
             cancellable: true,
@@ -291,7 +298,7 @@ impl ContractedTool for WebSearchTool {
     fn contract(&self) -> ToolContract {
         ToolContract {
             name: Self::NAME.to_string(),
-            version: 1,
+            version: TOOL_CONTRACT_VERSION,
             description: "найти страницы по запросу: заголовок, адрес и выдержка каждой; \
                           для ответа по находке читайте страницу через web.read и называйте адрес"
                 .to_string(),
@@ -299,7 +306,9 @@ impl ContractedTool for WebSearchTool {
             output_schema: "нумерованный список находок или честное «ничего не найдено»"
                 .to_string(),
             permissions: vec!["net.open".to_string()],
-            risk: RiskLevel::Medium,
+            // Поиск — тоже чтение: выдача не меняет систему и не требует
+            // паузы на согласие (см. комментарий у `web.read`).
+            risk: RiskLevel::Low,
             resources: ResourceNeeds { lightweight: false },
             timeout: SEARCH_TIMEOUT,
             cancellable: true,

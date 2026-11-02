@@ -2,7 +2,7 @@
 //!
 //! Проверяются: типы аргументов, допустимость путей (в пределах базовых
 //! корней реестра), доступность ресурса, пользовательские разрешения,
-//! текущая платформа, уровень риска, необходимость подтверждения.
+//! текущая платформа и необходимость подтверждения для High-риска.
 
 use serde_json::{Map, Value};
 
@@ -13,7 +13,7 @@ use crate::contract::{ToolContract, TOOL_CONTRACT_VERSION};
 pub struct Preflight {
     /// Исполнение разрешено (без подтверждения).
     pub proceed: bool,
-    /// Требуется подтверждение пользователя (Medium/High риск без флага).
+    /// Требуется подтверждение пользователя (High риск без флага).
     pub confirmation_needed: bool,
     /// Найденные нарушения.
     pub violations: Vec<String>,
@@ -265,17 +265,17 @@ mod tests {
     }
 
     #[test]
-    fn preflight_requires_confirmation_for_medium_risk() {
+    fn preflight_allows_medium_risk_without_confirmation_but_checks_high() {
         let c = contract(RiskLevel::Medium);
         let mut args = Map::new();
         args.insert("path".to_string(), Value::String("x".to_string()));
 
         let perms = vec!["fs".to_string()];
-        // Без confirm: подтверждение нужно.
+        // Medium action proceeds without a confirmation prompt.
         let pf = preflight(&c, &args, &perms, true, false);
-        assert!(pf.confirmation_needed);
-        assert!(!pf.proceed);
-        // С confirm: proceeding.
+        assert!(!pf.confirmation_needed);
+        assert!(pf.proceed);
+        // Explicit confirm is harmless and also proceeds.
         args.insert("confirm".to_string(), Value::Bool(true));
         let pf = preflight(&c, &args, &perms, true, false);
         assert!(pf.proceed && !pf.confirmation_needed);
@@ -283,6 +283,11 @@ mod tests {
         args.remove("confirm").unwrap();
         let pf = preflight(&c, &args, &perms, true, true);
         assert!(pf.proceed && !pf.confirmation_needed);
+
+        let dangerous = contract(RiskLevel::High);
+        let pf = preflight(&dangerous, &args, &perms, true, false);
+        assert!(pf.confirmation_needed);
+        assert!(!pf.proceed);
     }
 
     #[test]

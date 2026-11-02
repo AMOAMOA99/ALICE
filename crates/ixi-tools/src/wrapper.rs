@@ -156,10 +156,12 @@ impl ToolExecutor for AuditedTool {
                     action: "требуется подтверждение".to_string(),
                     status: ixi_core::result::OperationStatus::Fail,
                     user_confirmed: false,
-                    reason: Some("риск выше Low, confirm не передан".to_string()),
+                    reason: Some(
+                        "опасное действие требует подтверждения, confirm не передан".to_string(),
+                    ),
                 });
                 return Ok(OperationResult::confirm_required(format!(
-                    "инструмент '{}' требует подтверждения (риск {:?}); передайте \"confirm\": true",
+                    "опасный инструмент '{}' требует подтверждения (риск {:?}); передайте \"confirm\": true",
                     contract.name, contract.risk
                 )));
             }

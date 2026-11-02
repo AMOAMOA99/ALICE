@@ -53,11 +53,11 @@ function Require([string]$Path, [string]$What) {
 
 if (-not $SkipBuild) {
     Say "собираю интерфейс (vite)"
-    & npm --prefix (Join-Path $Root "ui") run build
+    & npm.cmd --prefix (Join-Path $Root "ui") run build
     if ($LASTEXITCODE -ne 0) { throw "сборка интерфейса не удалась" }
 
     Say "собираю оболочку (tsc)"
-    & npm --prefix (Join-Path $Root "apps\electron") run build
+    & npm.cmd --prefix (Join-Path $Root "apps\electron") run build
     if ($LASTEXITCODE -ne 0) { throw "сборка оболочки не удалась" }
 
     Say "собираю ядро (cargo, профиль $CargoProfile)"
@@ -75,6 +75,13 @@ if (-not (Test-Path $CoreExe)) {
     $CoreExe = Join-Path $Root "target\debug\ixi-core-daemon.exe"
 }
 Require $CoreExe "ядро ixi-core-daemon"
+Require (Join-Path $Root "scripts\fetch_runtime.ps1") "скрипт загрузки компонентов"
+
+# Проверка перед очисткой dist: исключает упаковку не той архитектуры,
+# отсутствующих renderer/assets и пустой daemon.
+if ((Get-Item $CoreExe).Length -lt 1MB) { throw "daemon подозрительно мал: $CoreExe" }
+Require (Join-Path $Root "assets\ixi.ico") "иконка IXI"
+Require (Join-Path $Root "ui\dist\assets") "production assets renderer-а"
 
 if (Test-Path $Out) {
     Say "очищаю предыдущую сборку"
@@ -99,6 +106,12 @@ Say "копирую ядро"
 $CoreDir = Join-Path $Out "resources\core"
 New-Item -ItemType Directory -Force -Path $CoreDir | Out-Null
 Copy-Item -Force $CoreExe (Join-Path $CoreDir "ixi-core-daemon.exe")
+# The daemon resolves `scripts/fetch_runtime.ps1` relative to its own exe.
+# Install the loader at `resources/scripts` as well as the app-root copy
+# supplied by Inno Setup, so onboarding works from the packaged daemon.
+$CoreScripts = Join-Path $Out "resources\scripts"
+New-Item -ItemType Directory -Force -Path $CoreScripts | Out-Null
+Copy-Item -Force (Join-Path $Root "scripts\fetch_runtime.ps1") $CoreScripts
 
 Say "копирую интерфейс и значок"
 New-Item -ItemType Directory -Force -Path (Join-Path $Out "ui") | Out-Null
@@ -117,8 +130,14 @@ if ($Smoke) {
     $savedRunAsNode = $env:ELECTRON_RUN_AS_NODE
     $savedNodeOptions = $env:NODE_OPTIONS
     $savedDataDir = $env:IXI_DATA_DIR
+    $savedLocalAppData = $env:LOCALAPPDATA
     $env:ELECTRON_RUN_AS_NODE = $null
     $env:NODE_OPTIONS = $null
+    if ($DataDir) {
+        # Изолировать secure DB, runtime и конфиг smoke от профиля разработчика.
+        $env:LOCALAPPDATA = $DataDir
+        New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
+    }
     if ($DataDir) {
         $env:IXI_DATA_DIR = $DataDir
         Say "каталог данных для прогона: $DataDir"
@@ -145,6 +164,7 @@ if ($Smoke) {
         $code = $process.ExitCode
 
         $line = ($stdout -split "`r?`n" | Where-Object { $_.Trim().StartsWith("{") } | Select-Object -Last 1)
+        $data = $null
         if ($line) {
             $data = $line | ConvertFrom-Json
             $pages = @($data.extra.walk.pages).Count
@@ -158,11 +178,18 @@ if ($Smoke) {
         if ($code -ne 0) {
             throw "дымовой прогон не прошёл: код выхода $code"
         }
+        if (-not $data -or $data.smoke -ne "ok") {
+            throw "дымовой прогон завершился с кодом 0 без JSON smoke=ok"
+        }
+        if (@($data.extra.walk.failures).Count -ne 0) {
+            throw "в обходе интерфейса есть ошибки; см. отчёт smoke"
+        }
         Say "дымовой прогон пройден"
     }
     finally {
         $env:ELECTRON_RUN_AS_NODE = $savedRunAsNode
         $env:NODE_OPTIONS = $savedNodeOptions
         $env:IXI_DATA_DIR = $savedDataDir
+        $env:LOCALAPPDATA = $savedLocalAppData
     }
 }

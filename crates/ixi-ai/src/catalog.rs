@@ -127,7 +127,7 @@ impl ModelSpec {
 ///
 /// Модель объявлена диалоговой и без reasoning: в голосе размышление — это
 /// секунды молчания перед ответом, а на вопрос вслух отвечать нужно сразу.
-pub const VOICE_MODEL_ID: &str = "qwen3-4b-instruct-2507-q4";
+pub const VOICE_MODEL_ID: &str = "qwen3-4b-abliterated-q4";
 
 /// Тяжёлая модель для передачи (handoff): сложный запрос гасит резидента и
 /// поднимает эту, после ответа обычный запрос возвращает профильную.
@@ -150,10 +150,10 @@ pub const HEAVY_MODEL_ID: &str = "qwen3.8-27b-ud-q2-xl";
 pub fn builtin_catalog() -> Vec<ModelSpec> {
     vec![
         ModelSpec {
-            id: "qwen2.5-0.5b-instruct-q4",
-            file: "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+            id: "qwen2.5-0.5b-abliterated-q4",
+            file: "Qwen2.5-0.5B-Instruct-abliterated.Q4_K_M.gguf",
             parameters_b: 0.5,
-            quantization: "Q4_K_M",
+            quantization: "Q4_K_M abliterated",
             ram_bytes: 700 * 1024 * 1024,
             vram_bytes: 600 * 1024 * 1024,
             context: 4096,
@@ -167,10 +167,10 @@ pub fn builtin_catalog() -> Vec<ModelSpec> {
             role: ModelRole::Dialogue,
         },
         ModelSpec {
-            id: "qwen2.5-1.5b-instruct-q4",
-            file: "qwen2.5-1.5b-instruct-q4_k_m.gguf",
+            id: "qwen2.5-1.5b-abliterated-q4",
+            file: "Qwen2.5-1.5B-Instruct-abliterated.Q4_K_M.gguf",
             parameters_b: 1.5,
-            quantization: "Q4_K_M",
+            quantization: "Q4_K_M abliterated",
             ram_bytes: 1536 * 1024 * 1024,
             vram_bytes: 1400 * 1024 * 1024,
             context: 8192,
@@ -184,10 +184,10 @@ pub fn builtin_catalog() -> Vec<ModelSpec> {
             role: ModelRole::Dialogue,
         },
         ModelSpec {
-            id: "qwen2.5-3b-instruct-q4",
-            file: "qwen2.5-3b-instruct-q4_k_m.gguf",
+            id: "qwen2.5-3b-abliterated-q4",
+            file: "Qwen2.5-3B-Instruct-abliterated.Q4_K_M.gguf",
             parameters_b: 3.0,
-            quantization: "Q4_K_M",
+            quantization: "Q4_K_M abliterated",
             ram_bytes: 2560 * 1024 * 1024,
             vram_bytes: 2400 * 1024 * 1024,
             context: 8192,
@@ -201,10 +201,10 @@ pub fn builtin_catalog() -> Vec<ModelSpec> {
             role: ModelRole::Dialogue,
         },
         ModelSpec {
-            id: "qwen3-1.7b-instruct-q4",
-            file: "Qwen3-1.7B-Q4_K_M.gguf",
+            id: "qwen3-1.7b-abliterated-q4",
+            file: "Qwen3-1.7B-abliterated.Q4_K_M.gguf",
             parameters_b: 1.7,
-            quantization: "Q4_K_M",
+            quantization: "Q4_K_M abliterated",
             ram_bytes: 1740 * 1024 * 1024,
             vram_bytes: 1600 * 1024 * 1024,
             context: 32768,
@@ -218,10 +218,10 @@ pub fn builtin_catalog() -> Vec<ModelSpec> {
             role: ModelRole::Dialogue,
         },
         ModelSpec {
-            id: "qwen3-4b-instruct-2507-q4",
-            file: "qwen3-4b-instruct-2507-q4_k_m.gguf",
+            id: "qwen3-4b-abliterated-q4",
+            file: "huihui-ai.Qwen3-4B-abliterated.Q4_K_M.gguf",
             parameters_b: 4.0,
-            quantization: "Q4_K_M",
+            quantization: "Q4_K_M abliterated",
             ram_bytes: 3484 * 1024 * 1024,
             vram_bytes: 3072 * 1024 * 1024,
             context: 32768,
@@ -234,16 +234,11 @@ pub fn builtin_catalog() -> Vec<ModelSpec> {
             reasoning: false,
             role: ModelRole::Dialogue,
         },
-        // Qwen3-8B Q4_K_M (4,68 ГБ) замерена 2026-10-24 на RTX 3060:
-        // TTFT p50 2868 мс, полный ответ 3168 мс — в 3,3 раза медленнее 4B
-        // (963 мс). Для голосового диалога это регресс, поэтому в каталог она
-        // не входит: 4B остаётся выбором по умолчанию, а веса 8B лежат для
-        // будущих экспериментов (`scripts/fetch_model.ps1 -Model qwen3-8b`).
         ModelSpec {
-            id: "qwen2.5-7b-instruct-q4",
-            file: "qwen2.5-7b-instruct-q4_k_m.gguf",
+            id: "qwen2.5-7b-abliterated-q4",
+            file: "Qwen2.5-7B-Instruct-abliterated.Q4_K_M.gguf",
             parameters_b: 7.0,
-            quantization: "Q4_K_M",
+            quantization: "Q4_K_M abliterated",
             ram_bytes: 5632 * 1024 * 1024,
             vram_bytes: 5120 * 1024 * 1024,
             context: 8192,
@@ -256,15 +251,15 @@ pub fn builtin_catalog() -> Vec<ModelSpec> {
             reasoning: false,
             role: ModelRole::Dialogue,
         },
-        // Qwen3.5-9B (Apache-2.0) — целевая модель поколения 3.5.
+        // Qwen3.5-9B abliterated (Apache-2.0) — целевая модель поколения 3.5.
         // Особенность: reasoning-режим включён по умолчанию и в диалоге даёт
         // длинные паузы, поэтому для голоса используется `thinking: false`
         // (см. `ixi_ai::thinking::disable_thinking`).
         ModelSpec {
-            id: "qwen3.5-9b-instruct-q4",
-            file: "Qwen3.5-9B-Q4_K_M.gguf",
+            id: "qwen3.5-9b-abliterated-q4",
+            file: "Huihui-Qwen3.5-9B-abliterated.Q4_K_M.gguf",
             parameters_b: 9.0,
-            quantization: "Q4_K_M",
+            quantization: "Q4_K_M abliterated",
             ram_bytes: 6400 * 1024 * 1024,
             // Файл 5,29 ГиБ + KV-кэш 4k контекста во Flash Attention + запас
             // под вычисления: 6,2 ГиБ. Помещается в 12 ГиБ вместе с TTS
@@ -317,15 +312,15 @@ pub fn builtin_catalog() -> Vec<ModelSpec> {
             reasoning: true,
             role: ModelRole::Handoff,
         },
-        // Qwen3.5-4B — draft-модель для speculative decoding основной 9B.
+        // Qwen3.5-4B abliterated — draft-модель для speculative decoding основной 9B.
         // В диалог не включается: она нужна как «предсказатель» токенов,
         // который 9B проверяет пачками. Словарь общий с 9B (проверяется
         // по метаданным GGUF при запуске — см. `local::draft_model_for`).
         ModelSpec {
-            id: "qwen3.5-4b-instruct-q4",
-            file: "Qwen3.5-4B-Q4_K_M.gguf",
+            id: "qwen3.5-4b-abliterated-q4",
+            file: "Huihui-Qwen3.5-4B-abliterated.Q4_K_M.gguf",
             parameters_b: 4.0,
-            quantization: "Q4_K_M",
+            quantization: "Q4_K_M abliterated",
             ram_bytes: 3200 * 1024 * 1024,
             vram_bytes: 2900 * 1024 * 1024,
             context: 32768,
@@ -367,7 +362,7 @@ mod tests {
 
     #[test]
     fn rationale_mentions_every_spec_criterion() {
-        let model = find("qwen2.5-1.5b-instruct-q4").expect("модель");
+        let model = find("qwen2.5-1.5b-abliterated-q4").expect("модель");
         let rationale = model.rationale();
         for expected in [
             "русский",
@@ -387,11 +382,11 @@ mod tests {
 
     #[test]
     fn fit_respects_vram_and_ram_with_headroom() {
-        let model = find("qwen2.5-1.5b-instruct-q4").expect("модель");
+        let model = find("qwen2.5-1.5b-abliterated-q4").expect("модель");
         assert!(model.fits(Some(12 * 1024 * 1024 * 1024), 32 * 1024 * 1024 * 1024));
         assert!(model.fits(None, 32 * 1024 * 1024 * 1024));
         assert!(!model.fits(Some(512 * 1024 * 1024), 1024 * 1024 * 1024));
-        let large = find("qwen2.5-7b-instruct-q4").expect("модель");
+        let large = find("qwen2.5-7b-abliterated-q4").expect("модель");
         assert!(!large.fits(Some(4 * 1024 * 1024 * 1024), 4 * 1024 * 1024 * 1024));
     }
 

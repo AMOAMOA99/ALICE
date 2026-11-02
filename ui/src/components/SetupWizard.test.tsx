@@ -44,21 +44,21 @@ const fresh: OnboardingState = {
         id: "Eco",
         title: "Экономный",
         summary: "одна тяжёлая задача",
-        model: "qwen2.5-1.5b-instruct-q4",
+        model: "qwen2.5-1.5b-abliterated-q4",
         note: null,
       },
       {
         id: "Balanced",
         title: "Обычный",
         summary: "до двух тяжёлых задач",
-        model: "qwen3.5-9b-instruct-q4",
+        model: "qwen3.5-9b-abliterated-q4",
         note: null,
       },
       {
         id: "Performance",
         title: "Быстрый",
         summary: "до четырёх тяжёлых задач",
-        model: "qwen3.5-9b-instruct-q4",
+        model: "qwen3.5-9b-abliterated-q4",
         note: null,
       },
     ],
@@ -66,18 +66,18 @@ const fresh: OnboardingState = {
   models: {
     engine: false,
     dialogue: {
-      id: "qwen3.5-9b-instruct-q4",
+      id: "qwen3.5-9b-abliterated-q4",
       name: "Qwen3.5 9B",
       installed: false,
       sizeMib: 6400,
-      installer: "qwen3.5-9b",
+      installer: "qwen3.5-9b-abliterated",
     },
     voice: {
-      id: "qwen3-4b-instruct-2507-q4",
+      id: "qwen3-4b-abliterated-q4",
       name: "Qwen3 4B",
       installed: false,
       sizeMib: 3484,
-      installer: "qwen3-4b",
+      installer: "qwen3-4b-abliterated",
     },
     needMib: 9884,
     diskEnough: true,
@@ -94,8 +94,8 @@ const downloading: OnboardingState = {
   ...fresh,
   download: {
     state: "running",
-    stage: "Модель qwen3.5-9b",
-    file: "Qwen3.5-9B-Q4_K_M.gguf",
+    stage: "Модель qwen3.5-9b-abliterated",
+    file: "Huihui-Qwen3.5-9B-abliterated.Q4_K_M.gguf",
     downloaded: 1024 * 1024 * 1024,
     total: 4 * 1024 * 1024 * 1024,
     percent: 25,
@@ -152,7 +152,7 @@ describe("SetupWizard — мастер первого запуска", () => {
       });
       // Основание рекомендации видно: выбор без причины — это гадание.
       expect(screen.getByText(/Рекомендуем «Быстрый»/)).toBeTruthy();
-      expect(screen.getByText(/Qwen3\.5 9B/)).toBeTruthy();
+      expect(screen.getByText("Диалог · Qwen3.5 9B")).toBeTruthy();
       expect(screen.getAllByText(/не установлена/).length).toBe(2);
       // Место на диске проверяется до того, как человек начнёт качать.
       expect(screen.getByText(/свободно 120\.0 ГиБ/)).toBeTruthy();
@@ -188,7 +188,7 @@ describe("SetupWizard — мастер первого запуска", () => {
     async () => {
       mocks.onboarding.mockResolvedValue(fresh);
       mocks.onboardingModels.mockResolvedValue({
-        id: "qwen3.5-9b-instruct-q4",
+        id: "qwen3.5-9b-abliterated-q4",
         note: "Загрузка запущена: Qwen3.5 9B и модель голоса.",
       });
       render(<SetupWizard />);
@@ -197,7 +197,7 @@ describe("SetupWizard — мастер первого запуска", () => {
       fireEvent.click(button);
 
       await waitFor(() => {
-        expect(mocks.onboardingModels).toHaveBeenCalledWith("qwen3.5-9b-instruct-q4");
+        expect(mocks.onboardingModels).toHaveBeenCalledWith("qwen3.5-9b-abliterated-q4");
       });
       await waitFor(() => {
         expect(screen.getByText(/Загрузка запущена/)).toBeTruthy();
@@ -213,7 +213,9 @@ describe("SetupWizard — мастер первого запуска", () => {
       render(<SetupWizard />);
 
       await waitFor(() => {
-        expect(screen.getByText(/Модель qwen3\.5-9b: 1\.0 ГиБ из 4\.0 ГиБ/)).toBeTruthy();
+        expect(
+          screen.getByText(/Модель qwen3\.5-9b-abliterated: 1\.0 ГиБ из 4\.0 ГиБ/),
+        ).toBeTruthy();
       });
       // Число и полоса говорят одно и то же: полоса без числа не отвечает
       // на вопрос «сколько ещё ждать».

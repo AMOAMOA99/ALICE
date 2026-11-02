@@ -54,7 +54,7 @@ const state: SystemState = {
     availableMib: 7688,
     holders: [
       {
-        owner: "llm:qwen3-4b-instruct-2507-q4",
+        owner: "llm:qwen3-4b-abliterated-q4",
         priority: "interactive",
         state: "loaded",
         mib: 3000,

@@ -17,7 +17,7 @@ use std::time::Duration;
 use rusqlite::{Connection, OptionalExtension};
 
 /// Текущая версия схемы (последняя применённая миграция).
-pub const SCHEMA_VERSION: i64 = 11;
+pub const SCHEMA_VERSION: i64 = 43;
 
 /// Сколько резервных копий хранится (старые вытесняются).
 pub const MAX_BACKUPS: usize = 5;
@@ -41,12 +41,41 @@ pub type QuestRow = (String, String, String, String, String, u64);
 /// запись из второго процесса (desktop + CLI) выглядит как отказ базы.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// Сколько раз пытаться открыть базу **на запись**.
+///
+/// `Connection::open` просит доступ на чтение и запись, но если файл на это
+/// мгновение занят чужим обработчиком, SQLite молча откатывается на «только
+/// чтение» и открытие выглядит успешным. Первая же запись тогда возвращает
+/// `attempt to write a readonly database` — человек видит непонятный отказ
+/// на ровном месте. Проверка `is_readonly` ловит это сразу и повторяет
+/// открытие: чужая блокировка (антивирус, индексатор, затухающий чекпойнт
+/// WAL) живёт десятки миллисекунд.
+const WRITE_OPEN_ATTEMPTS: u32 = 20;
+
+/// Пауза между попытками открыть базу на запись.
+const WRITE_OPEN_PAUSE: Duration = Duration::from_millis(25);
+
 /// Сериализует перенос открытой базы в зашифрованную.
 ///
 /// Команды ядра открывают базу параллельно. Без замка два первых запроса
 /// одновременно увидят открытый файл и станут переносить его в два временных
 /// файла; второй `rename` проиграет и вернёт ошибку на ровном месте.
 static MIGRATION_LOCK: Mutex<()> = Mutex::new(());
+
+/// Сериализует первое открытие базы: копию перед миграциями и сами миграции.
+///
+/// Команды ядра открывают базу параллельно, каждая — своим соединением.
+/// Без замка два первых запроса одновременно видят «миграций нет», применяют
+/// их дважды, а третий успевает увидеть таблицу `schema_migrations` уже
+/// созданной и снимает копию **недомигрированной** базы. Наблюдались оба
+/// следствия: копии в 0 байт в `memory.sqlite.backups` и отказ
+/// «attempt to write a readonly database» на первой же записи.
+///
+/// Замок отдельный от [`MIGRATION_LOCK`]: тот держится снаружи, пока база
+/// переносится в зашифрованную, и повторный захват того же замка здесь
+/// завис бы навсегда. Порядок всегда один — сначала `MIGRATION_LOCK`,
+/// затем этот.
+static INIT_LOCK: Mutex<()> = Mutex::new(());
 
 /// Ошибка работы с базой памяти.
 #[derive(Debug, thiserror::Error)]
@@ -547,6 +576,607 @@ CREATE INDEX IF NOT EXISTS feedback_verdict
     ON feedback(verdict, at_ms DESC);
 "#,
         },
+        Migration {
+            version: 12,
+            sql: r#"
+-- Граф фактов личной памяти (GraphRAG-lite). Отдельно от графа навыков и
+-- тем: субъект/предикат/объект и источник факта — разные данные и не должны
+-- смешиваться с отношениями «инструмент использовался после инструмента».
+CREATE TABLE IF NOT EXISTS fact_entities (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    name          TEXT NOT NULL,
+    normalized    TEXT NOT NULL,
+    kind          TEXT NOT NULL DEFAULT 'other',
+    aliases       TEXT NOT NULL DEFAULT '[]',
+    created_ms    INTEGER NOT NULL,
+    last_seen_ms  INTEGER NOT NULL,
+    UNIQUE(normalized, kind)
+);
+
+CREATE INDEX IF NOT EXISTS fact_entities_normalized
+    ON fact_entities(normalized);
+
+CREATE TABLE IF NOT EXISTS fact_relations (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    subject_id      INTEGER NOT NULL REFERENCES fact_entities(id) ON DELETE CASCADE,
+    predicate       TEXT NOT NULL,
+    object_id       INTEGER REFERENCES fact_entities(id) ON DELETE CASCADE,
+    object_value    TEXT,
+    source_entry_id INTEGER,
+    source_domain   TEXT NOT NULL DEFAULT '',
+    source_key      TEXT NOT NULL DEFAULT '',
+    provenance      TEXT NOT NULL DEFAULT 'user',
+    confidence      REAL NOT NULL DEFAULT 1.0 CHECK(confidence >= 0.0 AND confidence <= 1.0),
+    created_ms      INTEGER NOT NULL,
+    CHECK ((object_id IS NOT NULL AND object_value IS NULL) OR
+           (object_id IS NULL AND object_value IS NOT NULL))
+);
+
+CREATE INDEX IF NOT EXISTS fact_relations_subject_predicate
+    ON fact_relations(subject_id, predicate, created_ms DESC);
+CREATE INDEX IF NOT EXISTS fact_relations_object_predicate
+    ON fact_relations(object_id, predicate);
+CREATE INDEX IF NOT EXISTS fact_relations_source
+    ON fact_relations(source_entry_id);
+
+CREATE TABLE IF NOT EXISTS fact_mentions (
+    entity_id       INTEGER NOT NULL REFERENCES fact_entities(id) ON DELETE CASCADE,
+    source_entry_id INTEGER NOT NULL,
+    source_domain   TEXT NOT NULL,
+    PRIMARY KEY(entity_id, source_entry_id, source_domain)
+);
+
+-- Удаление исходной записи отзывается и на её извлечённых утверждениях.
+-- Общие сущности остаются: удаляются только отношения и упоминания источника.
+CREATE TRIGGER IF NOT EXISTS memory_entry_forget_fact_sources
+AFTER DELETE ON memory_entries
+BEGIN
+    DELETE FROM fact_relations WHERE source_entry_id = OLD.id;
+    DELETE FROM fact_mentions WHERE source_entry_id = OLD.id;
+END;
+"#,
+        },
+        Migration {
+            version: 13,
+            sql: r#"
+-- Поиск истории диалогов и команд. История индексируется отдельно от фактов,
+-- чтобы FTS-поиск по воспоминаниям не смешивал разные контексты и retention.
+CREATE TABLE IF NOT EXISTS conversation_history (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind         TEXT NOT NULL,
+    content      TEXT NOT NULL,
+    source       TEXT NOT NULL,
+    at_ms        INTEGER NOT NULL,
+    correlation_id TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS conversation_history_settings (
+    singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+    enabled   INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0, 1))
+);
+
+CREATE INDEX IF NOT EXISTS conversation_history_at
+    ON conversation_history(at_ms DESC);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS conversation_history_fts USING fts5(
+    content, source, content='conversation_history', content_rowid='id'
+);
+
+CREATE TRIGGER IF NOT EXISTS conversation_history_ai AFTER INSERT ON conversation_history BEGIN
+    INSERT INTO conversation_history_fts(rowid, content, source)
+    VALUES (new.id, new.content, new.source);
+END;
+
+CREATE TRIGGER IF NOT EXISTS conversation_history_ad AFTER DELETE ON conversation_history BEGIN
+    INSERT INTO conversation_history_fts(conversation_history_fts, rowid, content, source)
+    VALUES ('delete', old.id, old.content, old.source);
+END;
+
+CREATE TRIGGER IF NOT EXISTS conversation_history_au AFTER UPDATE ON conversation_history BEGIN
+    INSERT INTO conversation_history_fts(conversation_history_fts, rowid, content, source)
+    VALUES ('delete', old.id, old.content, old.source);
+    INSERT INTO conversation_history_fts(rowid, content, source)
+    VALUES (new.id, new.content, new.source);
+END;
+"#,
+        },
+        Migration {
+            version: 14,
+            sql: r#"
+-- История буфера обмена выключена по умолчанию. Текст хранится только в
+-- зашифрованной memory DB; исключённые приложения управляются пользователем.
+CREATE TABLE IF NOT EXISTS clipboard_history_settings (
+    singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+    enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0, 1)),
+    retention_days INTEGER NOT NULL DEFAULT 7 CHECK(retention_days BETWEEN 1 AND 90),
+    max_items INTEGER NOT NULL DEFAULT 500 CHECK(max_items BETWEEN 10 AND 5000)
+);
+
+CREATE TABLE IF NOT EXISTS clipboard_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    content TEXT NOT NULL,
+    content_hash TEXT NOT NULL UNIQUE,
+    pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0, 1)),
+    captured_ms INTEGER NOT NULL,
+    source_app TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS clipboard_history_captured
+    ON clipboard_history(captured_ms DESC);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS clipboard_history_fts USING fts5(
+    content, source_app, content='clipboard_history', content_rowid='id'
+);
+
+CREATE TRIGGER IF NOT EXISTS clipboard_history_ai AFTER INSERT ON clipboard_history BEGIN
+    INSERT INTO clipboard_history_fts(rowid, content, source_app)
+    VALUES (new.id, new.content, new.source_app);
+END;
+CREATE TRIGGER IF NOT EXISTS clipboard_history_ad AFTER DELETE ON clipboard_history BEGIN
+    INSERT INTO clipboard_history_fts(clipboard_history_fts, rowid, content, source_app)
+    VALUES ('delete', old.id, old.content, old.source_app);
+END;
+CREATE TRIGGER IF NOT EXISTS clipboard_history_au AFTER UPDATE ON clipboard_history BEGIN
+    INSERT INTO clipboard_history_fts(clipboard_history_fts, rowid, content, source_app)
+    VALUES ('delete', old.id, old.content, old.source_app);
+    INSERT INTO clipboard_history_fts(rowid, content, source_app)
+    VALUES (new.id, new.content, new.source_app);
+END;
+"#,
+        },
+        Migration {
+            version: 15,
+            sql: r#"
+CREATE TABLE IF NOT EXISTS scheduled_jobs (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    specification TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0, 1)),
+    next_run_ms INTEGER,
+    last_run_ms INTEGER,
+    missed_policy TEXT NOT NULL DEFAULT 'skip',
+    created_ms INTEGER NOT NULL,
+    updated_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS scheduled_jobs_next_run
+    ON scheduled_jobs(enabled, next_run_ms);
+"#,
+        },
+        Migration {
+            version: 16,
+            sql: r#"
+CREATE TABLE IF NOT EXISTS user_macros (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    steps_json TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0, 1)),
+    version INTEGER NOT NULL DEFAULT 1,
+    created_ms INTEGER NOT NULL,
+    updated_ms INTEGER NOT NULL
+);
+"#,
+        },
+        Migration {
+            version: 17,
+            sql: r#"
+CREATE TABLE IF NOT EXISTS prompt_eval_runs (
+    id TEXT PRIMARY KEY,
+    dataset_id TEXT NOT NULL,
+    candidate_a TEXT NOT NULL,
+    candidate_b TEXT NOT NULL,
+    metrics_json TEXT NOT NULL,
+    seed INTEGER NOT NULL,
+    created_ms INTEGER NOT NULL
+);
+"#,
+        },
+        Migration {
+            version: 18,
+            sql: r#"
+CREATE TABLE IF NOT EXISTS clipboard_exclusions (
+    executable TEXT PRIMARY KEY,
+    added_ms INTEGER NOT NULL
+);
+"#,
+        },
+        Migration {
+            version: 19,
+            sql: r#"
+CREATE TABLE IF NOT EXISTS filesystem_roots (
+    path TEXT PRIMARY KEY,
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0, 1)),
+    added_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS filesystem_index (
+    path TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    extension TEXT NOT NULL DEFAULT '',
+    size_bytes INTEGER NOT NULL DEFAULT 0,
+    modified_ms INTEGER NOT NULL DEFAULT 0,
+    indexed_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS filesystem_index_extension_modified
+    ON filesystem_index(extension, modified_ms DESC);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS filesystem_index_fts USING fts5(
+    name, path, content='filesystem_index', content_rowid='rowid'
+);
+CREATE TRIGGER IF NOT EXISTS filesystem_index_ai AFTER INSERT ON filesystem_index BEGIN
+    INSERT INTO filesystem_index_fts(rowid, name, path) VALUES (new.rowid, new.name, new.path);
+END;
+CREATE TRIGGER IF NOT EXISTS filesystem_index_ad AFTER DELETE ON filesystem_index BEGIN
+    INSERT INTO filesystem_index_fts(filesystem_index_fts, rowid, name, path)
+    VALUES ('delete', old.rowid, old.name, old.path);
+END;
+CREATE TRIGGER IF NOT EXISTS filesystem_index_au AFTER UPDATE ON filesystem_index BEGIN
+    INSERT INTO filesystem_index_fts(filesystem_index_fts, rowid, name, path)
+    VALUES ('delete', old.rowid, old.name, old.path);
+    INSERT INTO filesystem_index_fts(rowid, name, path) VALUES (new.rowid, new.name, new.path);
+END;
+"#,
+        },
+        Migration {
+            version: 20,
+            sql: r#"
+CREATE TABLE IF NOT EXISTS power_schedule (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    action TEXT NOT NULL,
+    at_ms INTEGER NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0, 1)),
+    created_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS power_schedule_due ON power_schedule(enabled, at_ms);
+"#,
+        },
+        Migration {
+            version: 21,
+            sql: r#"
+CREATE TABLE IF NOT EXISTS filesystem_previews (
+    token TEXT PRIMARY KEY,
+    source_root TEXT NOT NULL,
+    target_root TEXT NOT NULL,
+    files_json TEXT NOT NULL,
+    expires_ms INTEGER NOT NULL,
+    committed INTEGER NOT NULL DEFAULT 0 CHECK(committed IN (0, 1)),
+    created_ms INTEGER NOT NULL
+);
+"#,
+        },
+        Migration {
+            version: 22,
+            sql: r#"
+CREATE TABLE IF NOT EXISTS window_layouts (
+    name TEXT PRIMARY KEY,
+    layout_json TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0, 1)),
+    updated_ms INTEGER NOT NULL
+);
+"#,
+        },
+        Migration {
+            version: 23,
+            sql: r#"
+CREATE TABLE IF NOT EXISTS macro_execution_history (
+    run_id TEXT PRIMARY KEY,
+    macro_id TEXT NOT NULL,
+    started_ms INTEGER NOT NULL,
+    completed_ms INTEGER,
+    status TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT ''
+);
+"#,
+        },
+        Migration {
+            version: 24,
+            sql: r#"
+CREATE TABLE IF NOT EXISTS mobile_pairings (
+    id TEXT PRIMARY KEY,
+    public_key TEXT NOT NULL,
+    label TEXT NOT NULL,
+    created_ms INTEGER NOT NULL,
+    last_seen_ms INTEGER,
+    revoked INTEGER NOT NULL DEFAULT 0 CHECK(revoked IN (0, 1))
+);
+CREATE TABLE IF NOT EXISTS mobile_pairing_settings (
+    singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+    enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0, 1)),
+    port INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS integration_credentials (
+    id TEXT PRIMARY KEY,
+    provider TEXT NOT NULL,
+    username TEXT NOT NULL,
+    secret_dpapi BLOB NOT NULL,
+    added_ms INTEGER NOT NULL,
+    UNIQUE(provider, username)
+);
+"#,
+        },
+        Migration {
+            version: 25,
+            sql: r#"
+CREATE TABLE IF NOT EXISTS smart_home_devices (
+    id TEXT PRIMARY KEY,
+    label TEXT NOT NULL,
+    capabilities_json TEXT NOT NULL,
+    allowed INTEGER NOT NULL DEFAULT 0 CHECK(allowed IN (0, 1)),
+    added_ms INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS media_library (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    uri TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    added_ms INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS mail_drafts (
+    id TEXT PRIMARY KEY,
+    message_id TEXT NOT NULL,
+    body TEXT NOT NULL,
+    created_ms INTEGER NOT NULL,
+    edited_ms INTEGER NOT NULL
+);
+"#,
+        },
+        Migration {
+            version: 26,
+            sql: r#"
+CREATE TABLE IF NOT EXISTS external_integrations (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    endpoint TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0, 1)),
+    config_json TEXT NOT NULL DEFAULT '{}',
+    created_ms INTEGER NOT NULL,
+    updated_ms INTEGER NOT NULL
+);
+"#,
+        },
+        Migration {
+            version: 27,
+            sql: r#"
+CREATE TABLE IF NOT EXISTS integration_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    integration_id TEXT NOT NULL,
+    remote_id TEXT NOT NULL DEFAULT '',
+    payload_json TEXT NOT NULL,
+    received_ms INTEGER NOT NULL,
+    UNIQUE(integration_id, remote_id)
+);
+"#,
+        },
+        Migration {
+            version: 28,
+            sql: r#"
+CREATE TABLE IF NOT EXISTS task_dag_runs (
+    id TEXT PRIMARY KEY,
+    request TEXT NOT NULL,
+    dag_json TEXT NOT NULL,
+    status TEXT NOT NULL,
+    created_ms INTEGER NOT NULL,
+    updated_ms INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS task_dag_nodes (
+    run_id TEXT NOT NULL REFERENCES task_dag_runs(id) ON DELETE CASCADE,
+    node_id TEXT NOT NULL,
+    dependencies_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'pending',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    result_json TEXT,
+    PRIMARY KEY(run_id, node_id)
+);
+"#,
+        },
+        Migration {
+            version: 29,
+            sql: r#"
+CREATE TABLE IF NOT EXISTS plan_critiques (
+    id TEXT PRIMARY KEY,
+    chain_id TEXT NOT NULL,
+    plan_hash TEXT NOT NULL,
+    verdict TEXT NOT NULL,
+    issues_json TEXT NOT NULL,
+    model_id TEXT NOT NULL DEFAULT '',
+    created_ms INTEGER NOT NULL
+);
+"#,
+        },
+        Migration {
+            version: 30,
+            sql: r#"
+CREATE TABLE IF NOT EXISTS learning_ab_runs (
+    id TEXT PRIMARY KEY,
+    dataset_id TEXT NOT NULL,
+    candidate_a TEXT NOT NULL,
+    candidate_b TEXT NOT NULL,
+    seed INTEGER NOT NULL,
+    results_json TEXT NOT NULL,
+    created_ms INTEGER NOT NULL
+);
+"#,
+        },
+        Migration {
+            version: 31,
+            sql: r#"
+CREATE TABLE IF NOT EXISTS fact_entity_aliases (
+    entity_id INTEGER NOT NULL REFERENCES fact_entities(id) ON DELETE CASCADE,
+    normalized_alias TEXT NOT NULL,
+    alias TEXT NOT NULL,
+    PRIMARY KEY(entity_id, normalized_alias)
+);
+CREATE INDEX IF NOT EXISTS fact_entity_alias_lookup ON fact_entity_aliases(normalized_alias);
+"#,
+        },
+        Migration {
+            version: 32,
+            sql: r#"
+CREATE TABLE IF NOT EXISTS clipboard_auto_capture_settings (
+    singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+    enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0, 1)),
+    poll_ms INTEGER NOT NULL DEFAULT 1500 CHECK(poll_ms BETWEEN 500 AND 10000)
+);
+"#,
+        },
+        Migration {
+            version: 33,
+            sql: r#"
+CREATE TABLE IF NOT EXISTS integration_outbox (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    integration_id TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    created_ms INTEGER NOT NULL,
+    sent_ms INTEGER
+);
+"#,
+        },
+        Migration {
+            version: 34,
+            sql: r#"
+CREATE TABLE IF NOT EXISTS scheduled_job_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id TEXT NOT NULL REFERENCES scheduled_jobs(id) ON DELETE CASCADE,
+    scheduled_ms INTEGER NOT NULL,
+    started_ms INTEGER,
+    completed_ms INTEGER,
+    status TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS scheduled_job_runs_job ON scheduled_job_runs(job_id, scheduled_ms DESC);
+"#,
+        },
+        Migration {
+            version: 35,
+            sql: r#"
+CREATE TABLE IF NOT EXISTS file_operation_runs (
+    token TEXT PRIMARY KEY,
+    operations_json TEXT NOT NULL,
+    status TEXT NOT NULL,
+    created_ms INTEGER NOT NULL,
+    completed_ms INTEGER
+);
+"#,
+        },
+        Migration {
+            version: 36,
+            sql: r#"
+CREATE TABLE IF NOT EXISTS prompt_eval_datasets (
+    id TEXT PRIMARY KEY,
+    description TEXT NOT NULL,
+    cases_json TEXT NOT NULL,
+    checksum TEXT NOT NULL,
+    created_ms INTEGER NOT NULL
+);
+"#,
+        },
+        Migration {
+            version: 37,
+            sql: r#"
+CREATE TABLE IF NOT EXISTS media_queue (
+    position INTEGER PRIMARY KEY AUTOINCREMENT,
+    media_id TEXT NOT NULL,
+    added_ms INTEGER NOT NULL
+);
+"#,
+        },
+        Migration {
+            version: 38,
+            sql: r#"
+CREATE TABLE IF NOT EXISTS model_sandbox_runs (
+    id TEXT PRIMARY KEY,
+    wasm_sha256 TEXT NOT NULL,
+    fuel_limit INTEGER NOT NULL,
+    memory_limit_bytes INTEGER NOT NULL,
+    timeout_ms INTEGER NOT NULL,
+    exit_status TEXT NOT NULL,
+    created_ms INTEGER NOT NULL
+);
+"#,
+        },
+        Migration {
+            version: 39,
+            sql: r#"
+CREATE TABLE IF NOT EXISTS macro_run_approvals (
+    id TEXT PRIMARY KEY,
+    macro_id TEXT NOT NULL,
+    steps_hash TEXT NOT NULL,
+    expires_ms INTEGER NOT NULL,
+    used INTEGER NOT NULL DEFAULT 0 CHECK(used IN (0, 1))
+);
+"#,
+        },
+        Migration {
+            version: 40,
+            sql: r#"
+CREATE TABLE IF NOT EXISTS integration_tokens (
+    integration_id TEXT PRIMARY KEY,
+    token_dpapi BLOB NOT NULL,
+    updated_ms INTEGER NOT NULL
+);
+"#,
+        },
+        Migration {
+            version: 41,
+            sql: r#"
+-- Очистить provenance-mentions после удаления последнего отношения источника.
+CREATE TRIGGER IF NOT EXISTS fact_relation_forget_mentions
+AFTER DELETE ON fact_relations
+BEGIN
+    DELETE FROM fact_mentions
+    WHERE source_entry_id = OLD.source_entry_id
+      AND source_domain = OLD.source_domain
+      AND NOT EXISTS (
+          SELECT 1 FROM fact_relations r
+          WHERE r.source_entry_id = OLD.source_entry_id
+            AND r.source_domain = OLD.source_domain
+      );
+END;
+"#,
+        },
+        Migration {
+            version: 42,
+            sql: r#"
+CREATE TABLE IF NOT EXISTS conversation_history_retention (
+    singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+    retention_days INTEGER NOT NULL DEFAULT 365 CHECK(retention_days BETWEEN 1 AND 3650)
+);
+"#,
+        },
+        Migration {
+            version: 43,
+            sql: r#"
+CREATE TABLE IF NOT EXISTS wiki_pages (
+    slug TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    source TEXT NOT NULL,
+    created_ms INTEGER NOT NULL,
+    updated_ms INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS wiki_links (
+    source_slug TEXT NOT NULL REFERENCES wiki_pages(slug) ON DELETE CASCADE,
+    target_slug TEXT NOT NULL,
+    PRIMARY KEY(source_slug, target_slug)
+);
+CREATE INDEX IF NOT EXISTS wiki_links_target ON wiki_links(target_slug);
+CREATE VIRTUAL TABLE IF NOT EXISTS wiki_pages_fts USING fts5(
+    title, body, content='wiki_pages', content_rowid='rowid'
+);
+CREATE TRIGGER IF NOT EXISTS wiki_pages_ai AFTER INSERT ON wiki_pages BEGIN
+    INSERT INTO wiki_pages_fts(rowid, title, body) VALUES (new.rowid, new.title, new.body);
+END;
+CREATE TRIGGER IF NOT EXISTS wiki_pages_ad AFTER DELETE ON wiki_pages BEGIN
+    INSERT INTO wiki_pages_fts(wiki_pages_fts, rowid, title, body)
+    VALUES ('delete', old.rowid, old.title, old.body);
+END;
+CREATE TRIGGER IF NOT EXISTS wiki_pages_au AFTER UPDATE ON wiki_pages BEGIN
+    INSERT INTO wiki_pages_fts(wiki_pages_fts, rowid, title, body)
+    VALUES ('delete', old.rowid, old.title, old.body);
+    INSERT INTO wiki_pages_fts(rowid, title, body) VALUES (new.rowid, new.title, new.body);
+END;
+"#,
+        },
     ]
 }
 
@@ -664,7 +1294,12 @@ impl MemoryDb {
             path,
             key,
         };
-        // Резервная копия перед применением миграций.
+        // Резервная копия перед применением миграций. Копия, миграции и
+        // проверка «что уже применено» — одна критическая секция: иначе
+        // параллельное открытие снимает копию недомигрированной базы.
+        let _guard = INIT_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if db.path.is_some() {
             let pending = db.pending_migrations()?;
             if !pending.is_empty() && db.is_initialized()? {
@@ -1159,12 +1794,32 @@ fn hex_bytes(bytes: &[u8]) -> String {
 /// подошёл» от «база повреждена»: обе ошибки приходят от SQLite, но
 /// означают разное.
 fn open_with_key(path: &Path, key: &[u8]) -> Result<Connection, DbError> {
-    let conn = Connection::open(path)?;
-    conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", hex_bytes(key)))?;
-    conn.query_row("SELECT count(*) FROM sqlite_master", [], |row| {
-        row.get::<_, i64>(0)
-    })?;
-    Ok(conn)
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        let conn = Connection::open(path)?;
+        conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", hex_bytes(key)))?;
+        conn.query_row("SELECT count(*) FROM sqlite_master", [], |row| {
+            row.get::<_, i64>(0)
+        })?;
+
+        // Ключ подошёл, но SQLite мог открыть файл только для чтения: доступ
+        // на запись не дали на мгновение. Такую базу нельзя возвращать
+        // вызывающему — первая запись упадёт с «readonly database», и это
+        // будет выглядеть как поломка памяти, а не как чужая блокировка.
+        if !conn.is_readonly("main")? {
+            return Ok(conn);
+        }
+        drop(conn);
+        if attempt >= WRITE_OPEN_ATTEMPTS {
+            return Err(DbError::Logic(format!(
+                "база {} открылась только для чтения: файл занят другим \
+                 обработчиком {WRITE_OPEN_ATTEMPTS} попыток подряд",
+                path.display()
+            )));
+        }
+        std::thread::sleep(WRITE_OPEN_PAUSE);
+    }
 }
 
 /// Файл начинается с заголовка обычного SQLite?
@@ -1304,6 +1959,48 @@ mod tests {
         }
         let db = MemoryDb::open(&path).unwrap();
         assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn concurrent_first_open_migrates_once_and_leaves_no_empty_backup() {
+        // Команды ядра открывают базу параллельно, каждая своим соединением.
+        // Пока первое открытие не было сериализовано, два потока одновременно
+        // видели «миграций нет», применяли их дважды, а третий успевал
+        // увидеть таблицу миграций уже созданной и снимал копию
+        // НЕДОМИГРИРОВАННОЙ базы. Следствия наблюдались на живой сборке:
+        // файл в 0 байт в `memory.sqlite.backups` и отказ
+        // «attempt to write a readonly database» на первой же записи.
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("memory.sqlite");
+
+        let handles: Vec<_> = (0..8)
+            .map(|index| {
+                let path = path.clone();
+                std::thread::spawn(move || -> Result<i64, DbError> {
+                    let db = MemoryDb::open_secure(&path)?;
+                    db.set_setting(&format!("key-{index}"), "ok")?;
+                    db.schema_version()
+                })
+            })
+            .collect();
+
+        for handle in handles {
+            let version = handle
+                .join()
+                .expect("поток открытия не упал")
+                .expect("база открылась и приняла запись");
+            assert_eq!(version, SCHEMA_VERSION, "схема применена целиком");
+        }
+
+        // Пустых копий остаться не должно: копия недомигрированной базы
+        // бесполезна, а выглядит как повреждённая.
+        let backups = path.with_file_name("memory.sqlite.backups");
+        if let Ok(entries) = std::fs::read_dir(&backups) {
+            for entry in entries.flatten() {
+                let size = entry.metadata().map(|meta| meta.len()).unwrap_or(0);
+                assert!(size > 0, "пустая копия: {}", entry.path().display());
+            }
+        }
     }
 
     #[test]

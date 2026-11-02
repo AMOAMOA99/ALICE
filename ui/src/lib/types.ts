@@ -597,6 +597,149 @@ export interface KnowledgePath {
   neighbours: Array<{ entity: string; kind: string }>;
 }
 
+/** Явный факт личного графа с объяснимой ссылкой на источник. */
+export interface PersonalFact {
+  id: number;
+  subject: string;
+  subjectKind: string;
+  predicate: string;
+  objectEntity: string | null;
+  objectValue: string | null;
+  sourceEntryId: number | null;
+  sourceDomain: string;
+  sourceKey: string;
+  provenance: string;
+  confidence: number;
+  createdMs: number;
+}
+
+export interface PersonalFactQuery {
+  facts: PersonalFact[];
+  fallback: Array<{
+    id: number;
+    category: string;
+    key: string;
+    value: string;
+    source: string;
+    createdAtMs: number;
+  }>;
+  usedFallback: boolean;
+}
+
+export interface ConversationHit {
+  id: number;
+  kind: string;
+  content: string;
+  source: string;
+  atMs: number;
+  correlationId: string;
+  rank: number;
+}
+
+export interface ClipboardItem {
+  id: number;
+  content: string;
+  pinned: boolean;
+  capturedMs: number;
+  sourceApp: string;
+}
+
+export interface ClipboardSettings {
+  enabled: boolean;
+  retentionDays: number;
+  maxItems: number;
+}
+
+export interface IndexedFile {
+  path: string;
+  name: string;
+  extension: string;
+  sizeBytes: number;
+  modifiedMs: number;
+}
+
+export interface FileMovePreview {
+  token: string;
+  sourceRoot: string;
+  targetRoot: string;
+  files: string[];
+  expiresMs: number;
+}
+
+export interface UserMacro {
+  id: string;
+  name: string;
+  steps: Array<{ tool: string; args: Record<string, unknown> }>;
+  enabled: boolean;
+  version: number;
+  createdMs: number;
+  updatedMs: number;
+}
+
+export interface PromptEvalRun {
+  id: string;
+  datasetId: string;
+  candidateA: string;
+  candidateB: string;
+  metrics: Record<string, unknown>;
+  seed: number;
+  createdMs: number;
+}
+
+export interface ScheduleDraft {
+  id: string;
+  name: string;
+  specification: Record<string, unknown>;
+  enabled: boolean;
+  nextRunMs: number | null;
+  lastRunMs: number | null;
+  updatedMs: number;
+}
+
+export interface WikiPage {
+  slug: string;
+  title: string;
+  body: string;
+  source: string;
+  createdMs: number;
+  updatedMs: number;
+  links: string[];
+  backlinks: string[];
+}
+
+export interface IntegrationConfig {
+  id: string;
+  kind: string;
+  endpoint: string;
+  enabled: boolean;
+  createdMs: number;
+  updatedMs: number;
+  connected: boolean;
+  note: string;
+}
+
+export interface ProcessInfo {
+  pid: number;
+  name: string;
+  executable: string | null;
+  memoryBytes: number;
+  parent: number | null;
+}
+
+export interface WindowInfo {
+  id: number;
+  title: string;
+  processId: number | null;
+  visible: boolean;
+  active: boolean;
+}
+
+export interface UnitStatus {
+  unit: string;
+  active: boolean;
+  state: string;
+}
+
 /**
  * Шаг цепочки журнала запросов.
  *

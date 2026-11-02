@@ -186,6 +186,25 @@ impl IntentCatalog {
                 "Изменить громкость",
             ),
             IntentSpec::new(
+                "file.write",
+                TaskType::Capture,
+                Some("file.write"),
+                &[
+                    "запиши в файл",
+                    "сохрани в файл",
+                    "записать в файл",
+                    "сохранить в файл",
+                    "write to file",
+                    "save to file",
+                ],
+                vec![
+                    Slot::new("path", &["файл", "путь", "txt"], "Куда записать?"),
+                    Slot::new("content", &["текст", "что", "содержание"], "Что записать?"),
+                ],
+                RiskLevel::Medium,
+                "Записать текст в файл",
+            ),
+            IntentSpec::new(
                 "file.delete",
                 TaskType::SystemControl,
                 None,

@@ -12,8 +12,8 @@ use ixi_tasks::ToolRegistry;
 
 use crate::audit::AuditLog;
 use crate::base::{
-    AppOpenTool, DocReadTool, FileFindTool, NoteCreateTool, ProcListTool, SysInfoTool, TimeTool,
-    TimerSetTool, UrlOpenTool, VolumeController, VolumeSetTool,
+    AppOpenTool, DocReadTool, FileFindTool, FileWriteTool, NoteCreateTool, ProcListTool,
+    SysInfoTool, TimeTool, TimerSetTool, UrlOpenTool, VolumeController, VolumeSetTool,
 };
 use crate::contract::ContractedTool;
 use crate::wrapper::{AuditedTool, ToolContext};
@@ -26,9 +26,10 @@ use crate::wrapper::{AuditedTool, ToolContext};
 /// инструменты напрямую и получать результат.
 pub fn base_contracted_tools(
     read_roots: Vec<PathBuf>,
+    write_roots: Vec<PathBuf>,
     notes_dir: PathBuf,
 ) -> Vec<std::sync::Arc<dyn ContractedTool>> {
-    base_contracted_tools_with_app_launcher(read_roots, notes_dir, None)
+    base_contracted_tools_with_app_launcher(read_roots, write_roots, notes_dir, None)
 }
 
 /// То же, но `app.open` запускает через платформу.
@@ -37,10 +38,11 @@ pub fn base_contracted_tools(
 /// открывает второе; без него остаётся оболочка (`cmd start`).
 pub fn base_contracted_tools_with_app_launcher(
     read_roots: Vec<PathBuf>,
+    write_roots: Vec<PathBuf>,
     notes_dir: PathBuf,
     launcher: Option<std::sync::Arc<dyn crate::base::AppLauncher>>,
 ) -> Vec<std::sync::Arc<dyn ContractedTool>> {
-    base_contracted_tools_with(read_roots, notes_dir, launcher, None)
+    base_contracted_tools_with(read_roots, write_roots, notes_dir, launcher, None)
 }
 
 /// Полный набор с обеими платформенными подсистемами: запуском приложений и
@@ -50,6 +52,7 @@ pub fn base_contracted_tools_with_app_launcher(
 /// отвечать «подсистема не подключена», а не делать вид, что изменил звук.
 pub fn base_contracted_tools_with(
     read_roots: Vec<PathBuf>,
+    write_roots: Vec<PathBuf>,
     notes_dir: PathBuf,
     launcher: Option<std::sync::Arc<dyn crate::base::AppLauncher>>,
     volume: Option<std::sync::Arc<dyn VolumeController>>,
@@ -67,6 +70,7 @@ pub fn base_contracted_tools_with(
             read_roots: read_roots.clone(),
         }),
         std::sync::Arc::new(DocReadTool { read_roots }),
+        std::sync::Arc::new(FileWriteTool { write_roots }),
         std::sync::Arc::new(NoteCreateTool { notes_dir }),
         std::sync::Arc::new(volume_tool),
         std::sync::Arc::new(TimerSetTool::new()),
@@ -80,6 +84,7 @@ pub fn base_contracted_tools_with(
 /// в журнал аудита.
 pub fn build_base_tools(
     read_roots: Vec<PathBuf>,
+    write_roots: Vec<PathBuf>,
     notes_dir: PathBuf,
     allowed_permissions: Vec<String>,
     initiator: &str,
@@ -102,9 +107,10 @@ pub fn build_base_tools(
         Arc::new(DocReadTool {
             read_roots: read_roots.clone(),
         }),
-        Arc::new(NoteCreateTool {
-            notes_dir: notes_dir.clone(),
+        Arc::new(FileWriteTool {
+            write_roots: write_roots.clone(),
         }),
+        Arc::new(NoteCreateTool { notes_dir }),
         Arc::new(VolumeSetTool::without_controller()),
         Arc::new(TimerSetTool::new()),
         Arc::new(ProcListTool),

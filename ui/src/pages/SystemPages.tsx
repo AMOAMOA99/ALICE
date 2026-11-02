@@ -65,6 +65,10 @@ import type {
   EvolutionSnapshot,
   KnowledgeGraphView,
   KnowledgePath,
+  PersonalFactQuery,
+  ConversationHit,
+  ClipboardItem,
+  ClipboardSettings,
   UpdateCheck,
   UpdateInstall,
   LearningChunk,
@@ -290,13 +294,13 @@ export function VoicePage({ state }: { state: SystemState | null }) {
   return (
     <div className="page-grid">
       <Panel
-        title="Синтез речи"
+        title="Голос IXI"
         icon={<Volume2 size={16} />}
         aside={<StatusPill status={state?.voice.tts ?? "initializing"} compact />}
       >
         <ul className="facts">
           <li>
-            <span>Движок</span>
+            <span>Система голоса</span>
             <strong>{engineLabel(engine)}</strong>
           </li>
           <li>
@@ -316,7 +320,7 @@ export function VoicePage({ state }: { state: SystemState | null }) {
             </strong>
           </li>
           <li>
-            <span>VRAM (пик синтеза)</span>
+            <span>Пиковая видеопамять</span>
             <strong>
               {state?.voice.vramMb
                 ? `${Math.round(state.voice.vramMb)} МБ`
@@ -563,15 +567,14 @@ export function VoicePage({ state }: { state: SystemState | null }) {
           </div>
         ) : null}
         <p className="note">
-          Кнопка вызывает реальный TTS-движок и проигрывает полученный WAV.
-          Если Qwen3-TTS падает, не хватает VRAM или нет референса, озвучки не
-          будет: причина показывается выше. «Стоп» во время синтеза убивает
-          CUDA-воркер; следующая фраза загрузит модель заново.
+          Эта кнопка проверяет голос IXI и воспроизводит короткую запись.
+          Если голос не готов, причина появится выше. Остановить воспроизведение
+          можно в любой момент.
         </p>
       </Panel>
 
       <Panel
-        title="Распознавание речи"
+        title="Как IXI слышит вас"
         icon={<Mic size={16} />}
         aside={<StatusPill status={state?.voice.asr ?? "initializing"} compact />}
       >
@@ -599,18 +602,18 @@ export function VisionPage({ state }: { state: SystemState | null }) {
   return (
     <div className="page-grid">
       <Panel
-        title="Машинное зрение"
+        title="Что IXI видит на экране"
         icon={<Eye size={16} />}
         aside={<StatusPill status={state?.vision.status ?? "initializing"} compact />}
       >
         <ul className="facts">
           <li>
-            <span>UI Automation</span>
-            <strong>{state?.vision.uia ? "адаптер есть" : "недоступен"}</strong>
+            <span>Управление окнами и кнопками</span>
+            <strong>{state?.vision.uia ? "доступно" : "недоступно"}</strong>
           </li>
           <li>
-            <span>OCR</span>
-            <strong>{state?.vision.ocr ? "адаптер есть" : "недоступен"}</strong>
+            <span>Распознавание текста на экране</span>
+            <strong>{state?.vision.ocr ? "доступно" : "недоступно"}</strong>
           </li>
           <li>
             <span>Захват экрана</span>
@@ -620,7 +623,7 @@ export function VisionPage({ state }: { state: SystemState | null }) {
         <p className="note">{state?.vision.note ?? "Возможности проверяются при первом запросе."}</p>
       </Panel>
       <Panel
-        title="Управление компьютером"
+        title="Действия на компьютере"
         icon={<MousePointer2 size={16} />}
         aside={<StatusPill status={state?.pcControl ?? "initializing"} compact />}
       >
@@ -643,33 +646,33 @@ export function ModelsPage({ state }: { state: SystemState | null }) {
   return (
     <div className="stack">
       <Panel
-        title="Языковая модель"
+        title="Модель помощника"
         icon={<Cpu size={16} />}
         aside={<StatusPill status={ai?.status ?? "initializing"} compact />}
       >
         <ul className="facts">
           <li>
-            <span>Провайдер</span>
-            <strong>{ai?.provider ?? "не сообщён"}</strong>
+            <span>Поставщик модели</span>
+            <strong>{ai?.provider ?? "неизвестен"}</strong>
           </li>
           <li>
             <span>Модель</span>
             <strong>{ai?.model ?? "запускается по запросу"}</strong>
           </li>
           <li>
-            <span>Режим</span>
-            <strong>{modeLabel(ai?.mode ?? "unavailable")}</strong>
+            <span>Где работает</span>
+            <strong>{ai?.mode === "local" ? "На этом компьютере" : ai?.mode === "remote" ? "Через интернет" : "Не работает"}</strong>
           </li>
           <li>
             <span>Состояние</span>
             <strong>{statusLabel(ai?.status ?? "initializing")}</strong>
           </li>
           <li>
-            <span>В памяти</span>
+            <span>Состояние</span>
             <strong>{vramStateLabel(ai?.vramState ?? "cold")}</strong>
           </li>
           <li>
-            <span>VRAM модели</span>
+            <span>Место в видеопамяти</span>
             <strong>{ai?.vramMb == null ? "—" : formatBytes(ai.vramMb * MIB)}</strong>
           </li>
         </ul>
@@ -692,7 +695,7 @@ export function ModelsPage({ state }: { state: SystemState | null }) {
                 <strong>{formatBytes(vram.externalMib * MIB)}</strong>
               </li>
               <li>
-                <span>Держат лизи IXI</span>
+                <span>Занято компонентами IXI</span>
                 <strong>{formatBytes(vram.reservedMib * MIB)}</strong>
               </li>
               <li>
@@ -713,30 +716,30 @@ export function ModelsPage({ state }: { state: SystemState | null }) {
               </ul>
             ) : (
               <p className="note">
-                Никто из компонентов IXI сейчас не держит VRAM: модели
-                поднимаются при первом запросе.
+                Сейчас видеопамять свободна: модели запускаются только когда
+                они нужны.
               </p>
             )}
           </>
         ) : (
-          <p className="note">Журнал VRAM ещё не получен.</p>
+          <p className="note">Сведения о видеопамяти пока недоступны.</p>
         )}
       </Panel>
       <div className="info-grid">
         <div className="info">
-          <span className="info__label">Локальный runtime</span>
-          <strong>llama.cpp</strong>
-          <p>Модель поднимается при первом запросе, а не при старте окна.</p>
+          <span className="info__label">Запуск модели</span>
+          <strong>По запросу</strong>
+          <p>Модель запускается, когда вы задаёте вопрос, а не при открытии приложения.</p>
         </div>
         <div className="info">
-          <span className="info__label">Каталог моделей</span>
-          <strong>Этап 4</strong>
-          <p>Выбор и загрузка моделей переносятся после паритета основных экранов.</p>
+          <span className="info__label">Загрузка моделей</span>
+          <strong>Возможности модели</strong>
+          <p>Здесь показаны выбранная модель и состояние файлов на компьютере.</p>
         </div>
         <div className="info">
-          <span className="info__label">Секреты</span>
-          <strong>Только в Rust</strong>
-          <p>Ключи провайдеров не попадают в клиентскую сборку.</p>
+          <span className="info__label">Защита ключей</span>
+          <strong>Хранятся безопасно</strong>
+          <p>Секретные ключи не передаются в интерфейс.</p>
         </div>
       </div>
 
@@ -747,13 +750,63 @@ export function ModelsPage({ state }: { state: SystemState | null }) {
 
 export function IntegrationsPage({ state }: { state: SystemState | null }) {
   const items = state?.integrations ?? [];
+  const [configured, setConfigured] = useState<import("../lib/types").IntegrationConfig[]>([]);
+  const [kind, setKind] = useState<"imap" | "caldav" | "mqtt">("imap");
+  const [endpoint, setEndpoint] = useState("");
+  const [drafts, setDrafts] = useState<Array<{ id: string; messageId: string; body: string; createdMs: number; editedMs: number }>>([]);
+  const [integrationError, setIntegrationError] = useState<string | null>(null);
+  const [integrationNotice, setIntegrationNotice] = useState<string | null>(null);
+  const refreshConfigured = useCallback(() => {
+    if (!hasCore()) return;
+    Promise.all([bridge.integrations(), bridge.mailDrafts()])
+      .then(([next, nextDrafts]) => { setConfigured(next); setDrafts(nextDrafts); setIntegrationError(null); })
+      .catch((cause) => setIntegrationError(messageOf(cause)));
+  }, []);
+  useEffect(() => { refreshConfigured(); }, [refreshConfigured]);
+  const configure = async (event: FormEvent) => {
+    event.preventDefault();
+    try {
+      await bridge.integrationConfigure(kind, endpoint, false);
+      setEndpoint("");
+      setIntegrationNotice("Endpoint сохранён выключенным. Сетевой клиент пока не подключён.");
+      refreshConfigured();
+    } catch (cause) { setIntegrationError(messageOf(cause)); }
+  };
+  const addDraft = async () => {
+    const messageId = window.prompt("ID письма");
+    const body = window.prompt("Текст локального черновика");
+    if (!messageId?.trim() || !body?.trim()) return;
+    try { await bridge.mailDraft(messageId.trim(), body); refreshConfigured(); }
+    catch (cause) { setIntegrationError(messageOf(cause)); }
+  };
   return (
     <div className="stack">
       <Panel
-        title="Реестр интеграций"
+        title="Подключённые сервисы"
         icon={<Plug size={16} />}
-        aside={<span className="tag">{items.length}</span>}
+        aside={<span className="tag">{configured.length}</span>}
       >
+        {integrationError ? <div className="notice notice--error" role="alert">{integrationError}</div> : null}
+        {integrationNotice ? <div className="notice notice--warn" role="status">{integrationNotice}</div> : null}
+        <form className="knowledge__form" onSubmit={(event) => void configure(event)}>
+          <select aria-label="Тип интеграции" value={kind} onChange={(event) => setKind(event.target.value as typeof kind)}>
+            <option value="imap">IMAP</option><option value="caldav">CalDAV</option><option value="mqtt">MQTT</option>
+          </select>
+          <input aria-label="Endpoint интеграции" value={endpoint} onChange={(event) => setEndpoint(event.target.value)} placeholder="imaps://host:993 или https://host/caldav" />
+          <button type="submit" className="button">Сохранить выключенным</button>
+          <button type="button" className="button" onClick={refreshConfigured}><RefreshCw size={13} /> Обновить</button>
+        </form>
+        {configured.map((item) => <div className="learning-skills" key={item.id}>
+          <span>{item.kind} · {item.endpoint} · {item.enabled ? "разрешено" : "выключено"}</span>
+          <span className="learning-skills__state">{item.connected ? "подключено" : "offline"} · {item.note}</span>
+          <button className="button button--tiny" type="button" onClick={() => void bridge.integrationTest(item.id).catch((cause) => setIntegrationError(messageOf(cause)))}>Проверить</button>
+          <button className="button button--tiny" type="button" onClick={() => void bridge.integrationRemove(item.id).then(refreshConfigured).catch((cause) => setIntegrationError(messageOf(cause)))}>Удалить</button>
+        </div>)}
+        <div>
+          <h3>Локальные черновики писем ({drafts.length})</h3>
+          <button type="button" className="button" onClick={() => void addDraft()}>Создать черновик вручную</button>
+          {drafts.map((draft) => <details key={draft.id}><summary>{draft.messageId} · {new Date(draft.editedMs).toLocaleString("ru-RU")}</summary><p>{draft.body}</p></details>)}
+        </div>
         {items.length > 0 ? (
           <ul className="integration-list">
             {items.map((item) => (
@@ -769,8 +822,8 @@ export function IntegrationsPage({ state }: { state: SystemState | null }) {
         ) : (
           <div className="empty empty--page">
             <Plug size={26} />
-            <strong>Интеграции не подключены</strong>
-            <span>В ядре пока нет реестра внешних сервисов.</span>
+            <strong>{configured.length ? "Конфигурации сохранены" : "Интеграции не подключены"}</strong>
+            <span>Конфигурации локальные; активное соединение не подтверждено.</span>
           </div>
         )}
       </Panel>
@@ -796,8 +849,7 @@ export function IntegrationsPage({ state }: { state: SystemState | null }) {
           />
         </div>
         <p className="note">
-          Эти разделы появятся здесь после реальной реализации в ядре — без
-          демонстрационных записей и без места в навигации.
+          Адреса хранятся выключенными. IMAP/CalDAV/MQTT клиенты и credential vault не подключены; проверки возвращают честную ошибку и не отправляют сетевые запросы.
         </p>
       </Panel>
     </div>
@@ -866,7 +918,7 @@ export function SettingsPage({
       <PermissionLogPanel />
       <GuardMetricsPanel />
       <Panel
-        title="Оболочка"
+        title="О приложении"
         icon={<Settings size={16} />}
         aside={<span className="tag">v{state?.version ?? "—"}</span>}
       >
@@ -876,7 +928,7 @@ export function SettingsPage({
             <strong>{state?.version ?? "—"}</strong>
           </li>
           <li>
-            <span>Схема контрактов</span>
+            <span>Версия данных</span>
             <strong>{state?.schemaVersion ?? "—"}</strong>
           </li>
           <li>
@@ -895,7 +947,7 @@ export function SettingsPage({
         </p>
       </Panel>
       <Panel
-        title="Диагностика ядра"
+        title="Подробности о работе приложения"
         icon={<Cpu size={16} />}
         className="span-2"
         aside={<StatusPill status={state?.core.status ?? "initializing"} compact />}
@@ -1049,7 +1101,7 @@ function InterfacePanel({
       title="Интерфейс"
       icon={<Sparkles size={16} />}
       className="span-2"
-      aside={<span className="tag">сохраняется локально</span>}
+      aside={<span className="tag">изменения сохраняются</span>}
     >
       <div className="prefs">
         <label className="pref">
@@ -1083,7 +1135,7 @@ function InterfacePanel({
             <option value="strong">Усиленное</option>
             <option value="off">Выключено</option>
           </select>
-          <small>Свечение панелей и ядра; «выключено» экономит GPU.</small>
+          <small>Свечение карточек и значка IXI. Отключите, если хотите более спокойный вид.</small>
         </label>
 
         <label className="pref">
@@ -1116,11 +1168,11 @@ function InterfacePanel({
             <option value="indigo">Индиго</option>
             <option value="cyan">Голубой</option>
           </select>
-          <small>Цветовой профиль акцентов дизайн-системы.</small>
+          <small>Основной цвет кнопок и выделения выбранных пунктов.</small>
         </label>
 
         <label className="pref">
-          <span>Телеметрия</span>
+          <span>Показатели компьютера</span>
           <select
             value={preferences.refreshMs}
             onChange={(event) =>
@@ -1135,7 +1187,7 @@ function InterfacePanel({
             <option value={2000}>Каждые 2 секунды</option>
             <option value={5000}>Каждые 5 секунд</option>
           </select>
-          <small>Частота опроса CPU/RAM/GPU в командном центре.</small>
+          <small>Как часто обновляются показатели компьютера.</small>
         </label>
 
         <label className="pref pref--check">
@@ -1584,15 +1636,15 @@ function PerformancePanel() {
         <>
           <ul className="facts">
             <li>
-              <span>Пик RAM процесса</span>
+              <span>Максимум памяти приложения</span>
               <strong>{formatBytes(metrics.peakProcessRam)}</strong>
             </li>
             <li>
-              <span>Средняя доступная RAM</span>
+              <span>Свободная память в среднем</span>
               <strong>{formatBytes(metrics.averageAvailableRam)}</strong>
             </li>
             <li>
-              <span>Всего RAM системы</span>
+              <span>Вся память компьютера</span>
               <strong>{formatBytes(metrics.systemTotalRam)}</strong>
             </li>
             <li>
@@ -1613,7 +1665,7 @@ function PerformancePanel() {
                     <th scope="col">Точка</th>
                     <th scope="col">Время</th>
                     <th scope="col" className="memory-table__num">
-                      RAM процесса
+                      Память приложения
                     </th>
                     <th scope="col" className="memory-table__num">
                       Доступно
@@ -1776,6 +1828,207 @@ export function LearningPage({ state }: { state: SystemState | null }) {
   const [ruleOutcome, setRuleOutcome] = useState<RuleEvaluationOutcome | null>(null);
   const [evaluating, setEvaluating] = useState<string | null>(null);
   const [learningError, setLearningError] = useState<string | null>(null);
+  const [historyQuery, setHistoryQuery] = useState("");
+  const [historyHits, setHistoryHits] = useState<ConversationHit[] | null>(null);
+  const [historyBusy, setHistoryBusy] = useState(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  const [historyEnabled, setHistoryEnabled] = useState<boolean | null>(null);
+  const [historyCount, setHistoryCount] = useState<number | null>(null);
+  const [historySince, setHistorySince] = useState("");
+  const [historyUntil, setHistoryUntil] = useState("");
+  const [historyRetentionDays, setHistoryRetentionDays] = useState("365");
+  const [historyRetentionCount, setHistoryRetentionCount] = useState<number | null>(null);
+  const [clipboardSettings, setClipboardSettings] = useState<ClipboardSettings | null>(null);
+  const [clipboardAuto, setClipboardAuto] = useState<{ enabled: boolean; pollMs: number; note: string } | null>(null);
+  const [clipboardItems, setClipboardItems] = useState<ClipboardItem[] | null>(null);
+  const [clipboardQuery, setClipboardQuery] = useState("");
+  const [clipboardApp, setClipboardApp] = useState("");
+  const [clipboardError, setClipboardError] = useState<string | null>(null);
+  const [clipboardBusy, setClipboardBusy] = useState(false);
+  const [clipboardExclusions, setClipboardExclusions] = useState<string[]>([]);
+  const [macros, setMacros] = useState<import("../lib/types").UserMacro[]>([]);
+  const [macroName, setMacroName] = useState("");
+  const [macroSteps, setMacroSteps] = useState('[{"tool":"memory.search","args":{"query":""}}]');
+  const [promptRuns, setPromptRuns] = useState<import("../lib/types").PromptEvalRun[]>([]);
+  const [schedules, setSchedules] = useState<import("../lib/types").ScheduleDraft[]>([]);
+  useEffect(() => {
+    bridge.memoryHistoryStatus().then((status) => { setHistoryEnabled(status.enabled); setHistoryCount(status.count); setHistoryRetentionDays(String(status.retentionDays)); }).catch((cause) => setHistoryError(messageOf(cause)));
+    bridge.clipboardHistoryStatus().then(setClipboardSettings).catch((cause) => setClipboardError(messageOf(cause)));
+    bridge.clipboardHistoryAutoStatus().then(setClipboardAuto).catch((cause) => setClipboardError(messageOf(cause)));
+    bridge.clipboardHistoryExclusions().then(setClipboardExclusions).catch((cause) => setClipboardError(messageOf(cause)));
+    bridge.macroList().then(setMacros).catch((cause) => setLearningError(messageOf(cause)));
+    bridge.promptEvalRuns().then(setPromptRuns).catch((cause) => setLearningError(messageOf(cause)));
+    bridge.scheduleDrafts().then(setSchedules).catch((cause) => setLearningError(messageOf(cause)));
+  }, []);
+  const captureClipboard = async () => {
+    setClipboardBusy(true);
+    try {
+      const id = await bridge.clipboardHistoryCapture();
+      setClipboardError(id === null ? "Не сохранено: история выключена, приложение исключено или содержимое похоже на секрет." : null);
+    } catch (cause) {
+      setClipboardError(messageOf(cause));
+    } finally {
+      setClipboardBusy(false);
+    }
+  };
+  const searchClipboard = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!clipboardQuery.trim()) return;
+    try {
+      setClipboardItems(await bridge.clipboardHistorySearch(clipboardQuery.trim(), 100));
+      setClipboardError(null);
+    } catch (cause) {
+      setClipboardError(messageOf(cause));
+    }
+  };
+  const toggleClipboard = async () => {
+    if (!clipboardSettings) return;
+    if (clipboardSettings.enabled && !window.confirm("Выключить историю буфера? Незакреплённые записи будут удалены.")) return;
+    try {
+      setClipboardSettings(await bridge.clipboardHistorySettings(!clipboardSettings.enabled));
+      if (clipboardSettings.enabled && clipboardAuto?.enabled) {
+        await bridge.clipboardHistoryAutoCapture(false);
+        setClipboardAuto(await bridge.clipboardHistoryAutoStatus());
+      }
+      setClipboardItems(null);
+    } catch (cause) {
+      setClipboardError(messageOf(cause));
+    }
+  };
+  const toggleClipboardAuto = async () => {
+    if (!clipboardSettings?.enabled) {
+      setClipboardError("Сначала включите основную opt-in историю буфера.");
+      return;
+    }
+    try {
+      const result = await bridge.clipboardHistoryAutoCapture(!clipboardAuto?.enabled, clipboardAuto?.pollMs ?? 1500);
+      setClipboardAuto(await bridge.clipboardHistoryAutoStatus());
+      setClipboardError(result.enabled ? null : "Автоматический сбор выключен.");
+    } catch (cause) {
+      setClipboardError(messageOf(cause));
+    }
+  };
+  const excludeClipboardApp = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!clipboardApp.trim()) return;
+    try {
+      const exclusions = await bridge.clipboardHistoryExclude(clipboardApp.trim(), true);
+      setClipboardExclusions(exclusions);
+      setClipboardApp("");
+      setClipboardError("Приложение добавлено в исключения; его сохранённые фрагменты удалены.");
+    } catch (cause) {
+      setClipboardError(messageOf(cause));
+    }
+  };
+  const toggleHistory = async () => {
+    if (historyEnabled && !window.confirm("Выключить историю и удалить все сохранённые реплики из её индекса?")) return;
+    try {
+      const status = await bridge.memoryHistorySettings(!historyEnabled);
+      setHistoryEnabled(status.enabled);
+      setHistoryCount(status.count);
+      setHistoryHits(null);
+      setHistoryError(null);
+    } catch (cause) {
+      setHistoryError(messageOf(cause));
+    }
+  };
+  const clearHistory = async () => {
+    if (!window.confirm("Полностью удалить сохранённую историю диалогов? Это нельзя отменить.")) return;
+    try {
+      await bridge.memoryHistoryClear();
+      setHistoryHits(null);
+      setHistoryError(null);
+    } catch (cause) {
+      setHistoryError(messageOf(cause));
+    }
+  };
+  const searchHistory = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!historyQuery.trim()) return;
+    setHistoryBusy(true);
+    setHistoryError(null);
+    try {
+      const sinceMs = historySince ? new Date(historySince).getTime() : undefined;
+      const untilMs = historyUntil ? new Date(historyUntil).getTime() : undefined;
+      setHistoryHits(await bridge.memoryHistorySearch(historyQuery.trim(), { sinceMs, untilMs, limit: 50 }));
+    } catch (cause) {
+      setHistoryError(messageOf(cause));
+    } finally {
+      setHistoryBusy(false);
+    }
+  };
+  const pruneHistory = async () => {
+    const days = Number(historyRetentionDays);
+    if (!Number.isInteger(days) || days < 1 || days > 3650) {
+      setHistoryError("Срок хранения должен быть от 1 до 3650 дней.");
+      return;
+    }
+    try {
+      setHistoryRetentionCount(await bridge.memoryHistoryRetention(days));
+      setHistoryError(null);
+    } catch (cause) {
+      setHistoryError(messageOf(cause));
+    }
+  };
+  const forgetHistoryHit = async (id: number) => {
+    if (!window.confirm("Удалить эту реплику из истории поиска?")) return;
+    try {
+      await bridge.memoryHistoryForget(id);
+      setHistoryHits((items) => items?.filter((item) => item.id !== id) ?? null);
+    } catch (cause) {
+      setHistoryError(messageOf(cause));
+    }
+  };
+  const saveMacroDraft = async (event: FormEvent) => {
+    event.preventDefault();
+    try {
+      const steps = JSON.parse(macroSteps) as Array<{ tool: string; args: Record<string, unknown> }>;
+      await bridge.macroSave(macroName, steps);
+      setMacros(await bridge.macroList());
+      setMacroName("");
+      setLearningError(null);
+    } catch (cause) { setLearningError(messageOf(cause)); }
+  };
+  const inspectMacro = async (id: string) => {
+    try {
+      const result = await bridge.macroPreview(id);
+      setLearningError(result.note);
+    } catch (cause) { setLearningError(messageOf(cause)); }
+  };
+  const recordPromptEval = async () => {
+    const datasetId = window.prompt("Версия набора запросов", "manual-v1");
+    if (!datasetId) return;
+    const candidateA = window.prompt("Конфигурация A", "prompt-a");
+    const candidateB = window.prompt("Конфигурация B", "prompt-b");
+    if (!candidateA || !candidateB) return;
+    const qualityA = Number(window.prompt("Качество A (0–1)", "0.5"));
+    const qualityB = Number(window.prompt("Качество B (0–1)", "0.5"));
+    const latencyA = Number(window.prompt("Задержка A (мс)", "0"));
+    const latencyB = Number(window.prompt("Задержка B (мс)", "0"));
+    if ([qualityA, qualityB, latencyA, latencyB].some((value) => !Number.isFinite(value))) {
+      setLearningError("Метрики должны быть числами.");
+      return;
+    }
+    try {
+      await bridge.promptEvalSave(datasetId, candidateA, candidateB, {
+        a: { quality: qualityA, latencyMs: latencyA, tokens: 0, errors: 0, cancelled: false },
+        b: { quality: qualityB, latencyMs: latencyB, tokens: 0, errors: 0, cancelled: false },
+      }, 0);
+      setPromptRuns(await bridge.promptEvalRuns());
+      setLearningError("Сохранены введённые метрики, но модельный прогон не выполнялся автоматически.");
+    } catch (cause) { setLearningError(messageOf(cause)); }
+  };
+  const addScheduleDraft = async () => {
+    const name = window.prompt("Название расписания");
+    const when = window.prompt("Дата и время (например 2026-11-10T09:00)");
+    if (!name || !when) return;
+    const atMs = new Date(when).getTime();
+    if (!Number.isFinite(atMs) || atMs <= Date.now()) { setLearningError("Задайте корректный момент в будущем."); return; }
+    try {
+      await bridge.scheduleDraft(name, { trigger: { kind: "at", atMs }, action: { kind: "notify", args: { message: name } } });
+      setSchedules(await bridge.scheduleDrafts());
+    } catch (cause) { setLearningError(messageOf(cause)); }
+  };
   const loadLearning = useCallback(() => {
     if (!hasCore()) {
       setLearningError("Оболочка Electron не запущена: данные обучения недоступны.");
@@ -1905,9 +2158,135 @@ export function LearningPage({ state }: { state: SystemState | null }) {
   const learningStatus = state?.learning.status ?? "unavailable";
 
   return (
-    <div className="stack">
+    <div className="stack learning-page">
+      <Panel title="Поиск по истории диалогов" icon={<Search size={16} />}>
+        <p className="note">
+          Индексируются только введённые в чат сообщения и ответы IXI. Поиск локальный и защищён
+          шифрованием базы памяти. Сбор выключен по умолчанию; выключение очищает индекс.
+        </p>
+        <div className="permission-log__actions">
+          <button type="button" className="button" onClick={() => void toggleHistory()} disabled={historyEnabled === null}>
+            {historyEnabled ? "Выключить и очистить историю" : "Включить локальную историю"}
+          </button>
+          <span className="note">Сейчас: {historyEnabled === null ? "загрузка" : historyEnabled ? `включена · ${historyCount ?? "—"} записей · ${historyRetentionDays} дней` : "выключена"}</span>
+          <button type="button" className="button" onClick={() => void clearHistory()} disabled={!historyEnabled}>
+            <Trash2 size={13} /> Очистить всё
+          </button>
+        </div>
+        <form className="knowledge__form" onSubmit={(event) => void searchHistory(event)}>
+          <input aria-label="Поиск по истории" placeholder="Найти в истории диалогов…"
+            value={historyQuery} onChange={(event) => setHistoryQuery(event.target.value)} />
+          <button type="submit" className="button" disabled={historyBusy || !historyEnabled || !historyQuery.trim()}>
+            <Search size={13} /> {historyBusy ? "Ищу…" : "Искать"}
+          </button>
+        </form>
+        <div className="knowledge__form">
+          <label>С даты <input type="datetime-local" value={historySince} onChange={(event) => setHistorySince(event.target.value)} /></label>
+          <label>По дату <input type="datetime-local" value={historyUntil} onChange={(event) => setHistoryUntil(event.target.value)} /></label>
+          <label>Хранить, дней <input type="number" min={1} max={3650} value={historyRetentionDays} onChange={(event) => setHistoryRetentionDays(event.target.value)} /></label>
+          <button type="button" className="button" disabled={!historyEnabled} onClick={() => void pruneHistory()}>Удалить старое</button>
+          {historyRetentionCount !== null ? <span className="note">Удалено реплик: {historyRetentionCount}</span> : null}
+        </div>
+        {historyError ? <p className="note">{historyError}</p> : null}
+        {historyHits ? historyHits.length > 0 ? (
+          <ul className="chunk-results">
+            {historyHits.map((hit) => (
+              <li key={hit.id}>
+                <span className="mono muted">{hit.kind} · {new Date(hit.atMs).toLocaleString("ru-RU")}</span>
+                <p>{hit.content}</p>
+                <button type="button" className="button button--tiny" onClick={() => void forgetHistoryHit(hit.id)}>
+                  <Trash2 size={12} /> Удалить из истории
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : <p className="note">Совпадений в истории нет.</p> : null}
+      </Panel>
+      <Panel title="История буфера обмена" icon={<NotebookPen size={16} />}>
+        <p className="note">
+          Запись только по кнопке, выключена по умолчанию. Данные лежат в зашифрованной БД;
+          строки вида password/token/api_key автоматически отбрасываются.
+        </p>
+        <div className="permission-log__actions">
+          <button type="button" className="button" disabled={!clipboardSettings} onClick={() => void toggleClipboard()}>
+            {clipboardSettings?.enabled ? "Выключить сбор" : "Включить сбор"}
+          </button>
+          <span className="note">{clipboardSettings?.enabled ? "включена" : clipboardSettings ? "выключена" : "загрузка"} · {clipboardSettings?.retentionDays ?? 7} дн. · лимит {clipboardSettings?.maxItems ?? 500}</span>
+          <button type="button" className="button" disabled={!clipboardSettings?.enabled || clipboardBusy} onClick={() => void captureClipboard()}>
+            {clipboardBusy ? "Сохраняю…" : "Сохранить текущий текст"}
+          </button>
+          <button type="button" className="button" disabled={!clipboardSettings?.enabled} onClick={() => void toggleClipboardAuto()}>
+            {clipboardAuto?.enabled ? "Выключить автоопрос" : "Включить автоопрос"}
+          </button>
+          <span className="note">{clipboardAuto?.note ?? "Автоопрос выключен"} · интервал {clipboardAuto?.pollMs ?? 1500} мс</span>
+          <button type="button" className="button" disabled={!clipboardSettings?.enabled} onClick={() => {
+            if (!window.confirm("Удалить все сохранённые фрагменты буфера?")) return;
+            void bridge.clipboardHistoryClear().then(() => setClipboardItems([])).catch((cause) => setClipboardError(messageOf(cause)));
+          }}><Trash2 size={13} /> Очистить всё</button>
+        </div>
+        <form className="knowledge__form" onSubmit={(event) => void excludeClipboardApp(event)}>
+          <input aria-label="Исключить приложение" placeholder="Исключить executable, например KeePass.exe"
+            value={clipboardApp} onChange={(event) => setClipboardApp(event.target.value)} />
+          <button type="submit" className="button" disabled={!clipboardApp.trim()}><ShieldCheck size={13} /> Исключить</button>
+        </form>
+        {clipboardExclusions.length > 0 ? <ul className="plain-list">
+          {clipboardExclusions.map((executable) => <li key={executable}>
+            <span className="mono">{executable}</span>
+            <button type="button" className="button button--tiny" onClick={() => void bridge.clipboardHistoryExclude(executable, false).then(setClipboardExclusions).catch((cause) => setClipboardError(messageOf(cause)))}>
+              Убрать исключение
+            </button>
+          </li>)}
+        </ul> : null}
+        <form className="knowledge__form" onSubmit={(event) => void searchClipboard(event)}>
+          <input aria-label="Поиск буфера обмена" placeholder="Поиск по сохранённым фрагментам…"
+            value={clipboardQuery} onChange={(event) => setClipboardQuery(event.target.value)} />
+          <button type="submit" className="button" disabled={!clipboardSettings?.enabled || !clipboardQuery.trim()}><Search size={13} /> Найти</button>
+        </form>
+        {clipboardError ? <p className="note" role="status">{clipboardError}</p> : null}
+        {clipboardItems?.map((item) => (
+          <div className="learning-skills" key={item.id}>
+            <span>{item.content}</span>
+            <span className="learning-skills__state">{item.sourceApp} · {new Date(item.capturedMs).toLocaleString("ru-RU")}</span>
+            <button className="button button--tiny" type="button" onClick={() => void bridge.clipboardHistoryPin(item.id, !item.pinned).then(() => bridge.clipboardHistorySearch(clipboardQuery, 100).then(setClipboardItems)).catch((cause) => setClipboardError(messageOf(cause)))}>
+              {item.pinned ? "Открепить" : "Закрепить"}
+            </button>
+            <button className="button button--tiny" type="button" onClick={() => void bridge.clipboardHistoryForget(item.id).then(() => setClipboardItems((items) => items?.filter((entry) => entry.id !== item.id) ?? null)).catch((cause) => setClipboardError(messageOf(cause)))}>
+              <Trash2 size={12} /> Удалить
+            </button>
+          </div>
+        ))}
+      </Panel>
+      <Panel title="Черновики RPA-макросов" icon={<Play size={16} />}>
+        <p className="note">Макросы выключены по умолчанию. Только allowlist безопасных инструментов; запуск блокируется, пока нет исполнителя с per-step policy, проверкой состояния и rollback.</p>
+        <form className="knowledge__form macro-draft-form" onSubmit={(event) => void saveMacroDraft(event)}>
+          <input aria-label="Название макроса" value={macroName} onChange={(event) => setMacroName(event.target.value)} placeholder="Название черновика" />
+          <textarea aria-label="Шаги макроса JSON" value={macroSteps} onChange={(event) => setMacroSteps(event.target.value)} rows={3} />
+          <button className="button" type="submit" disabled={!macroName.trim()}>Сохранить отключённым</button>
+        </form>
+        {macros.map((macro) => <div className="learning-skills" key={macro.id}>
+          <span>{macro.name} · {macro.enabled ? "включён" : "выключен"} · v{macro.version}</span>
+          <button className="button button--tiny" onClick={() => void inspectMacro(macro.id)}>Предпросмотр</button>
+          <button className="button button--tiny" onClick={() => void bridge.macroRun(macro.id, true).catch((cause) => setLearningError(messageOf(cause)))}>Запустить с подтверждением</button>
+          <button className="button button--tiny" onClick={() => void bridge.macroDelete(macro.id).then(() => bridge.macroList()).then(setMacros).catch((cause) => setLearningError(messageOf(cause)))}><Trash2 size={12} /> Удалить</button>
+        </div>)}
+      </Panel>
+      <Panel title="Сравнение вариантов A/B" icon={<Sparkles size={16} />}>
+        <p className="note">Сохранение не запускает модели: введите результаты реального парного прогона одного датасета. Эксперименты не меняют production-настройки.</p>
+        <button className="button" onClick={() => void recordPromptEval()}>Внести результаты прогона</button>
+        {promptRuns.map((run) => <details key={run.id}><summary>{run.datasetId} · {run.candidateA} vs {run.candidateB} · seed {run.seed}</summary><pre className="diagnostics">{JSON.stringify(run.metrics, null, 2)}</pre></details>)}
+      </Panel>
+      <Panel title="Расписания уведомлений" icon={<CalendarDays size={16} />}>
+        <p className="note">Работают только одноразовые локальные уведомления. Просроченное более чем на минуту задание пропускается; действия устройств и макросов не поддерживаются.</p>
+        <button className="button" onClick={() => void addScheduleDraft()}>Добавить одноразовый черновик</button>
+        {schedules.map((schedule) => <div className="learning-skills" key={schedule.id}>
+          <span>{schedule.name} · {schedule.enabled ? `активно до ${schedule.nextRunMs ? new Date(schedule.nextRunMs).toLocaleString("ru-RU") : "выполнения"}` : "выключено"} · {JSON.stringify(schedule.specification)}</span>
+          {!schedule.enabled && <button className="button button--tiny" onClick={() => void bridge.scheduleSetEnabled(schedule.id, true).then(() => bridge.scheduleDrafts()).then(setSchedules).catch((cause) => setLearningError(messageOf(cause)))}>Включить</button>}
+          {schedule.enabled && <button className="button button--tiny" onClick={() => void bridge.scheduleSetEnabled(schedule.id, false).then(() => bridge.scheduleDrafts()).then(setSchedules).catch((cause) => setLearningError(messageOf(cause)))}>Отключить</button>}
+          {!schedule.enabled && <button className="button button--tiny" onClick={() => void bridge.scheduleDelete(schedule.id).then(() => bridge.scheduleDrafts()).then(setSchedules).catch((cause) => setLearningError(messageOf(cause)))}><Trash2 size={12} /> Удалить</button>}
+        </div>)}
+      </Panel>
       <Panel
-        title="Развитие (Evolution Engine)"
+        title="Как IXI становится лучше"
         icon={<Sparkles size={16} />}
         aside={
           evolution ? (
@@ -1959,20 +2338,20 @@ export function LearningPage({ state }: { state: SystemState | null }) {
                 Опыт начисляется только за подтверждённые результаты: освоенные
                 навыки, принятые эксперименты и накопленные наблюдения. До
                 уровня {evolution.economy.level + 1} осталось{" "}
-                {evolution.economy.xpToNext} XP.
+                {evolution.economy.xpToNext} очков опыта.
               </p>
             </div>
 
             {evolution.dimensions.length > 0 && (
               <div className="evolution-dimensions">
-                <h4>Компетенции</h4>
+                <h4>Сильные стороны</h4>
                 <div className="table-scroll">
                   <table className="table">
                     <thead>
                       <tr>
                         <th>Направление</th>
                         <th>Оценка</th>
-                        <th>Испытаний</th>
+                        <th>Попыток</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -2000,7 +2379,7 @@ export function LearningPage({ state }: { state: SystemState | null }) {
                   {evolution.quests.map((quest) => (
                     <li key={quest.id}>
                       <strong>{quest.goal}</strong>{" "}
-                      <span className={`tag tag--${quest.status}`}>{quest.status}</span>
+                      <span className={`tag tag--${quest.status}`}>{humanStatus(quest.status)}</span>
                       {quest.missingSkills.length > 0 && (
                         <span className="note">
                           {" "}— не хватает: {quest.missingSkills.join(", ")}
@@ -2020,15 +2399,15 @@ export function LearningPage({ state }: { state: SystemState | null }) {
                     <thead>
                       <tr>
                         <th>Навык</th>
-                        <th>Мастерство</th>
-                        <th>Удачных/всего</th>
+                        <th>Освоение</th>
+                        <th>Успешно / всего</th>
                       </tr>
                     </thead>
                     <tbody>
                       {evolution.skills.map((skill) => (
                         <tr key={skill.id}>
                           <td>{skill.id}</td>
-                          <td>{skill.mastery}</td>
+                          <td>{masteryLabel(skill.mastery)}</td>
                           <td>
                             {skill.successfulTrials}/{skill.totalTrials}
                           </td>
@@ -2129,7 +2508,7 @@ export function LearningPage({ state }: { state: SystemState | null }) {
         </div>
       </Panel>
 
-      <div className="page-grid">
+      <div className="page-grid learning-grid">
         <SourcesPanel onChanged={loadLearning} />
         <ExperiencePanel onChanged={loadLearning} />
         <KnowledgePanel />
@@ -2146,10 +2525,10 @@ export function LearningPage({ state }: { state: SystemState | null }) {
               title={
                 readyTotal === 0
                   ? "Нет готовых записей"
-                  : `Скачать ${readyTotal} готовых записей в JSONL`
+                  : `Скачать ${readyTotal} готовых записей`
               }
             >
-              <Save size={13} /> {exporting ? "Экспорт…" : "Скачать JSONL"}
+              <Save size={13} /> {exporting ? "Готовлю файл…" : "Скачать записи"}
             </button>
           }
         >
@@ -2205,7 +2584,7 @@ export function LearningPage({ state }: { state: SystemState | null }) {
           </p>
         </Panel>
 
-        <Panel title="Этапы контура" icon={<CircleDashed size={16} />}>
+        <Panel title="Этапы выполнения задачи" icon={<CircleDashed size={16} />}>
           <ol className="learning-stages">
             {STAGES.map((stage, index) => (
               <li key={stage.title}>
@@ -2224,7 +2603,7 @@ export function LearningPage({ state }: { state: SystemState | null }) {
           </ol>
         </Panel>
 
-        <Panel
+      <Panel
           title="Навыки ядра"
           icon={<Sparkles size={16} />}
           aside={
@@ -2232,7 +2611,7 @@ export function LearningPage({ state }: { state: SystemState | null }) {
               <RefreshCw size={13} /> Обновить
             </button>
           }
-        >
+      >
           {learningError ? (
             <p className="note">{learningError}</p>
           ) : skills === null ? (
@@ -2301,7 +2680,7 @@ export function LearningPage({ state }: { state: SystemState | null }) {
           )}
         </Panel>
 
-        <Panel title="Эксперименты" icon={<ListChecks size={16} />}>
+        <Panel title="Проверка новых решений" icon={<ListChecks size={16} />}>
           {learningError ? (
             <p className="note">{learningError}</p>
           ) : experiments === null ? (
@@ -2351,7 +2730,7 @@ export function LearningPage({ state }: { state: SystemState | null }) {
           )}
         </Panel>
 
-        <Panel title="Правила и оценка" icon={<ListChecks size={16} />} className="span-2">
+        <Panel title="Правила и оценка" icon={<ListChecks size={16} />}>
           {learningError ? (
             <p className="note">{learningError}</p>
           ) : rules === null ? (
@@ -2415,7 +2794,8 @@ export function LearningPage({ state }: { state: SystemState | null }) {
           ) : null}
         </Panel>
 
-        <Panel title="Критерии запуска" icon={<ListChecks size={16} />}>          <ul className="learning-checks">
+        <Panel title="Что нужно для обучения" icon={<ListChecks size={16} />}>
+          <ul className="learning-checks">
             {checks.map((check) => (
               <li key={check.title}>
                 <span
@@ -2437,7 +2817,7 @@ export function LearningPage({ state }: { state: SystemState | null }) {
           </p>
         </Panel>
 
-        <Panel title="Журнал обучения" icon={<Lock size={16} />}>
+        <Panel title="История обучения" icon={<Lock size={16} />} className="span-2">
           <div className="empty empty--page">
             <Lock size={24} />
             <strong>Журнал экспериментального цикла ещё не ведётся</strong>
@@ -2453,6 +2833,30 @@ export function LearningPage({ state }: { state: SystemState | null }) {
       </div>
     </div>
   );
+}
+
+function masteryLabel(value: string): string {
+  switch (value) {
+    case "unseen": return "Ещё не пробовала";
+    case "attempted": return "Пробует";
+    case "novice": return "Начинает осваивать";
+    case "practiced": return "Практикует";
+    case "proficient": return "Освоила";
+    default: return value;
+  }
+}
+
+function humanStatus(value: string): string {
+  switch (value.toLowerCase()) {
+    case "active": return "В работе";
+    case "completed": return "Завершено";
+    case "pending": return "Ожидает";
+    case "accepted": return "Принято";
+    case "rejected": return "Отклонено";
+    case "passed": return "Пройдено";
+    case "failed": return "Не удалось";
+    default: return value;
+  }
 }
 
 /** Реестр источников автономного обучения: происхождение и статус обработки. */
@@ -2579,7 +2983,7 @@ function SourcesPanel({ onChanged }: { onChanged: () => void }) {
 
   return (
     <Panel
-      title="Источники данных"
+      title="Материалы для обучения"
       icon={<Database size={16} />}
       className="span-2"
       aside={
@@ -2598,7 +3002,7 @@ function SourcesPanel({ onChanged }: { onChanged: () => void }) {
 
       <form className="source-form" onSubmit={(event) => void addSource(event)}>
         <label>
-          URI (путь, URL, репозиторий, API)
+          Адрес или путь к материалу
           <input
             type="text"
             value={draft.uri}
@@ -2896,6 +3300,16 @@ function KnowledgePanel() {
   const [error, setError] = useState<string | null>(null);
   const [path, setPath] = useState<KnowledgePath | null>(null);
   const [pathBusy, setPathBusy] = useState(false);
+  const [subject, setSubject] = useState("");
+  const [predicate, setPredicate] = useState("");
+  const [factResult, setFactResult] = useState<PersonalFactQuery | null>(null);
+  const [factBusy, setFactBusy] = useState(false);
+  const [draft, setDraft] = useState({ subject: "", predicate: "", object: "", objectIsEntity: false });
+  const [saveBusy, setSaveBusy] = useState(false);
+  const [factNotice, setFactNotice] = useState<string | null>(null);
+  const [factAliases, setFactAliases] = useState<{ canonicalName: string; alias: string }>({ canonicalName: "", alias: "" });
+  const [factCoverage, setFactCoverage] = useState<{ webSources: number; sourcesWithoutEntities: number; emptyRatio: number; tier2Recommended: boolean; note: string } | null>(null);
+  const [factReindex, setFactReindex] = useState<{ indexed: number; skipped: number; note: string } | null>(null);
 
   useEffect(() => {
     if (!hasCore()) {
@@ -2923,8 +3337,43 @@ function KnowledgePanel() {
   const nameOf = (id: string) =>
     graph?.entities.find((entity) => entity.id === id)?.name ?? id;
 
+  const queryFacts = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!subject.trim()) return;
+    setFactBusy(true);
+    setFactNotice(null);
+    try {
+      setFactResult(await bridge.memoryGraphQuery(subject.trim(), predicate.trim() || undefined, 3));
+    } catch (cause) {
+      setError(messageOf(cause));
+    } finally {
+      setFactBusy(false);
+    }
+  };
+
+  const saveFact = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!draft.subject.trim() || !draft.predicate.trim() || !draft.object.trim()) return;
+    setSaveBusy(true);
+    setFactNotice(null);
+    try {
+      const saved = await bridge.memoryGraphRemember(
+        draft.subject.trim(), draft.predicate.trim(), draft.object.trim(), draft.objectIsEntity,
+      );
+      setFactNotice(`Факт сохранён; источник: запись памяти #${saved.source.entryId}.`);
+      setSubject(draft.subject.trim());
+      setDraft({ subject: "", predicate: "", object: "", objectIsEntity: false });
+      setFactResult(await bridge.memoryGraphQuery(draft.subject.trim(), undefined, 3));
+      setFactCoverage(await bridge.memoryGraphCoverage());
+    } catch (cause) {
+      setError(messageOf(cause));
+    } finally {
+      setSaveBusy(false);
+    }
+  };
+
   return (
-    <Panel title="Граф знаний" icon={<Network size={16} />} className="span-2">
+    <Panel title="Граф инструментов и знаний" icon={<Network size={16} />}>
       {error ? <p className="note">{error}</p> : null}
       {graph ? (
         <>
@@ -2993,6 +3442,81 @@ function KnowledgePanel() {
       ) : !error ? (
         <p className="note">Читаю граф…</p>
       ) : null}
+      {factResult?.facts.length ? <p className="note">Найдено фактов: {factResult.facts.length}; глубина ответа ограничена тремя переходами.</p> : null}
+      <hr />
+      <h4>Личные факты</h4>
+      <p className="note">
+        Записываются только явно введённые факты. Поиск по графу ограничен тремя переходами;
+        если граф не знает ответ — показываются совпадения из локальной памяти.
+      </p>
+      <form className="knowledge__form personal-fact-form" onSubmit={(event) => void saveFact(event)}>
+        <input aria-label="Сущность" placeholder="Сущность, например Иван" value={draft.subject}
+          onChange={(event) => setDraft((value) => ({ ...value, subject: event.target.value }))} />
+        <input aria-label="Отношение" placeholder="Отношение, например работает_в" value={draft.predicate}
+          onChange={(event) => setDraft((value) => ({ ...value, predicate: event.target.value }))} />
+        <input aria-label="Значение факта" placeholder="Значение, например Яндекс" value={draft.object}
+          onChange={(event) => setDraft((value) => ({ ...value, object: event.target.value }))} />
+        <label className="memory-check"><input type="checkbox" checked={draft.objectIsEntity} onChange={(event) => setDraft((value) => ({ ...value, objectIsEntity: event.target.checked }))} />Объект — сущность для связанного запроса</label>
+        <button type="submit" className="button" disabled={saveBusy || !draft.subject.trim() || !draft.predicate.trim() || !draft.object.trim()}>
+          <Save size={13} /> {saveBusy ? "Сохраняю…" : "Запомнить явно"}
+        </button>
+      </form>
+      <form className="knowledge__form knowledge-alias-form" onSubmit={(event) => {
+        event.preventDefault();
+        void bridge.memoryGraphAlias(factAliases.canonicalName, factAliases.alias)
+          .then(() => setFactNotice("Алиас добавлен к существующей сущности."))
+          .catch((cause) => setError(messageOf(cause)));
+      }}>
+        <input aria-label="Каноническое имя сущности" placeholder="Каноническое имя" value={factAliases.canonicalName} onChange={(event) => setFactAliases((current) => ({ ...current, canonicalName: event.target.value }))} />
+        <input aria-label="Алиас сущности" placeholder="Алиас или падежная форма" value={factAliases.alias} onChange={(event) => setFactAliases((current) => ({ ...current, alias: event.target.value }))} />
+        <button className="button" type="submit" disabled={!factAliases.canonicalName.trim() || !factAliases.alias.trim()}>Добавить алиас</button>
+        <button className="button" type="button" onClick={() => void bridge.memoryGraphReindex().then(setFactReindex).catch((cause) => setError(messageOf(cause)))}>Переиндексировать явные факты</button>
+        <button className="button" type="button" onClick={() => void bridge.memoryGraphCoverage().then(setFactCoverage).catch((cause) => setError(messageOf(cause)))}>Покрытие</button>
+      </form>
+      {factReindex ? <p className="note" role="status">Индексировано {factReindex.indexed}, без изменений {factReindex.skipped}. {factReindex.note}</p> : null}
+      {factCoverage ? <p className="note">Покрытие knowledge_feed: источников {factCoverage.webSources}; пустых {factCoverage.sourcesWithoutEntities} ({Math.round(factCoverage.emptyRatio * 100)}%). {factCoverage.tier2Recommended ? "Нужна отдельная оценка извлечения Tier 2." : "Tier 2 не рекомендован по текущей метрике."}</p> : null}
+      <form className="knowledge__form fact-query-form" onSubmit={(event) => void queryFacts(event)}>
+        <input aria-label="Искать факты об" placeholder="Спросить о ком/чём" value={subject}
+          onChange={(event) => setSubject(event.target.value)} />
+        <input aria-label="Фильтр отношения" placeholder="Отношение (необязательно)" value={predicate}
+          onChange={(event) => setPredicate(event.target.value)} />
+        <button type="submit" className="button" disabled={factBusy || !subject.trim()}>
+          <Search size={13} /> {factBusy ? "Ищу…" : "Найти факты"}
+        </button>
+      </form>
+      {factNotice ? <p className="note" role="status">{factNotice}</p> : null}
+      {factResult ? (
+      factResult.facts.length > 0 ? (
+          <ul className="chunk-results">
+            {factResult.facts.map((fact) => (
+              <li key={fact.id}>
+                <span className="mono muted">{fact.provenance} · уверенность {Math.round(fact.confidence * 100)}%</span>
+                <p>{fact.subject} — {fact.predicate} → {fact.objectEntity ?? fact.objectValue}</p>
+                <span className="note">
+                  Источник: {fact.sourceEntryId ? `запись #${fact.sourceEntryId} (${fact.sourceDomain}/${fact.sourceKey})` : "не привязан"}
+                </span>
+                <button type="button" className="button button--tiny" onClick={() => {
+                  if (!window.confirm("Удалить этот факт из графа? Исходная запись памяти останется.")) return;
+                  void bridge.memoryGraphForget(fact.id)
+                    .then(() => bridge.memoryGraphQuery(subject.trim(), predicate.trim() || undefined, 3))
+                    .then(setFactResult)
+                    .catch((cause) => setError(messageOf(cause)));
+                }}>Удалить факт</button>
+              </li>
+            ))}
+          </ul>
+        ) : factResult.fallback.length > 0 ? (
+          <ul className="chunk-results">
+            {factResult.fallback.map((entry) => (
+              <li key={entry.id}>
+                <span className="mono muted">Локальный поиск · {entry.category}/{entry.key}</span>
+                <p>{entry.value}</p>
+                <span className="note">Источник: {entry.source}</span>
+              </li>
+            ))}
+          </ul>
+        ) : <p className="note">В графе и локальной памяти совпадений нет. IXI не стала придумывать ответ.</p>
+      ) : null}
     </Panel>
   );
 }
@@ -3021,17 +3545,6 @@ function leaseOwnerLabel(owner: string): string {
     return "синтез речи";
   }
   return owner;
-}
-
-function modeLabel(mode: NonNullable<SystemState["ai"]["mode"]>): string {
-  switch (mode) {
-    case "local":
-      return "локальный";
-    case "remote":
-      return "удалённый";
-    case "unavailable":
-      return "недоступен";
-  }
 }
 
 /** Панель «Целостность»: фактическое состояние файлов манифеста. */

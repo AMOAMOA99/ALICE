@@ -403,17 +403,21 @@ fn step_12_2_selection_uses_real_resources_and_installed_models() {
         assert!(selection.rationale.contains("RAM"));
         assert!(selection.rationale.contains("VRAM"));
 
-        // Модель 7B в каталоге есть, но не установлена: честная недоступность.
-        let missing = ixi_ai::find_model("qwen2.5-7b-instruct-q4").expect("каталог");
+        // Каталог знает модель, но её файла нет: честная недоступность.
+        // Берём существующую запись каталога и подменяем только имя файла —
+        // тест не должен зависеть от того, какие модели пользователь уже
+        // установил (7B может быть скачана намеренно).
+        let missing = ixi_ai::ModelSpec {
+            file: "not-installed-criteria.gguf",
+            ..ixi_ai::find_model("qwen2.5-7b-abliterated-q4").expect("каталог")
+        };
         assert!(!local.runtime().is_installed(&missing));
         let error = local
             .runtime()
             .require_model(&missing)
             .expect_err("нет файла");
         assert!(matches!(error, ixi_ai::AiError::Unavailable { .. }));
-        assert!(error
-            .to_string()
-            .contains("qwen2.5-7b-instruct-q4_k_m.gguf"));
+        assert!(error.to_string().contains("not-installed-criteria.gguf"));
 
         // Запуск и остановка: после остановки провайдер честно недоступен.
         let prepared = start_local();

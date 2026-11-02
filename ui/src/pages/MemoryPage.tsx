@@ -18,6 +18,7 @@ import {
   ShieldCheck,
   Trash2,
   Upload,
+  BookOpen,
 } from "lucide-react";
 import { bridge } from "../lib/bridge";
 import { formatBytes, statusLabel } from "../lib/format";
@@ -29,6 +30,7 @@ import type {
   MemoryPruneReport,
   SystemState,
   Telemetry,
+  WikiPage as WikiPageType,
 } from "../lib/types";
 import { Panel, StatusPill } from "../components/Panel";
 
@@ -151,6 +153,7 @@ export function MemoryPage({
     key: "",
     value: "",
   });
+  const [editing, setEditing] = useState<{ id: number; value: string } | null>(null);
   const [retentionDays, setRetentionDays] = useState("90");
   const [pruneReport, setPruneReport] = useState<MemoryPruneReport | null>(null);
   const [dedupReport, setDedupReport] = useState<MemoryDedupReport | null>(null);
@@ -160,6 +163,39 @@ export function MemoryPage({
   const [replaceWord, setReplaceWord] = useState("");
   const [importReport, setImportReport] =
     useState<MemoryImportReport | null>(null);
+  const [wikiPages, setWikiPages] = useState<WikiPageType[]>([]);
+  const [wikiQuery, setWikiQuery] = useState("");
+  const [wikiTitle, setWikiTitle] = useState("");
+  const [wikiBody, setWikiBody] = useState("");
+  const [wikiBusy, setWikiBusy] = useState(false);
+
+  const loadWiki = useCallback(async (query = wikiQuery) => {
+    try {
+      setWikiPages(await bridge.memoryWikiSearch(query.trim(), 50));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Не удалось загрузить wiki");
+    }
+  }, [wikiQuery]);
+
+  useEffect(() => {
+    void loadWiki("");
+  }, [loadWiki]);
+
+  const saveWikiPage = async (event: FormEvent) => {
+    event.preventDefault();
+    setWikiBusy(true);
+    try {
+      await bridge.memoryWikiSave(wikiTitle, wikiBody);
+      setWikiTitle("");
+      setWikiBody("");
+      setNotice("Wiki-страница сохранена локально с provenance.");
+      await loadWiki("");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Не удалось сохранить страницу wiki");
+    } finally {
+      setWikiBusy(false);
+    }
+  };
 
   const loadEntries = useCallback(async () => {
     setLoading(true);
@@ -309,6 +345,21 @@ export function MemoryPage({
     } finally {
       setBusy(false);
     }
+  };
+
+  const saveEditedEntry = async () => {
+    if (!editing || !editing.value.trim() || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await bridge.memoryEntryUpdate(editing.id, editing.value.trim());
+      setEditing(null);
+      setNotice("Запись изменена; версия сохранена в истории изменений.");
+      await loadEntries();
+      onRefresh?.();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Не удалось изменить запись");
+    } finally { setBusy(false); }
   };
 
   const toggleDomain = async (domain: MemoryDomain) => {
@@ -489,29 +540,51 @@ export function MemoryPage({
 
   return (
     <div className="stack">
+      <Panel title="Личная wiki" icon={<BookOpen size={16} />}>
+        <p className="note">Явные локальные документы, отдельные от извлечённых фактов памяти. Ссылки пишутся как [[slug]]; источники и обратные ссылки сохраняются. Удаление страницы не удаляет память или граф фактов.</p>
+        <form className="knowledge__form" onSubmit={(event) => void saveWikiPage(event)}>
+          <input aria-label="Заголовок wiki-страницы" value={wikiTitle} onChange={(event) => setWikiTitle(event.target.value)} placeholder="Заголовок страницы" />
+          <textarea aria-label="Текст wiki-страницы" value={wikiBody} onChange={(event) => setWikiBody(event.target.value)} rows={4} placeholder="Текст, ссылки [[другая-страница]]" />
+          <button className="button" type="submit" disabled={wikiBusy || !wikiTitle.trim() || !wikiBody.trim()}>{wikiBusy ? "Сохраняю…" : "Сохранить wiki-страницу"}</button>
+        </form>
+        <div className="memory-toolbar">
+          <input aria-label="Поиск по wiki" value={wikiQuery} onChange={(event) => setWikiQuery(event.target.value)} placeholder="Поиск по заголовку и содержимому" />
+          <button className="button button--tiny" type="button" onClick={() => void loadWiki()}><Search size={13} /> Найти</button>
+          <button className="button button--tiny" type="button" onClick={() => { setWikiQuery(""); void loadWiki(""); }}>Все страницы</button>
+        </div>
+        {wikiPages.length === 0 ? <p className="muted">Страницы не найдены.</p> : wikiPages.map((page) => (
+          <details className="learning-skills" key={page.slug}>
+            <summary>{page.title} <span className="muted">· {page.slug} · источник: {page.source}</span></summary>
+            <p className="note">{page.body}</p>
+            <div className="muted">Ссылки: {page.links.length ? page.links.map((slug) => <button className="link" type="button" key={slug} onClick={() => { setWikiQuery(slug); void loadWiki(slug); }}>{slug}</button>) : "—"}</div>
+            <div className="muted">Обратные ссылки: {page.backlinks.length ? page.backlinks.join(", ") : "—"}</div>
+            <button className="button button--tiny" type="button" onClick={() => void bridge.memoryWikiDelete(page.slug).then(() => loadWiki()).catch((cause) => setError(cause instanceof Error ? cause.message : "Ошибка удаления"))}><Trash2 size={12} /> Удалить страницу</button>
+          </details>
+        ))}
+      </Panel>
       <Panel
         title="Память IXI"
         icon={<Brain size={16} />}
         aside={<StatusPill status={memory?.status ?? "initializing"} compact />}
       >
-        <div className="metrics-pair metrics-pair--big">
+          <div className="metrics-pair metrics-pair--big">
           <div>
             <span className="big">{memory?.entries ?? "—"}</span>
             <span className="muted">записей</span>
           </div>
           <div>
             <span className="big">{memory?.domains ?? "—"}</span>
-            <span className="muted">доменов</span>
+              <span className="muted">разделов памяти</span>
           </div>
           <div>
             <span className="big">{formatBytes(memory?.sizeBytes)}</span>
-            <span className="muted">размер базы</span>
+              <span className="muted">занято на диске</span>
           </div>
           <div>
             <span className="big">
               {memory ? `${active}/${rows.length || 0}` : "—"}
             </span>
-            <span className="muted">активных доменов</span>
+              <span className="muted">включённых разделов</span>
           </div>
         </div>
         <p className="note">
@@ -520,16 +593,16 @@ export function MemoryPage({
       </Panel>
 
       <Panel
-        title="Что собрано"
+        title="Какие данные сохранены"
         icon={<Database size={16} />}
-        aside={<span className="tag mono">SQLite</span>}
+        aside={<span className="tag">Состав памяти</span>}
       >
         {rows.length > 0 ? (
           <div className="table-wrap">
             <table className="memory-table">
               <thead>
                 <tr>
-                  <th scope="col">Тип данных</th>
+                  <th scope="col">Раздел</th>
                   <th scope="col" className="memory-table__num">
                     Записей
                   </th>
@@ -595,10 +668,9 @@ export function MemoryPage({
         ) : (
           <div className="empty empty--page">
             <Database size={26} />
-            <strong>Таблица памяти недоступна</strong>
+              <strong>Не удалось загрузить разделы памяти</strong>
             <span>
-              Ядро не вернуло разбивку по доменам. Оболочка не придумывает
-              записи и проценты.
+              Пока нет данных о том, что сохранено. Ничего не показываем наугад.
             </span>
           </div>
         )}
@@ -616,7 +688,7 @@ export function MemoryPage({
               disabled={busy}
               onClick={() => void copyExport()}
             >
-              экспорт JSON
+              Скопировать копию
             </button>
           </div>
         }
@@ -649,7 +721,7 @@ export function MemoryPage({
               checked={filters.includeDisabled}
               onChange={toggleIncludeDisabled}
             />
-            отключённые
+            выключенные
           </label>
           <label
             className="memory-check"
@@ -660,7 +732,7 @@ export function MemoryPage({
               checked={filters.similar}
               onChange={toggleSimilar}
             />
-            похожие
+            искать похожее
           </label>
           <button type="submit" className="button button--primary" disabled={loading}>
             Найти
@@ -745,8 +817,8 @@ export function MemoryPage({
         {loading ? (
           <div className="empty">
             <RefreshCw size={20} />
-            <strong>Читаю память</strong>
-            <span>Запрос к SQLite выполняется, данные не подменяются.</span>
+            <strong>Загружаю сохранённые записи</strong>
+            <span>Получаю ваши данные из приложения.</span>
           </div>
         ) : entries.length > 0 ? (
           <div className="table-wrap">
@@ -797,6 +869,14 @@ export function MemoryPage({
                           type="button"
                           className="link"
                           disabled={busy}
+                          onClick={() => setEditing({ id: entry.id, value: entry.value })}
+                        >
+                          изменить
+                        </button>
+                        <button
+                          type="button"
+                          className="link"
+                          disabled={busy}
                           onClick={() => void toggleEntry(entry)}
                         >
                           {entry.disabled ? "вернуть" : "скрыть"}
@@ -827,10 +907,14 @@ export function MemoryPage({
             </span>
           </div>
         )}
+        {editing ? <div className="notice notice--warn" role="dialog" aria-label="Редактирование записи">
+          <label>Новое значение<textarea value={editing.value} onChange={(event) => setEditing({ ...editing, value: event.target.value })} rows={3} /></label>
+          <button type="button" className="button button--primary" disabled={busy || !editing.value.trim()} onClick={() => void saveEditedEntry()}>Сохранить новую версию</button>
+          <button type="button" className="button" onClick={() => setEditing(null)}>Отмена</button>
+        </div> : null}
         <p className="note">
-          Показаны до 200 записей ключ-значение, сначала недавно изменённые.
-          Поиск идёт по ключу, значению и источнику без учёта регистра; заметки,
-          история задач и статистика видны в таблице доменов выше.
+          Показаны последние 200 записей. Можно искать по названию, содержимому
+          или источнику; дополнительные сведения приведены выше.
         </p>
       </Panel>
 
@@ -857,10 +941,10 @@ export function MemoryPage({
           </p>
         </Panel>
 
-        <Panel title="Связь с телеметрией" icon={<Layers size={16} />}>
+        <Panel title="Сводка памяти" icon={<Layers size={16} />}>
           <ul className="facts">
             <li>
-              <span>Снимок телеметрии</span>
+              <span>По данным компьютера</span>
               <strong>
                 {telemetry?.memoryEntries != null
                   ? `${telemetry.memoryEntries} записей`
@@ -872,13 +956,13 @@ export function MemoryPage({
               <strong>{statusLabel(memory?.status ?? "initializing")}</strong>
             </li>
             <li>
-              <span>Источник</span>
-              <strong>ixi-memory</strong>
+              <span>Хранится</span>
+              <strong>На этом компьютере</strong>
             </li>
           </ul>
           <p className="note">
-            Телеметрия и таблица читают один и тот же SQLite. Расхождение
-            означает, что снимки сделаны в разные моменты, а не разные базы.
+            Сводка и список записей берутся из одного хранилища. Иногда они
+            могут обновиться в разные моменты.
           </p>
         </Panel>
 
@@ -957,7 +1041,7 @@ export function MemoryPage({
 
           <details className="memory-add memory-import">
             <summary>
-              <Upload size={14} /> Импорт JSON
+              <Upload size={14} /> Восстановить из копии
             </summary>
             <div className="memory-import__body">
               <input
@@ -970,8 +1054,8 @@ export function MemoryPage({
                 value={importJson}
                 onChange={(event) => setImportJson(event.target.value)}
                 rows={4}
-                placeholder="Или вставьте JSON снимка ixi.memory.snapshot.v1"
-                aria-label="JSON для импорта"
+                placeholder="Или вставьте содержимое файла резервной копии"
+                aria-label="Содержимое резервной копии"
               />
               <label className="memory-check">
                 <input
@@ -1007,7 +1091,7 @@ export function MemoryPage({
                 }
                 onClick={() => void importMemory()}
               >
-                Импортировать
+                Восстановить
               </button>
               <p className="note">
                 Слияние обновляет совпадающие ключи и добавляет новые. Замена
