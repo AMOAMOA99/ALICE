@@ -28,6 +28,7 @@ mod feed;
 mod install;
 mod onboarding;
 mod reading;
+mod scheduler;
 mod updates;
 
 pub use components::{
@@ -48,8 +49,6 @@ pub use onboarding::{
 pub use reading::{reading_state, set_reading, ReadingState};
 pub use updates::{UpdateCheck, UpdateInstall};
 
-#[cfg(windows)]
-use ixi_platform::windows::{qwen_tts, QwenSpeechService};
 use ixi_platform::{Platform, SpeechRequest, SpeechService, VoiceReference};
 use ixi_telemetry::{Metrics, Sampler};
 
@@ -436,10 +435,7 @@ struct VoiceSettings {
 
 fn voice_settings_snapshot(desktop: &Desktop) -> VoiceSettings {
     let settings = read_ui_settings();
-    #[cfg(windows)]
-    let qwen_available = qwen_tts::available();
-    #[cfg(not(windows))]
-    let qwen_available = false;
+    let qwen_available = ixi_platform::neural_voice_available();
     let reference = settings.voice_clone_reference.trim();
     let clone_reference_present =
         !reference.is_empty() && std::path::Path::new(reference).is_file();
@@ -497,7 +493,6 @@ fn stop_speech(desktop: &Arc<Desktop>) -> Result<(), String> {
 /// Возвращает `true`, если загрузка действительно запущена. Если движок
 /// недоступен, это честный отказ, а не «прогрето» на пустом месте.
 fn warm_voice(desktop: &Arc<Desktop>) -> Result<bool, String> {
-    #[cfg(windows)]
     if let Some(qwen) = &desktop.qwen {
         if qwen.is_loaded() {
             return Ok(false);
@@ -511,7 +506,6 @@ fn warm_voice(desktop: &Arc<Desktop>) -> Result<bool, String> {
         qwen.warm_in_background();
         return Ok(true);
     }
-    let _ = desktop;
     Err("Нейроголос недоступен: Qwen3-TTS не установлен".to_string())
 }
 
@@ -918,14 +912,7 @@ struct QwenStatus {
 }
 
 fn qwen_tts_model_label() -> &'static str {
-    #[cfg(windows)]
-    {
-        qwen_tts::MODEL_NAME
-    }
-    #[cfg(not(windows))]
-    {
-        "Qwen3-TTS"
-    }
+    ixi_platform::neural_voice_model()
 }
 
 /// Единственный голосовой движок — Qwen3-TTS с клонированным голосом.
@@ -956,26 +943,19 @@ fn clone_reference_for(settings: &UiSettings) -> Option<VoiceReference> {
     })
 }
 
-fn qwen_status(_desktop: &Desktop) -> Option<QwenStatus> {
-    #[cfg(windows)]
-    {
-        _desktop.qwen.as_ref().map(|qwen| {
-            let metrics = qwen.metrics();
-            QwenStatus {
-                language: metrics.language,
-                model: metrics.model,
-                vram_mb: metrics.vram_peak_mb,
-                latency_ms: metrics.synth_ms,
-                rtf: metrics.rtf,
-                cached: metrics.cached,
-                error: metrics.last_error,
-            }
-        })
-    }
-    #[cfg(not(windows))]
-    {
-        None
-    }
+fn qwen_status(desktop: &Desktop) -> Option<QwenStatus> {
+    desktop.qwen.as_ref().map(|qwen| {
+        let metrics = qwen.metrics();
+        QwenStatus {
+            language: metrics.language,
+            model: metrics.model,
+            vram_mb: metrics.vram_peak_mb,
+            latency_ms: metrics.synth_ms,
+            rtf: metrics.rtf,
+            cached: metrics.cached,
+            error: metrics.last_error,
+        }
+    })
 }
 
 struct EventLog {
@@ -1027,8 +1007,7 @@ pub struct Desktop {
     /// Qwen3-TTS, если модель и CUDA-окружение найдены. Тот же экземпляр
     /// используется как единственный голосовой движок, поэтому метрики
     /// доступны панели.
-    #[cfg(windows)]
-    qwen: Option<Arc<QwenSpeechService>>,
+    qwen: Option<Arc<dyn ixi_platform::NeuralVoice>>,
     /// Тот же движок, но с записью в журнале VRAM (Фаза 2).
     ///
     /// `qwen` — сам воркер (предзагрузка, метрики), `tts` — он же в обёртке,
@@ -1100,48 +1079,28 @@ impl Desktop {
         );
 
         let mut platform = Platform::current().ok();
-        #[cfg(windows)]
         if let Some(platform) = platform.as_mut() {
-            if let Some(system_root) = std::env::var_os("WINDIR") {
-                let player = std::path::PathBuf::from(system_root)
-                    .join("System32")
-                    .join("rundll32.exe");
-                if player.is_file() {
-                    let _ = platform.apps_mut().register(
-                        ixi_platform::apps::AppEntry::new(
-                            "media.default-player",
-                            "Системный обработчик медиафайлов",
-                            player,
-                        )
-                        .with_arg("url.dll,FileProtocolHandler"),
-                    );
-                }
-            }
+            platform.register_system_handlers();
         }
         let platform_ok = platform.is_some();
         // Qwen выбирается только при явно доступных файлах модели и
         // Python-окружении; CUDA проверяется первым синтезом, а не при старте.
         // Другого голосового движка нет: резервный Silero не подставляется.
-        #[cfg(windows)]
-        let qwen = qwen_tts::available().then(|| Arc::new(QwenSpeechService::new()));
+        let qwen = ixi_platform::open_neural_voice();
         // Учёт VRAM вокруг того же движка: лиза берётся до загрузки модели, а
         // вытеснение останавливает воркер. Без этого «свободно» считалось по
         // драйверу, и загруженный синтез не был записан нигде.
-        #[cfg(windows)]
         let tts: Option<Arc<ixi_voice::MeteredSpeech>> = qwen.as_ref().map(|qwen| {
             Arc::new(ixi_voice::MeteredSpeech::new(
-                Arc::clone(qwen) as Arc<dyn ixi_platform::SpeechService>,
+                qwen.as_speech(),
                 "tts:qwen3",
                 ixi_resources::ComponentBudget::tts().vram_bytes,
             ))
         });
-        #[cfg(not(windows))]
-        let tts: Option<Arc<ixi_voice::MeteredSpeech>> = None;
         // Предзагрузка модели Qwen3-TTS в фоне (этап 6): убирает ~28 с
         // холодной загрузки с критического пути первого синтеза. Включается
         // переменной IXI_QWEN3_PRELOAD=1; по умолчанию выключена, чтобы не
         // увеличивать время запуска всей системы.
-        #[cfg(windows)]
         if let Some(qwen) = &qwen {
             if std::env::var("IXI_QWEN3_PRELOAD")
                 .map(|v| v == "1")
@@ -1179,7 +1138,6 @@ impl Desktop {
             platform_ok,
             platform,
             speech,
-            #[cfg(windows)]
             qwen,
             tts,
             resources: Mutex::new(ixi_resources::ResourceManager::with_profile(
@@ -2109,6 +2067,16 @@ async fn send_command(
 
     let worker = Arc::clone(&desktop);
     let worker_text = clean.clone();
+    // Связность диалога: последние целые обмены из зашифрованной памяти
+    // уходят в системную инструкцию как справка. Текст просьбы остаётся
+    // чистым — маршрутизация («открой…», «найди…») работает на актуальной
+    // фразе, а не на воспоминаниях. Ошибка чтения — не повод отказывать:
+    // ответ просто без контекста.
+    let dialogue_context = if voice {
+        String::new()
+    } else {
+        recent_dialogue_context(&desktop, 4)
+    };
     let began = Instant::now();
     let outcome = tokio::task::spawn_blocking(move || {
         // Команда, пришедшая во время загрузки модели, — нормальный случай, а
@@ -2138,7 +2106,7 @@ async fn send_command(
         let answer = if voice {
             runtime.ask_voice_with(&worker_text, Some(confirmer))
         } else {
-            runtime.ask_confirming(&worker_text, confirmer)
+            runtime.ask_confirming_with_context(&worker_text, confirmer, &dialogue_context)
         };
         answer.map_err(|error| error.to_string())
     })
@@ -2148,8 +2116,9 @@ async fn send_command(
     let duration_ms = began.elapsed().as_millis() as u64;
     match outcome {
         Ok(answer) => {
-            // Сбор истории opt-in. При выключенной функции в БД не попадают
-            // ни запрос, ни ответ пользователя.
+            // Сбор истории включён по умолчанию (локальная шифрованная база,
+            // секреты фильтруются) и выключается из интерфейса: без записи
+            // не было бы и чтения, а модель без чтения — амнезиак.
             if let Ok(db) = ixi_memory::MemoryDb::open_secure(&desktop.memory_path) {
                 let _ = db.record_conversation_turn(
                     &clean,
@@ -4460,57 +4429,6 @@ fn evolution_schedule_delete(desktop: &Arc<Desktop>, id: String) -> Result<bool,
     db.delete_schedule_draft(&id).map_err(|e| e.to_string())
 }
 
-fn process_due_schedule_notifications(desktop: &Arc<Desktop>) -> Result<usize, String> {
-    let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path)
-        .map_err(|error| error.to_string())?;
-    let mut due = db.pending_schedule_notifications().map_err(|error| {
-        format!("Не удалось восстановить захваченные уведомления scheduler-а: {error}")
-    })?;
-    due.extend(
-        db.claim_due_schedule_notifications(ixi_memory::now_millis())
-            .map_err(|error| format!("Не удалось забрать задания scheduler-а: {error}"))?,
-    );
-    let count = due.len();
-    let mut first_error = None;
-    for notification in due {
-        let emitted = desktop.events.lock().map(|mut log| {
-            log.push(
-                "schedule_notification",
-                "scheduler",
-                format!("{}: {}", notification.name, notification.message),
-                "info",
-            );
-            log.items.first().map(|event| event.id)
-        });
-        match emitted {
-            Ok(Some(event_id)) => {
-                if let Err(error) =
-                    db.complete_schedule_notification(&notification.id, notification.scheduled_ms)
-                {
-                    first_error.get_or_insert_with(|| {
-                        format!("Уведомление создано, но история scheduler-а не закрыта: {error}")
-                    });
-                    continue;
-                }
-                let _ = event_id;
-            }
-            Ok(None) => {
-                first_error
-                    .get_or_insert_with(|| "Не удалось получить event id уведомления".to_string());
-            }
-            Err(_) => {
-                first_error.get_or_insert_with(|| {
-                    "Event feed заблокирован; уведомление осталось pending".to_string()
-                });
-            }
-        }
-    }
-    if let Some(error) = first_error {
-        return Err(error);
-    }
-    Ok(count)
-}
-
 fn smarthome_devices(desktop: &Arc<Desktop>) -> Result<Vec<serde_json::Value>, String> {
     let db = ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?;
     db.with_conn(|conn| {
@@ -5211,19 +5129,13 @@ struct MediaNowPlaying {
     playing: bool,
 }
 
-#[cfg(windows)]
 fn read_now_playing() -> Option<MediaNowPlaying> {
-    ixi_platform::windows::now_playing::now_playing().map(|np| MediaNowPlaying {
+    ixi_platform::now_playing().map(|np| MediaNowPlaying {
         title: np.title,
         artist: np.artist,
         app: np.app,
         playing: np.playing,
     })
-}
-
-#[cfg(not(windows))]
-fn read_now_playing() -> Option<MediaNowPlaying> {
-    None
 }
 
 /// Текущий медиасеанс. `None` — честное «ничего не играет»/недоступно.
@@ -5331,6 +5243,30 @@ fn boot_runtime(desktop: Arc<Desktop>) {
 // ---------------------------------------------------------------------------
 // Вспомогательное
 // ---------------------------------------------------------------------------
+
+/// Недавний диалог для связности: целые пары реплик из зашифрованной памяти.
+///
+/// Каждая реплика обрезана: справка не должна вытеснять инструкцию. Пустая
+/// строка — истории нет, сбор выключен или память не открылась.
+fn recent_dialogue_context(desktop: &Desktop, turns: usize) -> String {
+    let Ok(db) = ixi_memory::MemoryDb::open_secure(&desktop.memory_path) else {
+        return String::new();
+    };
+    let Ok(turns) = db.recent_conversation_turns(turns) else {
+        return String::new();
+    };
+    turns
+        .iter()
+        .map(|(user, assistant)| {
+            format!(
+                "— пользователь: {}\n— ты: {}",
+                truncate(user, 400),
+                truncate(assistant, 400)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -6347,14 +6283,48 @@ fn spawn_schedule_worker(desktop: Arc<Desktop>) {
     {
         return;
     }
-    std::thread::spawn(move || loop {
-        if process_due_schedule_notifications(&desktop).is_err() {
-            desktop
-                .schedule_worker_started
-                .store(false, std::sync::atomic::Ordering::SeqCst);
-            break;
+    std::thread::spawn(move || {
+        let mut watch = scheduler::FileWatch::default();
+        // Одно соединение на поток: открытие базы делает полный
+        // `PRAGMA integrity_check`, и платить за это на каждом тике незачем.
+        let mut state = scheduler::WorkerState::new();
+        loop {
+            if state.connection().is_none() {
+                match ixi_memory::MemoryDb::open_secure(&desktop.memory_path) {
+                    Ok(opened) => {
+                        let opened = Arc::new(opened);
+                        // Задания «при запуске IXI» ставятся в очередь на первом
+                        // успешном открытии — до первого прохода.
+                        if state.connected(Arc::clone(&opened)) {
+                            scheduler::fire_startup(&opened);
+                        }
+                    }
+                    Err(error) => {
+                        scheduler::report_failure(
+                            &desktop,
+                            &format!("база расписаний не открыта: {error}"),
+                        );
+                        std::thread::sleep(std::time::Duration::from_millis(state.failed()));
+                        continue;
+                    }
+                }
+            }
+            let Some(handle) = state.connection().cloned() else {
+                continue;
+            };
+            match scheduler::run_due(&desktop, &mut watch, &handle) {
+                Ok(_) => {
+                    std::thread::sleep(std::time::Duration::from_millis(state.succeeded()));
+                }
+                Err(error) => {
+                    // Отказ базы: соединение закрываем и пробуем снова с растущей
+                    // паузой. Поток не умирает — иначе расписания замолчали бы до
+                    // перезапуска приложения.
+                    scheduler::report_failure(&desktop, &error);
+                    std::thread::sleep(std::time::Duration::from_millis(state.failed()));
+                }
+            }
         }
-        std::thread::sleep(std::time::Duration::from_millis(500));
     });
 }
 

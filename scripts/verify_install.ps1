@@ -52,6 +52,8 @@ $required = @(
     "IXI.exe",
     "resources\core\ixi-core-daemon.exe",
     "resources\scripts\fetch_runtime.ps1",
+    "resources\browser-extension\manifest.json",
+    "resources\browser-extension\service_worker.js",
     "resources\app\dist\main.js",
     "ui\dist\index.html",
     "assets\ixi.ico",

@@ -1,0 +1,16 @@
+{
+  "manifest_version": 3,
+  "name": "IXI Internet Bridge",
+  "version": "1.0.5",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtWwQaYwlUFInBRJ39hQL38w2R2gl5cv9f0bxKwXfhzulDxfgRnZ2fqoni3sj6vt4uqfppTWB/rDHAxbYGfnst5izS49rf9YAzppC85ZPvPi6eJXTnLAix6uFsiwjRH8f9t/XvYuLp/xjy/dgW5PXJFEHxWXV5YpYwIsqakqrzWCLGjwWj0UYv9dSRv5NES1AAXBjT69lOXWZk1d84nGAKuCqNzVkhtYqp+ihcIdgpDZlWU4wjdnYeVHaDMB+oYhFOEOF89OYuXi+PdixQrWm2UYd0FbfckNvMkFbzhYrn+xJ/qe5vc9qcTlYq6ccUxmDqpUTt6gs07xL7bg5KesQPQIDAQAB",
+  "description": "Даёт IXI доступ к поиску и управлению текущими вкладками Chrome по явным командам владельца.",
+  "permissions": ["tabs", "scripting", "activeTab", "alarms"],
+  "host_permissions": [
+    "http://*/*",
+    "https://*/*",
+    "http://127.0.0.1:43444/*"
+  ],
+  "background": {
+    "service_worker": "service_worker.js"
+  }
+}

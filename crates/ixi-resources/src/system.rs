@@ -108,7 +108,7 @@ impl SystemSnapshot {
 /// тяжёлого компонента), а не в цикле.
 pub fn detect_gpu() -> Option<GpuInfo> {
     let mut command = std::process::Command::new("nvidia-smi");
-    hide_console(&mut command);
+    ixi_platform::hide_console(&mut command);
     let output = command
         .args([
             "--query-gpu=name,memory.total,memory.used,utilization.gpu",
@@ -150,16 +150,6 @@ fn parse_nvidia_smi(text: &str) -> Option<GpuInfo> {
         utilization_pct,
     })
 }
-
-/// Скрыть окно консоли у дочернего процесса.
-#[cfg(windows)]
-fn hide_console(command: &mut std::process::Command) {
-    use std::os::windows::process::CommandExt;
-    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-}
-
-#[cfg(not(windows))]
-fn hide_console(_command: &mut std::process::Command) {}
 
 /// Свободное место на диске, где лежит каталог.
 ///

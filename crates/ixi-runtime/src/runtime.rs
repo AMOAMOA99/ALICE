@@ -442,11 +442,22 @@ impl Runtime {
         text: &str,
         confirmer: Arc<dyn Confirmer>,
     ) -> Result<Answer, String> {
+        self.ask_confirming_with_context(text, confirmer, "")
+    }
+
+    /// То же с недавним диалогом: без контекста модель не помнит предыдущие
+    /// реплики. `context` — справка для системной инструкции, не команды.
+    pub fn ask_confirming_with_context(
+        &self,
+        text: &str,
+        confirmer: Arc<dyn Confirmer>,
+        context: &str,
+    ) -> Result<Answer, String> {
         // Цепочка одна на просьбу: откат с облака на локальную модель не должен
         // выглядеть как два разных запроса.
         let chain = self.new_chain(text);
         if let Some(remote) = &self.remote {
-            match self.ask_in_chain(remote, text, Some(confirmer.clone()), &chain) {
+            match self.ask_in_chain(remote, text, Some(confirmer.clone()), &chain, context) {
                 Ok(answer) => return Ok(answer),
                 Err(error) => {
                     warn!("удалённый провайдер не ответил ({error}); откат на локальную модель");
@@ -458,8 +469,13 @@ impl Runtime {
             .as_ref()
             .ok_or_else(|| "модель не подготовлена".to_string())?;
         resident.ai.server.mark_serving();
-        let outcome =
-            self.ask_in_chain(resident.ai.server.provider(), text, Some(confirmer), &chain);
+        let outcome = self.ask_in_chain(
+            resident.ai.server.provider(),
+            text,
+            Some(confirmer),
+            &chain,
+            context,
+        );
         resident.ai.server.mark_idle();
         outcome
     }
@@ -752,19 +768,21 @@ impl Runtime {
         confirmer: Option<Arc<dyn Confirmer>>,
     ) -> Result<Answer, String> {
         let chain = self.new_chain(text);
-        self.ask_in_chain(provider, text, confirmer, &chain)
+        self.ask_in_chain(provider, text, confirmer, &chain, "")
     }
 
     /// То же, но в заданной цепочке: откат с облака на локальную модель не
-    /// должен плодить цепочки.
+    /// должен плодить цепочки. `context` — недавний диалог для связности
+    /// (справка в системной инструкции); пустая строка — контекста нет.
     fn ask_in_chain(
         &self,
         provider: &dyn ixi_ai::AiProvider,
         text: &str,
         confirmer: Option<Arc<dyn Confirmer>>,
         chain: &Chain,
+        context: &str,
     ) -> Result<Answer, String> {
-        let outcome = agent::run_agent_with(provider, text, confirmer, chain)?;
+        let outcome = agent::run_agent_with_context(provider, text, confirmer, chain, context)?;
         Ok(Answer {
             text: outcome.text,
             actions: outcome.actions,

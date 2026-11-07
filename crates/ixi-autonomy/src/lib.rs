@@ -9,6 +9,7 @@
 
 pub mod admin;
 pub mod bench;
+mod browser_extension;
 pub mod browser_tools;
 pub mod dev;
 pub mod development;
@@ -29,7 +30,7 @@ pub use admin::{Admin, Installer, Package, ServiceState};
 pub use bench::{run_uia_benchmark, verdict_uia, GroundTruthUia, GroundingReport, Verdict};
 pub use browser_tools::{
     browser_contracted_tools, BrowserClickTool, BrowserOpenTool, BrowserSearchTool,
-    BrowserStateTool,
+    BrowserStateTool, InternetTool,
 };
 pub use dev::{DevAgent, DevCommand, DevOutcome};
 pub use development::{DevelopmentManager, PreparedChange, Proposal, Signal};

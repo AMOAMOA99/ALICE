@@ -35,7 +35,7 @@ pub fn base_contracted_tools(
 /// То же, но `app.open` запускает через платформу.
 ///
 /// Платформенный запуск поднимает окно уже работающей программы, а не
-/// открывает второе; без него остаётся оболочка (`cmd start`).
+/// открывает второе; без платформы `app.open` честно отвечает «недоступно».
 pub fn base_contracted_tools_with_app_launcher(
     read_roots: Vec<PathBuf>,
     write_roots: Vec<PathBuf>,
@@ -64,8 +64,10 @@ pub fn base_contracted_tools_with(
     vec![
         std::sync::Arc::new(TimeTool),
         std::sync::Arc::new(SysInfoTool),
-        std::sync::Arc::new(AppOpenTool { launcher }),
-        std::sync::Arc::new(UrlOpenTool),
+        std::sync::Arc::new(AppOpenTool {
+            launcher: launcher.clone(),
+        }),
+        std::sync::Arc::new(UrlOpenTool { launcher }),
         std::sync::Arc::new(FileFindTool {
             read_roots: read_roots.clone(),
         }),
@@ -76,6 +78,30 @@ pub fn base_contracted_tools_with(
         std::sync::Arc::new(TimerSetTool::new()),
         std::sync::Arc::new(ProcListTool),
     ]
+}
+
+/// Полный набор: базовые инструменты плюс файловый менеджер.
+///
+/// `fm_read_roots` и `write_roots` задают границы файлового менеджера, а
+/// `trash_dir` — корзину и журнал его операций (обычно каталог данных
+/// приложения). Без корзины изменяющие операции не предлагаются вовсе.
+pub fn base_contracted_tools_full(
+    read_roots: Vec<PathBuf>,
+    write_roots: Vec<PathBuf>,
+    notes_dir: PathBuf,
+    launcher: Option<std::sync::Arc<dyn crate::base::AppLauncher>>,
+    volume: Option<std::sync::Arc<dyn VolumeController>>,
+    fm_read_roots: &[PathBuf],
+    trash_dir: PathBuf,
+) -> Vec<std::sync::Arc<dyn ContractedTool>> {
+    let mut tools =
+        base_contracted_tools_with(read_roots, write_roots.clone(), notes_dir, launcher, volume);
+    tools.extend(crate::files::file_manager_tools(
+        fm_read_roots,
+        &write_roots,
+        trash_dir,
+    ));
+    tools
 }
 
 /// Собрать набор базовых инструментов, доступных ядру.
@@ -100,7 +126,7 @@ pub fn build_base_tools(
         Arc::new(TimeTool),
         Arc::new(SysInfoTool),
         Arc::new(AppOpenTool::default()),
-        Arc::new(UrlOpenTool),
+        Arc::new(UrlOpenTool::default()),
         Arc::new(FileFindTool {
             read_roots: read_roots.clone(),
         }),

@@ -102,11 +102,14 @@ impl MemoryDb {
         })
     }
 
-    /// Текущее состояние индекса; по умолчанию запись выключена.
+    /// Текущее состояние индекса; по умолчанию запись включена: хранится
+    /// локально в шифрованной базе, секреты отфильтрованы, выключается
+    /// из интерфейса. Раньше был opt-in — модель выглядела амнезиаком
+    /// (2026-11-02: «она не помнит своё прошлое сообщение»).
     pub fn conversation_history_enabled(&self) -> Result<bool, DbError> {
         self.with_conn(|conn| {
             conn.execute(
-                "INSERT OR IGNORE INTO conversation_history_settings(singleton, enabled) VALUES (1, 0)",
+                "INSERT OR IGNORE INTO conversation_history_settings(singleton, enabled) VALUES (1, 1)",
                 [],
             )?;
             conn.query_row(
@@ -135,7 +138,7 @@ impl MemoryDb {
         self.with_conn(|conn| {
             let tx = conn.unchecked_transaction()?;
             tx.execute(
-                "INSERT OR IGNORE INTO conversation_history_settings(singleton, enabled) VALUES (1, 0)",
+                "INSERT OR IGNORE INTO conversation_history_settings(singleton, enabled) VALUES (1, 1)",
                 [],
             )?;
             tx.execute(
@@ -201,7 +204,7 @@ impl MemoryDb {
         self.with_conn(|conn| {
             let tx = conn.unchecked_transaction()?;
             tx.execute(
-                "INSERT OR IGNORE INTO conversation_history_settings(singleton, enabled) VALUES (1, 0)",
+                "INSERT OR IGNORE INTO conversation_history_settings(singleton, enabled) VALUES (1, 1)",
                 [],
             )?;
             let enabled: i64 = tx.query_row(
@@ -281,7 +284,7 @@ impl MemoryDb {
         self.with_conn(|conn| {
             let tx = conn.unchecked_transaction()?;
             tx.execute(
-                "INSERT OR IGNORE INTO conversation_history_settings(singleton, enabled) VALUES (1, 0)",
+                "INSERT OR IGNORE INTO conversation_history_settings(singleton, enabled) VALUES (1, 1)",
                 [],
             )?;
             let enabled: i64 = tx.query_row(
@@ -364,6 +367,45 @@ impl MemoryDb {
         })
     }
 
+    /// Последние ходы диалога, от старых к новым: пары (пользователь, ассистент).
+    ///
+    /// Незавершённая пара (пользователь без ответа) отбрасывается: в контекст
+    /// модели должны попадать только целые обмены. Пустой результат — значит
+    /// истории нет или сбор выключен.
+    pub fn recent_conversation_turns(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<(String, String)>, DbError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        // Пара — это пользователь и ассистент с одним correlation_id,
+        // записанные атомарно подряд (id ассистента = id пользователя + 1).
+        // Соединение в SQL отрезает обрывки без ответа, сколько бы их ни было,
+        // а простой срез «последних N строк» ломался бы на хвостовом обрывке.
+        let mut rows: Vec<(String, String)> = self.with_conn(|conn| {
+            let mut statement = conn.prepare_cached(
+                "SELECT u.content, a.content
+                 FROM conversation_history u
+                 JOIN conversation_history a
+                   ON a.kind = 'assistant' AND a.id = u.id + 1
+                  AND a.correlation_id = u.correlation_id
+                 WHERE u.kind = 'user'
+                 ORDER BY u.id DESC
+                 LIMIT ?1",
+            )?;
+            let mapped = statement
+                .query_map([limit], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(mapped)
+        })?;
+        rows.reverse();
+        Ok(rows)
+    }
+
     /// Удалить запись истории по id (для пользовательской очистки).
     pub fn forget_conversation(&self, id: i64) -> Result<bool, DbError> {
         if id <= 0 {
@@ -414,15 +456,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn history_is_opt_in_and_fts_search_respects_time_range() {
+    fn history_is_on_by_default_and_fts_search_respects_time_range() {
         let db = MemoryDb::open_in_memory().unwrap();
-        assert!(!db.conversation_history_enabled().unwrap());
-        assert_eq!(
-            db.record_conversation("user", "попросил найти отчёт", "chat", "c1")
-                .unwrap(),
-            0
-        );
-        db.set_conversation_history_enabled(true).unwrap();
+        assert!(db.conversation_history_enabled().unwrap());
         let id = db
             .record_conversation("user", "попросил найти отчёт", "chat", "c1")
             .unwrap();
@@ -501,5 +537,28 @@ mod tests {
         assert_eq!(db.conversation_history_count().unwrap(), 2);
         let hits = db.search_conversation("вопрос", None, None, 10).unwrap();
         assert_eq!(hits[0].correlation_id, "turn-1");
+    }
+
+    #[test]
+    fn recent_turns_returns_whole_pairs_in_chronological_order() {
+        let db = MemoryDb::open_in_memory().unwrap();
+        db.set_conversation_history_enabled(true).unwrap();
+        db.record_conversation_turn("первый вопрос", "первый ответ", "chat", "r1")
+            .unwrap();
+        db.record_conversation_turn("второй вопрос", "второй ответ", "chat", "r2")
+            .unwrap();
+        // Обрывок без ответа не должен попадать в контекст модели.
+        db.record_conversation("user", "висячая реплика без ответа", "chat", "r3")
+            .unwrap();
+        let turns = db.recent_conversation_turns(10).unwrap();
+        assert_eq!(
+            turns,
+            vec![
+                ("первый вопрос".into(), "первый ответ".into()),
+                ("второй вопрос".into(), "второй ответ".into()),
+            ]
+        );
+        assert_eq!(db.recent_conversation_turns(1).unwrap().len(), 1);
+        assert!(db.recent_conversation_turns(0).unwrap().is_empty());
     }
 }

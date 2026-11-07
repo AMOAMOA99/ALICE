@@ -485,9 +485,10 @@ fn memory_commands_round_trip_on_isolated_storage() {
 fn local_features_round_trip_and_unsupported_integrations_fail_closed() {
     let mut daemon = Daemon::start();
 
-    // Личная история остаётся opt-in и поддерживает сохранённые настройки.
+    // Личная история включена по умолчанию (локально, в шифрованной базе)
+    // и поддерживает сохранённые настройки.
     let history = daemon.ok("memory_history_status", json!({}));
-    assert_eq!(history["enabled"], false);
+    assert_eq!(history["enabled"], true);
     let enabled = daemon.ok("memory_history_settings", json!({ "enabled": true }));
     assert_eq!(enabled["enabled"], true);
     assert_eq!(

@@ -10,7 +10,17 @@ use sha2::Digest as _;
 
 use crate::db::{now_millis, DbError, MemoryDb};
 
-/// Одноразовое уведомление, атомарно захваченное scheduler-ом.
+/// Инструменты, которым разрешена автоматизация без человека: макросы и
+/// расписания. Только безопасные по контракту; список один на оба хранилища.
+pub(crate) const SAFE_AUTOMATION_TOOLS: [&str; 5] = [
+    "volume.set",
+    "timer.create",
+    "media.control",
+    "file.find",
+    "memory.search",
+];
+
+/// Срабатывание расписания, атомарно захваченное scheduler-ом.
 #[derive(Debug, Clone)]
 pub struct DueScheduleNotification {
     /// Идентификатор задания.
@@ -21,6 +31,8 @@ pub struct DueScheduleNotification {
     pub message: String,
     /// Запланированное время, Unix ms.
     pub scheduled_ms: i64,
+    /// Что выполнить: уведомление или безопасный инструмент.
+    pub action: crate::schedule_store::ScheduledAction,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -48,7 +60,7 @@ fn macro_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<UserMacro> {
     })
 }
 
-fn args_contain_secret(value: &serde_json::Value) -> bool {
+pub(crate) fn args_contain_secret(value: &serde_json::Value) -> bool {
     match value {
         serde_json::Value::Object(object) => object.iter().any(|(key, value)| {
             let key = key.to_lowercase();
@@ -128,15 +140,7 @@ impl MemoryDb {
                 .get("tool")
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or_default();
-            if ![
-                "volume.set",
-                "timer.create",
-                "media.control",
-                "file.find",
-                "memory.search",
-            ]
-            .contains(&tool)
-            {
+            if !SAFE_AUTOMATION_TOOLS.contains(&tool) {
                 return Err(DbError::Logic(format!(
                     "инструмент «{tool}» не входит в allowlist безопасной записи макросов"
                 )));
@@ -309,344 +313,6 @@ impl MemoryDb {
                 }))
             })?;
             rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
-        })
-    }
-
-    pub fn save_schedule_draft(&self, name: &str, specification: &str) -> Result<String, DbError> {
-        let name = name.trim();
-        if name.is_empty() || name.chars().count() > 80 || name.chars().any(char::is_control) {
-            return Err(DbError::Logic(
-                "название расписания должно быть длиной 1–80 символов".into(),
-            ));
-        }
-        let spec: serde_json::Value = serde_json::from_str(specification)
-            .map_err(|error| DbError::Logic(format!("спецификация расписания не JSON: {error}")))?;
-        if !spec.is_object()
-            || spec.as_object().is_some_and(|object| object.len() != 2)
-            || !spec
-                .get("trigger")
-                .is_some_and(serde_json::Value::is_object)
-            || !spec.get("action").is_some_and(serde_json::Value::is_object)
-        {
-            return Err(DbError::Logic(
-                "расписание требует объекты trigger и action".into(),
-            ));
-        }
-        let trigger = spec
-            .get("trigger")
-            .and_then(serde_json::Value::as_object)
-            .ok_or_else(|| DbError::Logic("trigger отсутствует".into()))?;
-        let action = spec
-            .get("action")
-            .and_then(serde_json::Value::as_object)
-            .ok_or_else(|| DbError::Logic("action отсутствует".into()))?;
-        if trigger
-            .keys()
-            .any(|key| !["kind", "atMs", "path", "event"].contains(&key.as_str()))
-            || action
-                .keys()
-                .any(|key| !["kind", "args"].contains(&key.as_str()))
-        {
-            return Err(DbError::Logic(
-                "расписание содержит неизвестные поля".into(),
-            ));
-        }
-        let trigger_kind = trigger
-            .get("kind")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default();
-        let action_kind = action
-            .get("kind")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default();
-        if !["at", "file_changed", "system_event"].contains(&trigger_kind)
-            || !["notify", "approved_macro"].contains(&action_kind)
-        {
-            return Err(DbError::Logic(
-                "неподдерживаемый вид триггера или действия расписания".into(),
-            ));
-        }
-        if trigger_kind == "at"
-            && trigger
-                .get("atMs")
-                .and_then(serde_json::Value::as_i64)
-                .is_some_and(|at| at <= now_millis())
-        {
-            return Err(DbError::Logic(
-                "одноразовый триггер должен быть назначен на будущее".into(),
-            ));
-        }
-        if trigger_kind == "at" && !trigger.get("atMs").is_some_and(serde_json::Value::is_i64) {
-            return Err(DbError::Logic(
-                "в trigger at требуется atMs в Unix ms".into(),
-            ));
-        }
-        if trigger_kind == "system_event"
-            && !trigger
-                .get("event")
-                .and_then(serde_json::Value::as_str)
-                .is_some_and(|event| ["startup", "resume"].contains(&event))
-        {
-            return Err(DbError::Logic(
-                "поддерживаемые system_event: startup, resume".into(),
-            ));
-        }
-        if trigger_kind == "file_changed" {
-            let path = trigger
-                .get("path")
-                .and_then(serde_json::Value::as_str)
-                .ok_or_else(|| DbError::Logic("file_changed trigger требует явный path".into()))?;
-            let roots = self.filesystem_roots()?;
-            if !roots
-                .iter()
-                .any(|root| std::path::Path::new(path).starts_with(root))
-            {
-                return Err(DbError::Logic(
-                    "file_changed trigger должен входить в разрешённый корень".into(),
-                ));
-            }
-            return Err(DbError::Logic("file_changed расписания требуют фонового watcher, который ещё не подключён; черновик не сохранён".into()));
-        }
-        if trigger_kind == "system_event" {
-            return Err(DbError::Logic("system_event расписания не поддерживаются активным scheduler; черновик не сохранён".into()));
-        }
-        if action_kind == "approved_macro"
-            && !action
-                .get("args")
-                .and_then(serde_json::Value::as_object)
-                .and_then(|args| args.get("macroId"))
-                .and_then(serde_json::Value::as_str)
-                .is_some()
-        {
-            return Err(DbError::Logic(
-                "approved_macro action требует macroId".into(),
-            ));
-        }
-        if action_kind == "approved_macro" {
-            return Err(DbError::Logic(
-                "исполнение расписаний выключено: для macro runtime executor не подключён".into(),
-            ));
-        }
-        if action_kind == "notify" {
-            let message = action
-                .get("args")
-                .and_then(|args| args.get("message"))
-                .and_then(serde_json::Value::as_str)
-                .ok_or_else(|| DbError::Logic("notify action требует args.message".into()))?;
-            let has_only_message = match action.get("args").and_then(serde_json::Value::as_object) {
-                Some(args) => args.len() == 1,
-                None => false,
-            };
-            if !has_only_message || message.trim().is_empty() || message.chars().count() > 500 {
-                return Err(DbError::Logic(
-                    "notify допускает только message длиной 1–500 символов".into(),
-                ));
-            }
-        }
-        let id = crate::new_correlation_id();
-        let now = now_millis();
-        let specification =
-            serde_json::to_string(&spec).map_err(|error| DbError::Logic(error.to_string()))?;
-        self.with_conn(|conn| {
-            conn.execute(
-                "INSERT INTO scheduled_jobs(id, name, specification, enabled, next_run_ms, missed_policy, created_ms, updated_ms)
-                 VALUES (?1, ?2, ?3, 0, NULL, 'skip', ?4, ?4)",
-                params![id, name.trim(), specification, now],
-            )?;
-            Ok(id)
-        })
-    }
-
-    pub fn schedule_drafts(&self) -> Result<Vec<serde_json::Value>, DbError> {
-        self.with_conn(|conn| {
-            let mut statement = conn.prepare("SELECT id, name, specification, enabled, next_run_ms, last_run_ms, updated_ms FROM scheduled_jobs ORDER BY updated_ms DESC")?;
-            let rows = statement.query_map([], |row| {
-                let spec: String = row.get(2)?;
-                Ok(serde_json::json!({
-                    "id": row.get::<_, String>(0)?, "name": row.get::<_, String>(1)?,
-                    "specification": serde_json::from_str::<serde_json::Value>(&spec).unwrap_or(serde_json::Value::Null),
-                    "enabled": row.get::<_, i64>(3)? != 0, "nextRunMs": row.get::<_, Option<i64>>(4)?,
-                    "lastRunMs": row.get::<_, Option<i64>>(5)?, "updatedMs": row.get::<_, i64>(6)?,
-                }))
-            })?;
-            rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
-        })
-    }
-
-    pub fn set_schedule_enabled(&self, id: &str, enabled: bool) -> Result<bool, DbError> {
-        self.with_conn(|conn| {
-            let tx = conn.unchecked_transaction()?;
-            if enabled {
-                let specification: String = tx.query_row(
-                    "SELECT specification FROM scheduled_jobs WHERE id = ?1 AND enabled = 0",
-                    [id],
-                    |row| row.get(0),
-                )?;
-                let spec: serde_json::Value = serde_json::from_str(&specification)
-                    .map_err(|error| DbError::Logic(format!("повреждён черновик расписания: {error}")))?;
-                let trigger = spec.get("trigger").ok_or_else(|| DbError::Logic("trigger отсутствует".into()))?;
-                let action = spec.get("action").ok_or_else(|| DbError::Logic("action отсутствует".into()))?;
-                let at_ms = trigger.get("atMs").and_then(serde_json::Value::as_i64)
-                    .ok_or_else(|| DbError::Logic("активируются только одноразовые расписания at".into()))?;
-                let message = action.get("args").and_then(|args| args.get("message"))
-                    .and_then(serde_json::Value::as_str);
-                let is_notify = trigger.get("kind").and_then(serde_json::Value::as_str) == Some("at")
-                    && action.get("kind").and_then(serde_json::Value::as_str) == Some("notify")
-                    && action.get("args").and_then(serde_json::Value::as_object).is_some_and(|args| args.len() == 1)
-                    && message.is_some_and(|message| !message.trim().is_empty() && message.chars().count() <= 500);
-                if !is_notify || at_ms <= now_millis() {
-                    return Err(DbError::Logic("активируются только будущие одноразовые уведомления".into()));
-                }
-                let changed = tx.execute(
-                    "UPDATE scheduled_jobs SET enabled = 1, next_run_ms = ?1, updated_ms = ?2
-                     WHERE id = ?3 AND enabled = 0",
-                    params![at_ms, now_millis(), id],
-                )?;
-                tx.commit()?;
-                Ok(changed > 0)
-            } else {
-                let changed = tx.execute(
-                    "UPDATE scheduled_jobs SET enabled = 0, next_run_ms = NULL, updated_ms = ?1 WHERE id = ?2",
-                    params![now_millis(), id],
-                )?;
-                tx.commit()?;
-                Ok(changed > 0)
-            }
-        })
-    }
-
-    /// Атомарно захватить уведомления, срок которых уже наступил.
-    pub fn claim_due_schedule_notifications(
-        &self,
-        now: i64,
-    ) -> Result<Vec<DueScheduleNotification>, DbError> {
-        self.with_conn(|conn| {
-            let tx = conn.unchecked_transaction()?;
-            let due = {
-                let mut statement = tx.prepare(
-                    "SELECT id, name, specification, next_run_ms FROM scheduled_jobs
-                     WHERE enabled = 1 AND next_run_ms IS NOT NULL AND next_run_ms <= ?1
-                     ORDER BY next_run_ms LIMIT 100",
-                )?;
-                let rows = statement.query_map([now], |row| Ok((
-                    row.get::<_, String>(0)?, row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?, row.get::<_, i64>(3)?,
-                )))?;
-                rows.collect::<Result<Vec<_>, _>>()?
-            };
-            let mut notifications = Vec::new();
-            let mut missed_jobs = Vec::new();
-            for (id, name, serialized, scheduled_ms) in due {
-                let spec: serde_json::Value = serde_json::from_str(&serialized)
-                    .map_err(|error| DbError::Logic(format!("повреждён due schedule: {error}")))?;
-                let message = spec.get("action").and_then(|action| action.get("args"))
-                    .and_then(|args| args.get("message")).and_then(serde_json::Value::as_str)
-                    .ok_or_else(|| DbError::Logic("due notification не содержит message".into()))?
-                    .to_string();
-                let missed = now.saturating_sub(scheduled_ms) > 60_000;
-                if !missed {
-                    tx.execute(
-                        "UPDATE scheduled_jobs SET enabled = 0, next_run_ms = NULL,
-                         last_run_ms = ?1, updated_ms = ?1 WHERE id = ?2 AND enabled = 1",
-                        params![now, id],
-                    )?;
-                    tx.execute(
-                        "INSERT INTO scheduled_job_runs(job_id, scheduled_ms, started_ms, completed_ms, status, detail)
-                         VALUES (?1, ?2, ?3, NULL, 'claimed', '')",
-                        params![id, scheduled_ms, now],
-                    )?;
-                    notifications.push(DueScheduleNotification { id, name, message, scheduled_ms });
-                } else {
-                    missed_jobs.push((id, scheduled_ms));
-                }
-            }
-            for (id, scheduled_ms) in missed_jobs {
-                tx.execute(
-                    "UPDATE scheduled_jobs SET enabled = 0, next_run_ms = NULL,
-                     last_run_ms = ?1, updated_ms = ?1 WHERE id = ?2 AND enabled = 1",
-                    params![now, id],
-                )?;
-                tx.execute(
-                    "INSERT INTO scheduled_job_runs(job_id, scheduled_ms, started_ms, completed_ms, status, detail)
-                     VALUES (?1, ?2, ?3, ?3, 'missed', 'late by more than 60 seconds; skipped')",
-                    params![id, scheduled_ms, now],
-                )?;
-            }
-            tx.commit()?;
-            Ok(notifications)
-        })
-    }
-
-    /// Повторно отдать scheduler worker-у уведомления, захваченные до перезапуска,
-    /// но не закрытые в журнале. Семантика доставки — at-least-once.
-    pub fn pending_schedule_notifications(&self) -> Result<Vec<DueScheduleNotification>, DbError> {
-        self.with_conn(|conn| {
-            let mut statement = conn.prepare(
-                "SELECT r.job_id, j.name, j.specification, r.scheduled_ms
-                 FROM scheduled_job_runs r JOIN scheduled_jobs j ON j.id = r.job_id
-                 WHERE r.status = 'claimed' ORDER BY r.started_ms LIMIT 100",
-            )?;
-            let rows = statement.query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, i64>(3)?,
-                ))
-            })?;
-            let pending = rows.collect::<Result<Vec<_>, _>>()?;
-            pending
-                .into_iter()
-                .map(|(id, name, serialized, scheduled_ms)| {
-                    let spec: serde_json::Value =
-                        serde_json::from_str(&serialized).map_err(|error| {
-                            DbError::Logic(format!("повреждён pending schedule: {error}"))
-                        })?;
-                    let message = spec
-                        .get("action")
-                        .and_then(|action| action.get("args"))
-                        .and_then(|args| args.get("message"))
-                        .and_then(serde_json::Value::as_str)
-                        .ok_or_else(|| {
-                            DbError::Logic("pending notification не содержит message".into())
-                        })?;
-                    Ok(DueScheduleNotification {
-                        id,
-                        name,
-                        message: message.to_string(),
-                        scheduled_ms,
-                    })
-                })
-                .collect()
-        })
-    }
-
-    /// Отметить, что уведомление успешно опубликовано в локальный event feed.
-    pub fn complete_schedule_notification(
-        &self,
-        id: &str,
-        scheduled_ms: i64,
-    ) -> Result<bool, DbError> {
-        self.with_conn(|conn| {
-            conn.execute(
-                "UPDATE scheduled_job_runs SET status = 'completed', completed_ms = ?1,
-             detail = 'notification emitted to local event feed'
-             WHERE job_id = ?2 AND scheduled_ms = ?3 AND status = 'claimed'",
-                params![now_millis(), id, scheduled_ms],
-            )
-            .map(|changed| changed > 0)
-            .map_err(DbError::from)
-        })
-    }
-
-    pub fn delete_schedule_draft(&self, id: &str) -> Result<bool, DbError> {
-        self.with_conn(|conn| {
-            conn.execute(
-                "DELETE FROM scheduled_jobs WHERE id = ?1 AND enabled = 0",
-                [id],
-            )
-            .map(|changed| changed > 0)
-            .map_err(DbError::from)
         })
     }
 

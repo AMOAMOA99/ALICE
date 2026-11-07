@@ -416,6 +416,10 @@ impl Drop for ProcessRunner {
 }
 
 /// Скрыть окно консоли у дочернего процесса.
+///
+/// Копия намеренно локальная: `ixi-plugins` стоит на слое 0 рядом с
+/// `ixi-platform`, и зависимость между ними запрещена тестом слоёв
+/// (`ixi-contract/tests/invariants.rs`).
 #[cfg(windows)]
 fn hide_console(command: &mut std::process::Command) {
     use std::os::windows::process::CommandExt;

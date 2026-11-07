@@ -17,16 +17,6 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 /// Встроенные воркеры.
-/// Скрыть окно консоли у дочернего процесса.
-#[cfg(windows)]
-fn hide_console(command: &mut std::process::Command) {
-    use std::os::windows::process::CommandExt;
-    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-}
-
-#[cfg(not(windows))]
-fn hide_console(_command: &mut std::process::Command) {}
-
 const BROWSER_SCRIPT: &str = include_str!("../../../services/browser/browser_worker.py");
 const DOCUMENT_SCRIPT: &str = include_str!("../../../services/documents/document_worker.py");
 
@@ -133,10 +123,16 @@ impl Worker {
         what: &str,
     ) -> Result<Self, WebError> {
         let mut process_command = Command::new(python);
-        hide_console(&mut process_command);
+        ixi_platform::hide_console(&mut process_command);
         // Web-воркер работает с внешними страницами: секреты IXI ему не нужны
-        // и не должны быть достижимы из его окружения.
+        // и не должны быть достижимы из его окружения. Два browser-параметра
+        // передаются явно: адрес CDP и выбор attach-only не являются секретами.
         ixi_platform::env::apply(&mut process_command);
+        for name in ["IXI_BROWSER_CDP", "IXI_BROWSER_ATTACH_ONLY"] {
+            if let Some(value) = std::env::var_os(name) {
+                process_command.env(name, value);
+            }
+        }
         let mut child = process_command
             .arg("-u")
             .arg(script)
@@ -225,7 +221,6 @@ impl Drop for Worker {
 
 /// Браузер (Playwright).
 pub struct Browser {
-    pythons: Vec<OsString>,
     script: PathBuf,
     worker: Mutex<Option<Worker>>,
 }
@@ -234,7 +229,10 @@ impl Browser {
     /// Создать адаптер.
     pub fn new() -> Self {
         Self {
-            pythons: python_candidates(),
+            // Кандидаты Python не хранятся: они оцениваются заново при каждом
+            // запуске воркера. Иначе venv, появившийся после первого запроса
+            // (догрузка fetch_runtime), никогда не будет подхвачен живым
+            // процессом — проверено 2026-11-02, поиск падал до рестарта.
             script: std::env::var_os("IXI_BROWSER_WORKER")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| write_script("browser_worker.py", BROWSER_SCRIPT)),
@@ -248,7 +246,11 @@ impl Browser {
             .lock()
             .map_err(|_| WebError::Failed("состояние браузера повреждено".into()))?;
         if guard.is_none() {
-            *guard = Some(Worker::start(&self.pythons, &self.script, "браузер")?);
+            *guard = Some(Worker::start(
+                &python_candidates(),
+                &self.script,
+                "браузер",
+            )?);
         }
         let worker = guard
             .as_mut()
@@ -298,6 +300,20 @@ impl Browser {
             .to_string())
     }
 
+    /// Текст текущей страницы в видимом браузере.
+    pub fn text_visible(&self, selector: Option<&str>) -> Result<String, WebError> {
+        let response = self.call(&serde_json::json!({
+            "cmd": "text",
+            "selector": selector,
+            "visible": true,
+        }))?;
+        Ok(response
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string())
+    }
+
     /// Клик по селектору.
     pub fn click(&self, selector: &str) -> Result<(), WebError> {
         self.call(&serde_json::json!({"cmd": "click", "selector": selector}))?;
@@ -307,6 +323,28 @@ impl Browser {
     /// Заполнить поле.
     pub fn fill(&self, selector: &str, text: &str) -> Result<(), WebError> {
         self.call(&serde_json::json!({"cmd": "fill", "selector": selector, "text": text}))?;
+        Ok(())
+    }
+
+    /// Заполнить поле в видимом браузере.
+    pub fn fill_visible(&self, selector: &str, text: &str) -> Result<(), WebError> {
+        self.call(&serde_json::json!({
+            "cmd": "fill",
+            "selector": selector,
+            "text": text,
+            "visible": true,
+        }))?;
+        Ok(())
+    }
+
+    /// Нажать клавишу в элементе видимой страницы.
+    pub fn press_visible(&self, selector: Option<&str>, key: &str) -> Result<(), WebError> {
+        self.call(&serde_json::json!({
+            "cmd": "press",
+            "selector": selector,
+            "key": key,
+            "visible": true,
+        }))?;
         Ok(())
     }
 
@@ -332,6 +370,130 @@ impl Browser {
                 )
             })
             .collect())
+    }
+
+    /// Ссылки текущей страницы в видимом браузере.
+    pub fn links_visible(&self) -> Result<Vec<(String, String)>, WebError> {
+        let response = self.call(&serde_json::json!({"cmd": "links", "visible": true}))?;
+        let links = response
+            .get("links")
+            .and_then(Value::as_array)
+            .ok_or_else(|| WebError::Failed("ответ без links".into()))?;
+        Ok(links
+            .iter()
+            .map(|link| {
+                (
+                    link.get("href")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string(),
+                    link.get("text")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string(),
+                )
+            })
+            .collect())
+    }
+
+    /// Переместиться по истории страницы в видимом браузере.
+    pub fn history_visible(&self, direction: &str) -> Result<(String, String), WebError> {
+        if !matches!(direction, "back" | "forward" | "reload") {
+            return Err(WebError::Failed(format!(
+                "неизвестное направление: {direction}"
+            )));
+        }
+        let response = self.call(&serde_json::json!({
+            "cmd": direction,
+            "visible": true,
+        }))?;
+        Ok((
+            response
+                .get("url")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            response
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+        ))
+    }
+
+    /// Открыть адрес в новой вкладке того же видимого окна.
+    pub fn open_new_tab_visible(&self, url: &str) -> Result<(String, String), WebError> {
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            return Err(WebError::Failed(
+                "разрешены только http/https (file:// и data: запрещены)".into(),
+            ));
+        }
+        let response = self.call(&serde_json::json!({
+            "cmd": "new_tab",
+            "url": url,
+            "visible": true,
+        }))?;
+        Ok((
+            response
+                .get("url")
+                .and_then(Value::as_str)
+                .unwrap_or(url)
+                .to_string(),
+            response
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+        ))
+    }
+
+    /// Список вкладок текущего окна и активная вкладка.
+    pub fn tabs_visible(&self) -> Result<Vec<(String, String, bool)>, WebError> {
+        let response = self.call(&serde_json::json!({"cmd": "tabs", "visible": true}))?;
+        let tabs = response
+            .get("tabs")
+            .and_then(Value::as_array)
+            .ok_or_else(|| WebError::Failed("ответ без tabs".into()))?;
+        Ok(tabs
+            .iter()
+            .map(|tab| {
+                (
+                    tab.get("title")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string(),
+                    tab.get("url")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string(),
+                    tab.get("active").and_then(Value::as_bool).unwrap_or(false),
+                )
+            })
+            .collect())
+    }
+
+    /// Переключиться на вкладку по номеру, части заголовка или URL.
+    pub fn switch_tab_visible(&self, target: &str) -> Result<(String, String), WebError> {
+        if target.trim().is_empty() {
+            return Err(WebError::Failed("не указана вкладка".into()));
+        }
+        let response = self.call(&serde_json::json!({
+            "cmd": "switch",
+            "target": target,
+            "visible": true,
+        }))?;
+        Ok((
+            response
+                .get("url")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            response
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+        ))
     }
 
     /// Открыть URL в видимом окне браузера.
@@ -367,6 +529,23 @@ impl Browser {
     /// Что сейчас открыто в браузере: адрес и заголовок.
     pub fn state(&self) -> Result<(String, String), WebError> {
         let response = self.call(&serde_json::json!({"cmd": "state"}))?;
+        Ok((
+            response
+                .get("url")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            response
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+        ))
+    }
+
+    /// Состояние текущей страницы в видимом браузере.
+    pub fn state_visible(&self) -> Result<(String, String), WebError> {
+        let response = self.call(&serde_json::json!({"cmd": "state", "visible": true}))?;
         Ok((
             response
                 .get("url")
@@ -422,7 +601,7 @@ impl Browser {
         parse_hits(&response)
     }
 
-    /// Найти страницы по запросу (DuckDuckGo, версия без JavaScript).
+    /// Найти страницы по запросу (Яндекс, выдача в браузере).
     ///
     /// Выдача приходит очищенной: редиректы поисковика раскрыты в настоящие
     /// адреса, дубли удалены, мусор без http(s) отсеян.
@@ -495,7 +674,6 @@ pub struct SearchHit {
 
 /// Локальные документы.
 pub struct Documents {
-    pythons: Vec<OsString>,
     script: PathBuf,
     worker: Mutex<Option<Worker>>,
 }
@@ -504,7 +682,8 @@ impl Documents {
     /// Создать адаптер.
     pub fn new() -> Self {
         Self {
-            pythons: python_candidates(),
+            // Как у Browser: кандидаты Python оцениваются при каждом запуске
+            // воркера, а не один раз на жизнь процесса.
             script: std::env::var_os("IXI_DOCUMENTS_WORKER")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| write_script("document_worker.py", DOCUMENT_SCRIPT)),
@@ -525,7 +704,11 @@ impl Documents {
             .lock()
             .map_err(|_| WebError::Failed("состояние документов повреждено".into()))?;
         if guard.is_none() {
-            *guard = Some(Worker::start(&self.pythons, &self.script, "документы")?);
+            *guard = Some(Worker::start(
+                &python_candidates(),
+                &self.script,
+                "документы",
+            )?);
         }
         let worker = guard
             .as_mut()

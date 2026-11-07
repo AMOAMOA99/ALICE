@@ -13,6 +13,7 @@ use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
 use crate::error::{PlatformError, Result};
+use crate::process::hide_console;
 use crate::traits::{AppInfo, AppService, LaunchOutcome, LaunchRequest};
 
 /// Запись реестра приложений.
@@ -272,16 +273,6 @@ pub fn slow_program() -> (PathBuf, Vec<String>) {
         (PathBuf::from("/bin/sleep"), vec!["3".to_string()])
     }
 }
-
-/// Скрыть окно консоли у дочернего процесса.
-#[cfg(windows)]
-fn hide_console(command: &mut std::process::Command) {
-    use std::os::windows::process::CommandExt;
-    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-}
-
-#[cfg(not(windows))]
-fn hide_console(_command: &mut std::process::Command) {}
 
 #[cfg(test)]
 mod tests {

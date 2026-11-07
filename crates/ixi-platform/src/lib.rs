@@ -56,13 +56,17 @@ pub mod exec;
 pub mod files;
 pub mod input;
 pub mod job;
+pub mod media;
 pub mod minisign;
 pub mod model_manifest;
 pub mod network;
+pub mod neural_voice;
 pub mod ocr;
 pub mod platform;
+pub mod process;
 pub mod remote;
 pub mod screen;
+pub mod shell_open;
 pub mod speech;
 pub mod sysinfo_adapters;
 pub mod traits;
@@ -81,16 +85,22 @@ pub use capabilities::{current_os, OsKind, PlatformCapabilities};
 pub use error::{PlatformError, Result};
 pub use files::SandboxFileService;
 pub use input::{UnavailableClipboardService, UnavailableInputService};
+pub use media::{now_playing, NowPlaying};
 pub use network::TcpNetworkService;
+pub use neural_voice::{
+    neural_voice_available, neural_voice_model, open_neural_voice, NeuralVoice, VoiceMetrics,
+};
 pub use platform::{
     alarm_sound, encode_png, local_date_label, local_time_label, ContractStatus, Platform,
     DEFAULT_MAX_READ,
 };
+pub use process::hide_console;
 pub use remote::{
     ConnectionMethod, ConnectionState, HostRecord, RemoteHostRegistry, RemoteHostService,
     RemoteOperation, RemoteOperationKind, RemoteOutput, SecretRef, ServiceName, Transport,
 };
 pub use screen::UnavailableScreenService;
+pub use shell_open::open_url;
 pub use speech::UnavailableSpeechService;
 pub use sysinfo_adapters::{SysinfoProcessService, SysinfoSystemService};
 pub use uia::UnavailableUiAutomation;

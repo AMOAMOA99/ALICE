@@ -76,6 +76,7 @@ if (-not (Test-Path $CoreExe)) {
 }
 Require $CoreExe "ядро ixi-core-daemon"
 Require (Join-Path $Root "scripts\fetch_runtime.ps1") "скрипт загрузки компонентов"
+Require (Join-Path $Root "services\browser\extension\manifest.json") "расширение Chrome для IXI"
 
 # Проверка перед очисткой dist: исключает упаковку не той архитектуры,
 # отсутствующих renderer/assets и пустой daemon.
@@ -112,6 +113,11 @@ Copy-Item -Force $CoreExe (Join-Path $CoreDir "ixi-core-daemon.exe")
 $CoreScripts = Join-Path $Out "resources\scripts"
 New-Item -ItemType Directory -Force -Path $CoreScripts | Out-Null
 Copy-Item -Force (Join-Path $Root "scripts\fetch_runtime.ps1") $CoreScripts
+
+Say "копирую мост расширения Chrome"
+$BrowserExtension = Join-Path $Out "resources\browser-extension"
+New-Item -ItemType Directory -Force -Path $BrowserExtension | Out-Null
+Copy-Item -Recurse -Force (Join-Path $Root "services\browser\extension\*") $BrowserExtension
 
 Say "копирую интерфейс и значок"
 New-Item -ItemType Directory -Force -Path (Join-Path $Out "ui") | Out-Null

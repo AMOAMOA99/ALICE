@@ -23,19 +23,6 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Скрыть окно консоли у дочернего процесса.
-///
-/// Без `CREATE_NO_WINDOW` рядом с IXI вспыхивает чёрное окно: для
-/// пользователя это выглядит как сбой, хотя модель работает штатно.
-#[cfg(windows)]
-fn hide_console(command: &mut std::process::Command) {
-    use std::os::windows::process::CommandExt;
-    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-}
-
-#[cfg(not(windows))]
-fn hide_console(_command: &mut std::process::Command) {}
-
 /// Имя переменной с путём к `llama-server`.
 pub const SERVER_ENV: &str = "IXI_LLAMA_SERVER";
 /// Имя переменной с каталогом моделей.
@@ -710,7 +697,7 @@ impl LlamaServer {
         };
 
         let mut command = Command::new(runtime.server());
-        hide_console(&mut command);
+        ixi_platform::hide_console(&mut command);
         // Модель получает только системные переменные: токен GitHub и ключи
         // провайдеров остаются у IXI. llama-server не нужен ни один секрет.
         ixi_platform::env::apply(&mut command);

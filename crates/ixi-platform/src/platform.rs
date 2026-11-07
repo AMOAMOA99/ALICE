@@ -437,6 +437,31 @@ impl Platform {
         &self.apps
     }
 
+    /// Зарегистрировать системные обработчики, которые есть только на этой ОС.
+    ///
+    /// На Windows это обработчик ссылок и медиафайлов (`rundll32
+    /// url.dll,FileProtocolHandler`) под идентификатором
+    /// `media.default-player`. На остальных системах ничего не добавляет:
+    /// ссылки там открывает [`crate::open_url`].
+    pub fn register_system_handlers(&mut self) {
+        #[cfg(windows)]
+        if let Some(system_root) = std::env::var_os("WINDIR") {
+            let player = PathBuf::from(system_root)
+                .join("System32")
+                .join("rundll32.exe");
+            if player.is_file() {
+                let _ = self.apps_mut().register(
+                    crate::apps::AppEntry::new(
+                        "media.default-player",
+                        "Системный обработчик медиафайлов",
+                        player,
+                    )
+                    .with_arg("url.dll,FileProtocolHandler"),
+                );
+            }
+        }
+    }
+
     /// Реестр приложений (для регистрации программ).
     pub fn apps_mut(&mut self) -> &mut CommandAppService {
         &mut self.apps

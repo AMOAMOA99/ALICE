@@ -9,6 +9,7 @@ authors.workspace = true
 
 [dependencies]
 ixi-core = { path = "../ixi-core" }
+ixi-platform = { path = "../ixi-platform" }
 sysinfo = "0.33"
 thiserror.workspace = true
 tracing.workspace = true

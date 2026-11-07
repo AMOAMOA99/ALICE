@@ -10,6 +10,13 @@
 //! вошедший в систему, может расшифровать ключ; это свойство DPAPI, а не
 //! недоделка. Копия базы, унесённая на другую машину, без ключа не читается.
 //!
+//! На Linux ключ кладётся в системную связку ключей (Secret Service через
+//! `secret-tool`: GNOME Keyring, KeePassXC, KWallet), а в файле остаётся
+//! только метка и случайный идентификатор. Если связки ключей нет, ключ
+//! хранится в файле с правами `0600`: это защищает от других пользователей
+//! и от копии одной лишь базы, но **не** от процесса того же пользователя.
+//! Какой вариант действует, сообщает [`protection`].
+//!
 //! Ключ не печатается в журнал и не попадает в `Debug`: [`DbKey`] показывает
 //! только факт своего существования. Это важно — строка лога переживёт процесс.
 
@@ -91,12 +98,87 @@ pub fn key_path(data_dir: &Path) -> PathBuf {
 /// Ошибки файловой системы; DPAPI недоступен или отказал; файл повреждён.
 pub fn load_or_create(data_dir: &Path) -> Result<DbKey, PlatformError> {
     let path = key_path(data_dir);
+    // База открывается много раз за сеанс; без кэша каждое открытие на Linux
+    // запускало бы `secret-tool`. Ключ и так живёт в памяти процесса открытым.
+    if let Some(key) = cache().get(&path) {
+        return Ok(key.clone());
+    }
+    let key = load_or_create_uncached(&path)?;
+    cache().insert(path, key.clone());
+    Ok(key)
+}
+
+/// Кэш ключей процесса: путь к файлу ключа -> ключ.
+fn cache() -> std::sync::MutexGuard<'static, std::collections::HashMap<PathBuf, DbKey>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<PathBuf, DbKey>>> =
+        std::sync::OnceLock::new();
+    CACHE
+        .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn load_or_create_uncached(path: &Path) -> Result<DbKey, PlatformError> {
+    let path = path.to_path_buf();
     match load(&path) {
         Ok(key) => Ok(key),
-        Err(PlatformError::NotFound(_)) => create(&path),
+        Err(PlatformError::NotFound(_)) => {
+            // Внутри процесса создание идёт по одному: иначе несколько
+            // потоков успели бы положить в связку ключей лишние записи,
+            // хотя файл ключа всё равно получится один.
+            static CREATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            let _guard = CREATE_LOCK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match load(&path) {
+                Ok(key) => Ok(key),
+                Err(PlatformError::NotFound(_)) => create(&path),
+                Err(error) => Err(error),
+            }
+        }
         Err(error) => Err(error),
     }
 }
+
+/// Чем защищён ключ базы в этом каталоге данных.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyProtection {
+    /// Windows DPAPI: ключ привязан к учётной записи.
+    Dpapi,
+    /// Связка ключей системы (Secret Service).
+    SecretService,
+    /// Файл с правами `0600`: без защиты от процессов того же пользователя.
+    KeyFile,
+    /// Ключа ещё нет или формат не распознан.
+    Unknown,
+}
+
+/// Определить способ защиты по содержимому файла ключа.
+pub fn protection(data_dir: &Path) -> KeyProtection {
+    let Ok(blob) = std::fs::read(key_path(data_dir)) else {
+        return KeyProtection::Unknown;
+    };
+    classify(&blob)
+}
+
+fn classify(blob: &[u8]) -> KeyProtection {
+    if cfg!(windows) {
+        return KeyProtection::Dpapi;
+    }
+    if blob.starts_with(MARK_SECRET_SERVICE) {
+        KeyProtection::SecretService
+    } else if blob.starts_with(MARK_KEY_FILE) {
+        KeyProtection::KeyFile
+    } else {
+        KeyProtection::Unknown
+    }
+}
+
+/// Метка блоба: ключ в связке ключей, в файле только идентификатор.
+const MARK_SECRET_SERVICE: &[u8] = b"IXI-SS1\n";
+
+/// Метка блоба: ключ в файле (запасной вариант без связки ключей).
+const MARK_KEY_FILE: &[u8] = b"IXI-FK1\n";
 
 /// Прочитать ключ из файла.
 ///
@@ -115,6 +197,12 @@ pub fn load(path: &Path) -> Result<DbKey, PlatformError> {
 pub fn create(path: &Path) -> Result<DbKey, PlatformError> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| crate::error::path_error(parent, error))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))
+                .map_err(|error| crate::error::path_error(parent, error))?;
+        }
     }
     let key = random_key()?;
     let wrapped = protect(key.as_bytes(), path)?;
@@ -122,11 +210,16 @@ pub fn create(path: &Path) -> Result<DbKey, PlatformError> {
     // `create_new` — единственный способ не перезаписать чужой ключ: если
     // файл появился между проверкой и записью, побеждает тот, кто успел
     // первым, а второй читает его ключ.
-    match std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
     {
+        use std::os::unix::fs::OpenOptionsExt;
+        // Файл ключа читает только владелец: права выставляются при
+        // создании, а не после, чтобы не было окна с широкими правами.
+        options.mode(0o600);
+    }
+    match options.open(path) {
         Ok(mut file) => {
             use std::io::Write;
             file.write_all(&wrapped)
@@ -240,18 +333,196 @@ fn unprotect(data: &[u8], path: &Path) -> Result<Vec<u8>, PlatformError> {
     Ok(bytes)
 }
 
+#[cfg(unix)]
+fn protect(data: &[u8], _path: &Path) -> Result<Vec<u8>, PlatformError> {
+    let secret = hex_encode(data);
+    // `IXI_DB_KEY_STORE=file` отключает связку ключей: для тестов и для
+    // машин без Secret Service, где пробовать её незачем.
+    let file_only = std::env::var_os("IXI_DB_KEY_STORE").is_some_and(|value| value == "file");
+    if file_only {
+        let mut blob = MARK_KEY_FILE.to_vec();
+        blob.extend_from_slice(secret.as_bytes());
+        return Ok(blob);
+    }
+    let id = random_id()?;
+    let store_args = [
+        "store",
+        "--label=IXI: ключ базы памяти",
+        "service",
+        "ixi",
+        "kind",
+        "db-key",
+        "id",
+        id.as_str(),
+    ];
+    match run_secret_tool(&store_args, Some(secret.as_bytes())) {
+        Ok(_) => {
+            let mut blob = MARK_SECRET_SERVICE.to_vec();
+            blob.extend_from_slice(id.as_bytes());
+            Ok(blob)
+        }
+        Err(_) => {
+            // Связки ключей нет (нет `secret-tool`, нет D-Bus, она
+            // заблокирована): запасной вариант — файл с правами 0600.
+            let mut blob = MARK_KEY_FILE.to_vec();
+            blob.extend_from_slice(secret.as_bytes());
+            Ok(blob)
+        }
+    }
+}
+
+#[cfg(unix)]
+fn unprotect(data: &[u8], path: &Path) -> Result<Vec<u8>, PlatformError> {
+    if let Some(rest) = data.strip_prefix(MARK_SECRET_SERVICE) {
+        let id = std::str::from_utf8(rest)
+            .map_err(|_| PlatformError::failed("повреждена метка ключа базы"))?
+            .trim();
+        if id.is_empty() || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(PlatformError::failed("повреждён идентификатор ключа базы"));
+        }
+        let lookup_args = ["lookup", "service", "ixi", "kind", "db-key", "id", id];
+        let secret = run_secret_tool(&lookup_args, None).map_err(|error| {
+            PlatformError::failed(format!(
+                "связка ключей не отдала ключ базы {}: {error}",
+                path.display()
+            ))
+        })?;
+        return hex_decode(secret.trim());
+    }
+    if let Some(rest) = data.strip_prefix(MARK_KEY_FILE) {
+        let text = std::str::from_utf8(rest)
+            .map_err(|_| PlatformError::failed("повреждён файл ключа базы"))?;
+        return hex_decode(text.trim());
+    }
+    Err(PlatformError::failed(format!(
+        "файл ключа {} в неизвестном формате",
+        path.display()
+    )))
+}
+
+#[cfg(not(unix))]
 #[cfg(not(windows))]
 fn protect(_data: &[u8], _path: &Path) -> Result<Vec<u8>, PlatformError> {
     Err(PlatformError::unsupported(
-        "DPAPI: ключ базы защищается учётной записью Windows",
+        "защита ключа базы не реализована для этой системы",
     ))
 }
 
+#[cfg(not(unix))]
 #[cfg(not(windows))]
 fn unprotect(_data: &[u8], _path: &Path) -> Result<Vec<u8>, PlatformError> {
     Err(PlatformError::unsupported(
-        "DPAPI: ключ базы защищается учётной записью Windows",
+        "защита ключа базы не реализована для этой системы",
     ))
+}
+
+/// Случайный идентификатор записи в связке ключей (16 байт, hex).
+#[cfg(unix)]
+fn random_id() -> Result<String, PlatformError> {
+    use ring::rand::{SecureRandom, SystemRandom};
+    let mut bytes = [0u8; 16];
+    SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| PlatformError::failed("системный генератор случайных чисел недоступен"))?;
+    Ok(hex_encode(&bytes))
+}
+
+/// Запустить `secret-tool` с верхней границей времени.
+///
+/// Секрет передаётся через стандартный ввод, а не аргументом: аргументы
+/// видны всем процессам пользователя в `/proc`.
+#[cfg(unix)]
+fn run_secret_tool(args: &[&str], stdin: Option<&[u8]>) -> Result<String, PlatformError> {
+    use std::io::{Read, Write};
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    const LIMIT: Duration = Duration::from_secs(5);
+
+    let mut command = Command::new("secret-tool");
+    crate::env::apply(&mut command);
+    command
+        .args(args)
+        .stdin(if stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = command.spawn().map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            PlatformError::unavailable("связка ключей", "не найден secret-tool")
+        } else {
+            PlatformError::failed(format!("secret-tool: {error}"))
+        }
+    })?;
+    if let (Some(data), Some(mut pipe)) = (stdin, child.stdin.take()) {
+        pipe.write_all(data)
+            .map_err(|error| PlatformError::failed(format!("secret-tool: {error}")))?;
+        // Закрытие ввода сообщает `secret-tool store`, что секрет закончился.
+        drop(pipe);
+    }
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let mut output = String::new();
+                if let Some(mut out) = child.stdout.take() {
+                    let _ = out.read_to_string(&mut output);
+                }
+                return if status.success() {
+                    Ok(output)
+                } else {
+                    Err(PlatformError::failed(format!(
+                        "secret-tool завершился: {status}"
+                    )))
+                };
+            }
+            Ok(None) if started.elapsed() >= LIMIT => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(PlatformError::timeout(
+                    "secret-tool не ответил (связка заблокирована?)",
+                ));
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(25)),
+            Err(error) => return Err(PlatformError::failed(format!("secret-tool: {error}"))),
+        }
+    }
+}
+
+#[cfg(unix)]
+fn hex_encode(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(char::from(DIGITS[usize::from(byte >> 4)]));
+        out.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
+    }
+    out
+}
+
+#[cfg(unix)]
+fn hex_decode(text: &str) -> Result<Vec<u8>, PlatformError> {
+    fn nibble(byte: u8) -> Option<u8> {
+        match byte {
+            b'0'..=b'9' => Some(byte - b'0'),
+            b'a'..=b'f' => Some(byte - b'a' + 10),
+            b'A'..=b'F' => Some(byte - b'A' + 10),
+            _ => None,
+        }
+    }
+    let raw = text.as_bytes();
+    if raw.len() % 2 != 0 {
+        return Err(PlatformError::failed("ключ базы повреждён: нечётная длина"));
+    }
+    raw.chunks(2)
+        .map(|pair| match (nibble(pair[0]), nibble(pair[1])) {
+            (Some(high), Some(low)) => Ok((high << 4) | low),
+            _ => Err(PlatformError::failed("ключ базы повреждён: не hex")),
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -272,6 +543,37 @@ mod tests {
     fn wrong_length_is_rejected() {
         assert!(DbKey::from_bytes(&[0u8; KEY_LEN - 1]).is_err());
         assert!(DbKey::from_bytes(&[0u8; KEY_LEN + 1]).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hex_round_trips_every_byte_value() {
+        let all: Vec<u8> = (0..=255).collect();
+        assert_eq!(hex_decode(&hex_encode(&all)).unwrap(), all);
+        assert!(hex_decode("abc").is_err());
+        assert!(hex_decode("zz").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn key_file_blob_unwraps_without_a_keyring() {
+        let key = [9u8; KEY_LEN];
+        let mut blob = MARK_KEY_FILE.to_vec();
+        blob.extend_from_slice(hex_encode(&key).as_bytes());
+        blob.push(b'\n');
+        let raw = unprotect(&blob, Path::new("db.key")).unwrap();
+        assert_eq!(DbKey::from_bytes(&raw).unwrap().as_bytes(), &key);
+        assert_eq!(classify(&blob), KeyProtection::KeyFile);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn foreign_or_damaged_blobs_are_rejected() {
+        assert!(unprotect(b"unknown", Path::new("db.key")).is_err());
+        let mut bad_id = MARK_SECRET_SERVICE.to_vec();
+        bad_id.extend_from_slice(b"not hex!");
+        assert!(unprotect(&bad_id, Path::new("db.key")).is_err());
+        assert_eq!(classify(b"unknown"), KeyProtection::Unknown);
     }
 
     #[cfg(windows)]

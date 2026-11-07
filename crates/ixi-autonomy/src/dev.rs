@@ -12,16 +12,6 @@ use std::time::{Duration, Instant};
 use crate::web::WebError;
 
 /// Верхняя граница команды разработки.
-/// Скрыть окно консоли у дочернего процесса.
-#[cfg(windows)]
-fn hide_console(command: &mut std::process::Command) {
-    use std::os::windows::process::CommandExt;
-    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-}
-
-#[cfg(not(windows))]
-fn hide_console(_command: &mut std::process::Command) {}
-
 const DEV_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Разрешённая команда.
@@ -107,7 +97,7 @@ impl DevAgent {
         let (program, args) = command.args();
         let started = Instant::now();
         let mut process_command = Command::new(program);
-        hide_console(&mut process_command);
+        ixi_platform::hide_console(&mut process_command);
         // cargo и git получают только разрешённые переменные: токен GitHub
         // и ключи провайдеров инструментам сборки не нужны.
         ixi_platform::env::apply(&mut process_command);

@@ -96,7 +96,7 @@ fn web_search_returns_readable_hits() {
         assert!(!text.contains("ничего не найдено"), "{text}");
         // Подмена выдачи мусором бывает тише капчи: у находки обязан быть
         // непустой заголовок и настоящий адрес, а не переходник поисковика.
-        assert!(!text.contains("Адрес: https://www.bing.com/ck/"), "{text}");
+        assert!(!text.contains("Адрес: https://yabs.yandex.ru/"), "{text}");
         for line in text.lines().filter(|line| line.starts_with("Адрес: ")) {
             assert!(line.len() > "Адрес: ".len() + 12, "{line}");
         }

@@ -27,16 +27,6 @@ use crate::engine::{AsrEvent, SpeechEngine};
 use crate::error::{Result, VoiceError};
 
 /// Встроенный текст воркера: версия скрипта всегда совпадает с ядром.
-/// Скрыть окно консоли у дочернего процесса.
-#[cfg(windows)]
-fn hide_console(command: &mut std::process::Command) {
-    use std::os::windows::process::CommandExt;
-    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-}
-
-#[cfg(not(windows))]
-fn hide_console(_command: &mut std::process::Command) {}
-
 const WORKER_SCRIPT: &str = include_str!("../../../services/voice/asr_worker.py");
 
 /// Параметры запуска Vosk.
@@ -184,7 +174,7 @@ impl VoskEngine {
     pub fn start(config: &VoskConfig) -> Result<Self> {
         config.validate()?;
         let mut process_command = Command::new(&config.python);
-        hide_console(&mut process_command);
+        ixi_platform::hide_console(&mut process_command);
         // Распознавание речи не получает секретов IXI (см. `ixi_platform::env`).
         ixi_platform::env::apply(&mut process_command);
         let mut child = process_command

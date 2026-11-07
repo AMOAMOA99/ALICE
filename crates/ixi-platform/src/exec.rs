@@ -10,14 +10,8 @@ use std::io::Read;
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-#[cfg(windows)]
-use std::os::windows::process::CommandExt as _;
-
 use crate::error::{PlatformError, Result};
-
-/// Флаг «не создавать окно консоли» (значение Win32 `CREATE_NO_WINDOW`).
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+use crate::process::hide_console;
 
 /// Итог выполнения внешней программы.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,8 +70,6 @@ pub fn run_with_env(
     command.stdin(Stdio::null());
     command.stdout(Stdio::piped());
     command.stderr(Stdio::piped());
-    #[cfg(windows)]
-    command.creation_flags(CREATE_NO_WINDOW);
 
     let mut child = command.spawn().map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
@@ -141,16 +133,6 @@ fn read_stream(stream: Option<impl Read>) -> String {
     let _ = stream.read_to_string(&mut buffer);
     buffer
 }
-
-/// Скрыть окно консоли у дочернего процесса.
-#[cfg(windows)]
-fn hide_console(command: &mut std::process::Command) {
-    use std::os::windows::process::CommandExt;
-    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-}
-
-#[cfg(not(windows))]
-fn hide_console(_command: &mut std::process::Command) {}
 
 #[cfg(test)]
 mod tests {

@@ -16,6 +16,7 @@
   - [Концепт интерфейса](docs/UI_CONCEPT.md) — сцена, нить, состояние; приёмы Cloud и Hermes AI; пульт для телефона
   - [Спецификации](docs/SPECS.md), [План внедрения](docs/PLAN.md)
   - [Проект и архитектура](docs/PROJECT.md), [Реализация](docs/IMPLEMENTATION.md)
+  - [Файловый менеджер](docs/FILES.md), [Планировщик](docs/SCHEDULER.md)
   - [Чек-лист релиза 1.0.0](docs/RELEASE_CHECKLIST.md) — обязательные проверки, установщик и отложенные функции
   - [Интерактивная версия аудита](docs/audit-v2/index.html)
 

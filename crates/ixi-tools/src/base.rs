@@ -58,6 +58,14 @@ pub struct Launched {
 pub trait AppLauncher: Send + Sync {
     /// Запустить программу по имени (`notepad.exe`).
     fn launch(&self, program: &str) -> Result<Launched, String>;
+
+    /// Передать адрес `http`/`https` браузеру по умолчанию.
+    ///
+    /// `Ok` означает «обработчик запущен», а не «страница открылась».
+    /// По умолчанию не поддерживается: реализацию даёт платформа.
+    fn open_url(&self, _url: &str) -> Result<(), String> {
+        Err("открытие ссылок не подключено к платформе".to_string())
+    }
 }
 
 // ─── общие помощники ────────────────────────────────────────────────────────
@@ -248,25 +256,99 @@ pub fn is_safe_executable_name(name: &str) -> bool {
     !n.chars().any(char::is_whitespace)
 }
 
-/// Привычное название программы -> то, что понимает Windows.
+/// Привычное название программы -> то, что понимает текущая система.
 ///
-/// Модель часто просит «калькулятор» или «браузер», а `start` ищет
+/// Модель часто просит «калькулятор» или «браузер», а запуск ищет
 /// исполняемый файл по имени. Без перевода такие запросы не запускались.
+/// На Linux у одной программы много реализаций (`gnome-calculator`, `kcalc`…),
+/// поэтому берётся первая, что найдена в `PATH`.
 pub fn resolve_app_name(name: &str) -> String {
+    resolve_app_name_for(std::env::consts::OS, name, &|program| {
+        program_in_path(program)
+    })
+}
+
+/// То же для явно заданной системы; `exists` сообщает, есть ли программа.
+///
+/// Вынесено отдельно, чтобы таблицы обеих систем проверялись тестами на
+/// любой машине.
+pub fn resolve_app_name_for(os: &str, name: &str, exists: &dyn Fn(&str) -> bool) -> String {
     let key = name.trim().to_lowercase();
-    match key.as_str() {
-        "калькулятор" | "calculator" => "calc".to_string(),
-        "блокнот" | "notepad" => "notepad".to_string(),
-        "браузер" | "browser" | "интернет" | "internet" => "about:blank".to_string(),
-        "проводник" | "explorer" | "файлы" | "files" => "explorer".to_string(),
-        "paint" | "пейнт" | "рисование" => "mspaint".to_string(),
-        "word" | "ворд" => "winword".to_string(),
-        "excel" | "эксель" => "excel".to_string(),
-        "терминал" | "terminal" | "консоль" => "wt".to_string(),
-        "настройки" | "settings" => "ms-settings:".to_string(),
-        "диспетчер задач" | "task manager" => "taskmgr".to_string(),
-        other => other.to_string(),
+    // «Браузер» одинаков везде: без адреса это не просьба, а пустая страница.
+    if matches!(
+        key.as_str(),
+        "браузер" | "browser" | "интернет" | "internet"
+    ) {
+        return "about:blank".to_string();
     }
+    if os == "windows" {
+        return match key.as_str() {
+            "калькулятор" | "calculator" => "calc",
+            "блокнот" | "notepad" => "notepad",
+            "проводник" | "explorer" | "файлы" | "files" => "explorer",
+            "paint" | "пейнт" | "рисование" => "mspaint",
+            "word" | "ворд" => "winword",
+            "excel" | "эксель" => "excel",
+            "терминал" | "terminal" | "консоль" => "wt",
+            "настройки" | "settings" => "ms-settings:",
+            "диспетчер задач" | "task manager" => "taskmgr",
+            other => other,
+        }
+        .to_string();
+    }
+    let candidates: &[&str] = match key.as_str() {
+        "калькулятор" | "calculator" | "calc" => &[
+            "gnome-calculator",
+            "kcalc",
+            "qalculate-gtk",
+            "galculator",
+            "mate-calc",
+        ],
+        "блокнот" | "notepad" => &[
+            "gnome-text-editor",
+            "gedit",
+            "kate",
+            "kwrite",
+            "mousepad",
+            "pluma",
+        ],
+        "проводник" | "explorer" | "файлы" | "files" => {
+            &["nautilus", "dolphin", "thunar", "nemo", "pcmanfm"]
+        }
+        "paint" | "пейнт" | "рисование" => &["pinta", "kolourpaint", "krita", "gimp"],
+        "word" | "ворд" => &["lowriter", "libreoffice"],
+        "excel" | "эксель" => &["localc", "libreoffice"],
+        "терминал" | "terminal" | "консоль" => &[
+            "foot",
+            "alacritty",
+            "kitty",
+            "wezterm",
+            "gnome-terminal",
+            "konsole",
+            "xfce4-terminal",
+            "xterm",
+        ],
+        "настройки" | "settings" => &["gnome-control-center", "systemsettings"],
+        "диспетчер задач" | "task manager" => &[
+            "gnome-system-monitor",
+            "plasma-systemmonitor",
+            "mate-system-monitor",
+        ],
+        _ => return name.trim().to_lowercase(),
+    };
+    candidates
+        .iter()
+        .find(|program| exists(program))
+        .or_else(|| candidates.first())
+        .map_or_else(|| key.clone(), |program| (*program).to_string())
+}
+
+/// Есть ли исполняемый файл с таким именем в `PATH`.
+fn program_in_path(program: &str) -> bool {
+    let Some(paths) = std::env::var_os("PATH") else {
+        return false;
+    };
+    std::env::split_paths(&paths).any(|dir| dir.join(program).is_file())
 }
 
 /// Инструмент <открыть приложение>.
@@ -275,7 +357,7 @@ pub fn resolve_app_name(name: &str) -> String {
 /// «браузер») переводит `resolve_app_name`.
 #[derive(Default)]
 pub struct AppOpenTool {
-    /// Запуск через платформу; `None` — через оболочку (`cmd start`).
+    /// Запуск через платформу; `None` — запуск недоступен.
     pub launcher: Option<std::sync::Arc<dyn AppLauncher>>,
 }
 
@@ -327,9 +409,8 @@ impl ToolExecutor for AppOpenTool {
                         "запуск приложения отменён до старта",
                     ));
                 }
-                // Платформенный запуск: он поднимает окно уже работающей
-                // программы, а `cmd start` открывает второе. Если платформа
-                // имя не поняла (его знает только оболочка), идём через неё.
+                // Платформенный запуск поднимает окно уже работающей программы
+                // вместо второго окна и знает `pid` запущенного процесса.
                 if let Some(launcher) = &launcher {
                     match launcher.launch(name) {
                         Ok(done) if done.reused => {
@@ -346,38 +427,12 @@ impl ToolExecutor for AppOpenTool {
                         Err(_) => {}
                     }
                 }
-                // Реальный запуск на Windows: cmd /C start "" app
-                #[cfg(windows)]
-                {
-                    use std::os::windows::process::CommandExt;
-                    let started = std::process::Command::new("cmd")
-                        .args(["/C", "start", "", name])
-                        // CREATE_NO_WINDOW: иначе рядом вспыхивает окно.
-                        .creation_flags(0x0800_0000)
-                        .stdin(std::process::Stdio::null())
-                        .output();
-                    match started {
-                        Ok(output) if output.status.success() => {
-                            Ok(OperationResult::success(format!("запущено: {name}")))
-                        }
-                        Ok(output) => Ok(OperationResult::failure(
-                            format!("не удалось запустить '{name}'"),
-                            String::from_utf8_lossy(&output.stderr).trim().to_string(),
-                        )),
-                        Err(e) => Ok(OperationResult::failure(
-                            format!("не удалось запустить '{name}'"),
-                            e.to_string(),
-                        )),
-                    }
-                }
-                #[cfg(not(windows))]
-                {
-                    let _ = name;
-                    Ok(OperationResult::unavailable(
-                        "запуск приложений пока поддерживается только на Windows",
-                        "platform unsupported",
-                    ))
-                }
+                // Платформа не подключена или не поняла имя: честно отвечаем,
+                // что запустить нечем, вместо угадывания оболочки конкретной ОС.
+                Ok(OperationResult::unavailable(
+                    format!("не удалось запустить '{name}': платформенный запуск не принял имя"),
+                    "launcher unavailable or program not found",
+                ))
             }
         })
     }
@@ -432,7 +487,11 @@ pub fn is_safe_url(url: &str) -> bool {
 }
 
 /// Инструмент «открыть URL» (реальный запуск браузера средствами ОС).
-pub struct UrlOpenTool;
+#[derive(Default)]
+pub struct UrlOpenTool {
+    /// Открытие ссылок через платформу; `None` — недоступно.
+    pub launcher: Option<std::sync::Arc<dyn AppLauncher>>,
+}
 
 /// Текст успеха `url.open`: что именно передано и чем подтверждать переход.
 ///
@@ -462,6 +521,7 @@ impl ToolExecutor for UrlOpenTool {
         boxed({
             let args = args.to_string();
             let cancel = cancel.clone();
+            let launcher = self.launcher.clone();
             async move {
                 let map = args_or_fail(&args)?;
                 let Some(url) = str_field(&map, "url") else {
@@ -478,35 +538,16 @@ impl ToolExecutor for UrlOpenTool {
                         "открытие URL отменено до старта",
                     ));
                 }
-                #[cfg(windows)]
-                {
-                    use std::os::windows::process::CommandExt;
-                    // Запуск через `rundll32 url.dll,FileProtocolHandler`,
-                    // а не `cmd /C start`: cmd разворачивает `%VAR%` внутри
-                    // аргумента (утечка переменных окружения в адрес), а
-                    // `explorer.exe <url>` при нераспознанном аргументе
-                    // молча открывает папку «Документы» (прогон
-                    // 2026-11-02). Здесь шелла нет, аргумент уходит как есть.
-                    let spawned = std::process::Command::new("rundll32")
-                        .args(["url.dll,FileProtocolHandler", url])
-                        // CREATE_NO_WINDOW: иначе рядом вспыхивает окно.
-                        .creation_flags(0x0800_0000)
-                        .spawn();
-                    match spawned {
-                        Ok(_) => Ok(OperationResult::success(opened_url_note(url))),
-                        Err(e) => Ok(OperationResult::failure(
-                            "не удалось открыть URL",
-                            e.to_string(),
-                        )),
-                    }
-                }
-                #[cfg(not(windows))]
-                {
-                    let _ = url;
-                    Ok(OperationResult::unavailable(
-                        "открытие URL пока поддерживается только на Windows",
-                        "platform unsupported",
-                    ))
+                // Как именно открыть ссылку, знает платформа (ADR-0023).
+                let Some(launcher) = &launcher else {
+                    return Ok(OperationResult::unavailable(
+                        "открытие ссылок недоступно: платформа не подключена",
+                        "launcher unavailable",
+                    ));
+                };
+                match launcher.open_url(url) {
+                    Ok(()) => Ok(OperationResult::success(opened_url_note(url))),
+                    Err(reason) => Ok(OperationResult::failure("не удалось открыть URL", reason)),
                 }
             }
         })
@@ -554,8 +595,13 @@ pub fn walk_find(
     if pattern.trim().is_empty() {
         return Err("шаблон поиска пуст".to_string());
     }
+    // Обход идёт по настоящему пути и не заходит в ссылки и junction:
+    // иначе ссылка внутри корня выводила бы поиск за его пределы.
+    let real = root
+        .canonicalize()
+        .map_err(|error| format!("корень поиска недоступен: {error}"))?;
     let mut results: Vec<PathBuf> = Vec::new();
-    let mut stack = vec![(root.to_path_buf(), 0u8)];
+    let mut stack = vec![(real.clone(), 0u8)];
     let needle = pattern.to_lowercase();
     while let Some((dir, depth)) = stack.pop() {
         if depth > max_depth || results.len() >= max_results {
@@ -566,7 +612,10 @@ pub fn walk_find(
             Err(_) => continue, // недоступные каталоги пропускаем честно
         };
         for entry in entries.flatten() {
-            let path = entry.path();
+            let path = dir.join(entry.file_name());
+            if !crate::fileops::is_plain(&path) {
+                continue;
+            }
             if path.is_dir() {
                 stack.push((path, depth + 1));
             } else if path
@@ -574,7 +623,11 @@ pub fn walk_find(
                 .map(|n| n.to_string_lossy().to_lowercase().contains(&needle))
                 .unwrap_or(false)
             {
-                results.push(path);
+                // В ответе путь начинается с корня в том виде, как его задали.
+                let shown = path
+                    .strip_prefix(&real)
+                    .map_or_else(|_| path.clone(), |rest| root.join(rest));
+                results.push(shown);
                 if results.len() >= max_results {
                     break;
                 }
@@ -635,9 +688,13 @@ impl ToolExecutor for FileFindTool {
                     })?
                 };
                 // Проверка вхождения в разрешённые корни.
-                let allowed = roots
-                    .iter()
-                    .any(|r| resolved.starts_with(r) || r.starts_with(&resolved));
+                // Только внутри корня: раньше условие пропускало и родителя
+                // корня, и поиск выходил за разрешённые каталоги.
+                let allowed = roots.iter().any(|r| {
+                    resolved.starts_with(r)
+                        || r.canonicalize()
+                            .is_ok_and(|real| resolved.starts_with(real))
+                });
                 if !allowed {
                     return Err(OperationResult::failure(
                         "корень поиска вне разрешённых каталогов",
@@ -1866,6 +1923,40 @@ mod tests {
             .execute(r#"{"minutes":1}"#, &CancellationToken::new())
             .await;
         assert_eq!(outcome.status, OperationStatus::Unavailable);
+    }
+
+    /// Привычные названия переводятся в программы каждой системы.
+    #[test]
+    fn app_names_resolve_per_operating_system() {
+        let none = |_: &str| false;
+        assert_eq!(
+            resolve_app_name_for("windows", "Калькулятор", &none),
+            "calc"
+        );
+        assert_eq!(resolve_app_name_for("windows", "notepad", &none), "notepad");
+        assert_eq!(resolve_app_name_for("windows", "chrome", &none), "chrome");
+        // Без найденных программ берётся первый кандидат, а не пустая строка.
+        assert_eq!(
+            resolve_app_name_for("linux", "калькулятор", &none),
+            "gnome-calculator"
+        );
+        // Найденная в PATH программа предпочтительнее первой в списке.
+        let only_kcalc = |program: &str| program == "kcalc";
+        assert_eq!(
+            resolve_app_name_for("linux", "calculator", &only_kcalc),
+            "kcalc"
+        );
+        // Незнакомое имя на Linux остаётся как есть (в нижнем регистре).
+        assert_eq!(resolve_app_name_for("linux", "Firefox", &none), "firefox");
+    }
+
+    /// «Браузер» без адреса одинаково отвергается на всех системах.
+    #[test]
+    fn browser_alias_is_blank_on_every_system() {
+        let none = |_: &str| false;
+        for os in ["windows", "linux", "macos"] {
+            assert_eq!(resolve_app_name_for(os, "браузер", &none), "about:blank");
+        }
     }
 
     /// `url.open` сообщает адрес и прямо говорит, что переход не подтверждён.

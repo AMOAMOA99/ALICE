@@ -17,7 +17,7 @@ use std::time::Duration;
 use rusqlite::{Connection, OptionalExtension};
 
 /// Текущая версия схемы (последняя применённая миграция).
-pub const SCHEMA_VERSION: i64 = 43;
+pub const SCHEMA_VERSION: i64 = 44;
 
 /// Сколько резервных копий хранится (старые вытесняются).
 pub const MAX_BACKUPS: usize = 5;
@@ -1177,6 +1177,17 @@ CREATE TRIGGER IF NOT EXISTS wiki_pages_au AFTER UPDATE ON wiki_pages BEGIN
 END;
 "#,
         },
+        Migration {
+            version: 44,
+            sql: r#"
+ALTER TABLE scheduled_jobs ADD COLUMN trigger_kind TEXT NOT NULL DEFAULT 'at';
+ALTER TABLE scheduled_jobs ADD COLUMN run_count INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE scheduled_jobs ADD COLUMN fail_count INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE scheduled_jobs ADD COLUMN consecutive_failures INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE scheduled_jobs ADD COLUMN paused_reason TEXT;
+CREATE INDEX IF NOT EXISTS scheduled_jobs_kind ON scheduled_jobs(enabled, trigger_kind);
+"#,
+        },
     ]
 }
 
@@ -1231,40 +1242,32 @@ impl MemoryDb {
     }
 
     /// Открыть базу так, как это делает приложение: зашифрованной, с ключом
-    /// из DPAPI. Открытая база прежней версии переносится в зашифрованную
-    /// один раз, с резервной копией.
+    /// от платформы (DPAPI на Windows, связка ключей или файл `0600` на
+    /// Linux). Открытая база прежней версии переносится в зашифрованную один
+    /// раз, с резервной копией.
     ///
-    /// На не-Windows DPAPI отсутствует, и честный ответ — открытая база:
-    /// приложение продолжает работать, но не делает вид, что зашифровано.
+    /// Чем именно защищён ключ, сообщает `ixi_platform::db_key::protection`.
     ///
     /// # Errors
-    /// Ошибки файловой системы, SQLite, DPAPI или переноса.
+    /// Ошибки файловой системы, SQLite, защиты ключа или переноса.
     pub fn open_secure(path: impl AsRef<Path>) -> Result<Self, DbError> {
-        #[cfg(not(windows))]
-        {
-            let _ = path;
-            return Self::open(path);
-        }
-        #[cfg(windows)]
-        {
-            let path = path.as_ref().to_path_buf();
-            let data_dir = path
-                .parent()
-                .ok_or_else(|| DbError::Key(format!("у базы нет каталога: {}", path.display())))?;
-            let key = ixi_platform::db_key::load_or_create(data_dir)
-                .map_err(|error| DbError::Key(error.to_string()))?;
+        let path = path.as_ref().to_path_buf();
+        let data_dir = path
+            .parent()
+            .ok_or_else(|| DbError::Key(format!("у базы нет каталога: {}", path.display())))?;
+        let key = ixi_platform::db_key::load_or_create(data_dir)
+            .map_err(|error| DbError::Key(error.to_string()))?;
+        if path.is_file() && is_plaintext_sqlite(&path)? {
+            // Проверка внутри замка, а не только снаружи: пока ждали
+            // очередь, перенос мог сделать другой поток.
+            let _guard = MIGRATION_LOCK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if path.is_file() && is_plaintext_sqlite(&path)? {
-                // Проверка внутри замка, а не только снаружи: пока ждали
-                // очередь, перенос мог сделать другой поток.
-                let _guard = MIGRATION_LOCK
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if path.is_file() && is_plaintext_sqlite(&path)? {
-                    migrate_to_encrypted(&path, key.as_bytes())?;
-                }
+                migrate_to_encrypted(&path, key.as_bytes())?;
             }
-            Self::open_with_key(&path, key.as_bytes())
         }
+        Self::open_with_key(&path, key.as_bytes())
     }
 
     /// Открыть in-memory базу (для тестов и эфемерного режима).
@@ -2149,9 +2152,10 @@ mod tests {
         db.integrity_check().unwrap();
     }
 
-    #[cfg(windows)]
     #[test]
     fn secure_open_creates_dpapi_key_and_encrypts_legacy_database() {
+        // Тест не должен писать в настоящую связку ключей разработчика.
+        std::env::set_var("IXI_DB_KEY_STORE", "file");
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("memory.sqlite");
         {
@@ -2177,9 +2181,10 @@ mod tests {
         );
     }
 
-    #[cfg(windows)]
     #[test]
     fn concurrent_secure_opens_migrate_the_database_once() {
+        // Тест не должен писать в настоящую связку ключей разработчика.
+        std::env::set_var("IXI_DB_KEY_STORE", "file");
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("memory.sqlite");
         {

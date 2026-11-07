@@ -15,6 +15,7 @@ pub mod layers;
 pub mod logging;
 pub mod result;
 pub mod runtime;
+pub mod schedule;
 pub mod settings;
 pub mod shutdown;
 pub mod state;

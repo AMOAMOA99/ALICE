@@ -583,6 +583,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]
@@ -703,6 +704,7 @@ name = "ixi-resources"
 version = "1.0.0"
 dependencies = [
  "ixi-core",
+ "ixi-platform",
  "sysinfo 0.33.1",
  "tempfile",
  "thiserror 1.0.69",
