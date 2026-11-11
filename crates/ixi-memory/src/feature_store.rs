@@ -11,13 +11,39 @@ use sha2::Digest as _;
 use crate::db::{now_millis, DbError, MemoryDb};
 
 /// Инструменты, которым разрешена автоматизация без человека: макросы и
-/// расписания. Только безопасные по контракту; список один на оба хранилища.
-pub(crate) const SAFE_AUTOMATION_TOOLS: [&str; 5] = [
-    "volume.set",
-    "timer.create",
-    "media.control",
+/// расписания. Только чтение и локальные действия без удаления данных; список
+/// один на оба хранилища и сверен с именами инструментов моста (раньше в нём
+/// стояли `timer.create` и `memory.search`, которых в мосте нет).
+///
+/// Намеренно отсутствуют `proc.terminate` и `service.control` (нужен человек),
+/// `ui.*` (произвольный ввод) и `file.write` (перезапись содержимого).
+pub const SAFE_AUTOMATION_TOOLS: &[&str] = &[
+    // Знание о машине (чтение).
+    "time.get",
+    "sys.info",
+    "proc.top",
+    "proc.info",
+    "service.list",
+    "service.status",
+    "window.list",
     "file.find",
-    "memory.search",
+    "file.list",
+    "file.info",
+    // Локальные действия: данные не уничтожаются, права администратора не нужны.
+    // Файловые операции отменяются командой `file.undo`; `app.open` и
+    // `note.create` закрываются/удаляются вручную.
+    "volume.set",
+    "timer.set",
+    "media.control",
+    "window.focus",
+    "app.open",
+    "note.create",
+    "file.mkdir",
+    "file.copy",
+    "file.move",
+    "file.rename",
+    "file.trash",
+    "file.undo",
 ];
 
 /// Срабатывание расписания, атомарно захваченное scheduler-ом.
@@ -207,10 +233,11 @@ impl MemoryDb {
     }
 
     pub fn set_user_macro_enabled_checked(&self, id: &str, enabled: bool) -> Result<bool, DbError> {
-        if enabled {
-            return Err(DbError::Logic("макросы нельзя включать без валидатора plan-step, подтверждения и rollback executor".into()));
-        }
-        self.set_user_macro_enabled(id, false)
+        // Включение теперь разрешено: исполнитель есть. Каждый шаг проходит
+        // allowlist (при записи и при запуске), матрицу разрешений моста и
+        // журнал; запуск вручную требует подтверждения, а в расписании макрос
+        // должен быть включён. Откат: файловые шаги отменяются через file.undo.
+        self.set_user_macro_enabled(id, enabled)
     }
 
     pub fn save_prompt_eval(
@@ -547,8 +574,20 @@ mod tests {
         let saved = db
             .save_user_macro("Снимок", r#"[{"tool":"volume.set","args":{"percent":25}}]"#)
             .unwrap();
-        assert!(!saved.enabled);
-        assert!(db.set_user_macro_enabled_checked(&saved.id, true).is_err());
+        assert!(!saved.enabled, "новый макрос записывается выключенным");
+        assert!(db.set_user_macro_enabled_checked(&saved.id, true).unwrap());
+        assert!(db.user_macro(&saved.id).unwrap().unwrap().enabled);
+        assert!(db.set_user_macro_enabled_checked(&saved.id, false).unwrap());
+        // Имена инструментов в списке должны существовать в мосте.
+        assert!(db
+            .save_user_macro("Таймер", r#"[{"tool":"timer.set","args":{"minutes":1}}]"#)
+            .is_ok());
+        assert!(db
+            .save_user_macro(
+                "Призрак",
+                r#"[{"tool":"timer.create","args":{"minutes":1}}]"#
+            )
+            .is_err());
         assert!(db
             .save_user_macro(
                 "Опасное",

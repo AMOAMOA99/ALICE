@@ -6,8 +6,9 @@
 //! [`crate::files`]), окна и изменение громкости — через Win32
 //! ([`win32`], единственный модуль с FFI, см. ADR-0008).
 //!
-//! Управление службами и журналы Windows в список Шага 11.2 не входят, поэтому
-//! их контракты честно отвечают `Unsupported`, а не имитируют работу.
+//! Службы Windows управляются через штатный `sc.exe` ([`WindowsServiceControl`]).
+//! Журналы Windows в список Шага 11.2 не входят, поэтому их контракт честно
+//! отвечает `Unsupported`, а не имитирует работу.
 
 mod input;
 pub mod job;
@@ -182,35 +183,115 @@ impl HotkeyService for Win32HotkeyService {
     }
 }
 
-/// Управление службами Windows.
+/// Управление службами Windows через штатный `sc.exe`.
 ///
-/// В Шаге 11.2 службы не перечислены, поэтому контракт присутствует ради
-/// единообразия и отвечает `Unsupported` с объяснением.
+/// Без FFI и без оболочки: имя службы уходит отдельным аргументом после
+/// проверки. Запуск, остановка и перезапуск требуют прав администратора;
+/// без них операция честно отвечает об этом, UAC не обходится.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct WindowsServiceControl;
+
+impl WindowsServiceControl {
+    fn sc(args: &[&str], limit: std::time::Duration) -> Result<crate::exec::CommandOutput> {
+        let args: Vec<String> = args.iter().map(|arg| (*arg).to_string()).collect();
+        crate::exec::run("sc.exe", &args, limit)
+    }
+
+    fn checked(unit: &str) -> Result<()> {
+        if crate::service_parse::valid_service_name(unit) {
+            Ok(())
+        } else {
+            Err(PlatformError::invalid(format!(
+                "недопустимое имя службы «{unit}»"
+            )))
+        }
+    }
+
+    fn failure(unit: &str, action: &str, code: i32) -> PlatformError {
+        use crate::service_parse::{classify_exit, ScOutcome};
+        match classify_exit(code) {
+            ScOutcome::NotFound => PlatformError::failed(format!("служба «{unit}» не найдена")),
+            ScOutcome::AccessDenied => PlatformError::failed(format!(
+                "{action} службы «{unit}»: нужны права администратора (запустите IXI от имени администратора)"
+            )),
+            _ => PlatformError::failed(format!("{action} службы «{unit}»: sc.exe вернул код {code}")),
+        }
+    }
+
+    fn wait_for(&self, unit: &str, wanted: &str, limit: std::time::Duration) -> Result<()> {
+        let started = std::time::Instant::now();
+        loop {
+            if self.status(unit)?.state == wanted {
+                return Ok(());
+            }
+            if started.elapsed() >= limit {
+                return Err(PlatformError::timeout(format!(
+                    "служба «{unit}» не перешла в состояние {wanted} за {} с",
+                    limit.as_secs()
+                )));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+    }
+}
 
 impl ServiceControl for WindowsServiceControl {
     fn backend(&self) -> &'static str {
         "windows-service-manager"
     }
 
-    fn status(&self, _unit: &str) -> Result<UnitStatus> {
-        Err(PlatformError::unsupported(
-            "управление службами Windows не входит в перечень Шага 11.2; \
-             доступно на Linux через systemd",
-        ))
+    fn status(&self, unit: &str) -> Result<UnitStatus> {
+        Self::checked(unit)?;
+        let output = Self::sc(&["query", unit], std::time::Duration::from_secs(15))?;
+        if !output.success() {
+            return Err(Self::failure(unit, "запрос состояния", output.exit_code));
+        }
+        crate::service_parse::parse_sc_query(&output.stdout)
+            .into_iter()
+            .next()
+            .ok_or_else(|| PlatformError::failed(format!("состояние службы «{unit}» не разобрано")))
     }
 
-    fn restart(&self, _unit: &str) -> Result<()> {
-        Err(PlatformError::unsupported(
-            "перезапуск служб Windows не входит в перечень Шага 11.2",
-        ))
+    fn start(&self, unit: &str) -> Result<()> {
+        use crate::service_parse::{classify_exit, ScOutcome};
+        Self::checked(unit)?;
+        let output = Self::sc(&["start", unit], std::time::Duration::from_secs(30))?;
+        match classify_exit(output.exit_code) {
+            ScOutcome::Done | ScOutcome::AlreadyRunning => Ok(()),
+            _ => Err(Self::failure(unit, "запуск", output.exit_code)),
+        }
+    }
+
+    fn stop(&self, unit: &str) -> Result<()> {
+        use crate::service_parse::{classify_exit, ScOutcome};
+        Self::checked(unit)?;
+        let output = Self::sc(&["stop", unit], std::time::Duration::from_secs(30))?;
+        match classify_exit(output.exit_code) {
+            ScOutcome::Done | ScOutcome::NotRunning => Ok(()),
+            _ => Err(Self::failure(unit, "остановка", output.exit_code)),
+        }
+    }
+
+    fn restart(&self, unit: &str) -> Result<()> {
+        self.stop(unit)?;
+        self.wait_for(unit, "stopped", std::time::Duration::from_secs(30))?;
+        self.start(unit)
     }
 
     fn units(&self) -> Result<Vec<UnitStatus>> {
-        Err(PlatformError::unsupported(
-            "перечень служб Windows не входит в перечень Шага 11.2",
-        ))
+        let output = Self::sc(
+            &["query", "type=", "service", "state=", "all"],
+            std::time::Duration::from_secs(30),
+        )?;
+        if !output.success() {
+            return Err(PlatformError::failed(format!(
+                "перечень служб не получен: sc.exe вернул код {}",
+                output.exit_code
+            )));
+        }
+        let mut units = crate::service_parse::parse_sc_query(&output.stdout);
+        units.sort_by_key(|unit| unit.unit.to_lowercase());
+        Ok(units)
     }
 }
 
@@ -240,11 +321,13 @@ mod tests {
 
     #[test]
     fn windows_audio_and_windows_contracts_are_not_faked() {
+        // Службы теперь реальные (sc.exe); подделкой остаётся только журнал.
         let services = WindowsServiceControl;
-        assert!(services
-            .status("Spooler")
-            .expect_err("не поддерживается")
-            .is_unsupported());
+        assert_eq!(services.backend(), "windows-service-manager");
+        assert!(
+            services.status("bad/name").is_err(),
+            "недопустимое имя отклоняется до запуска sc"
+        );
         let logs = WindowsLogService;
         assert!(logs
             .tail(None, 10)

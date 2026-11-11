@@ -26,6 +26,7 @@ mod dispatch;
 mod errors;
 mod feed;
 mod install;
+mod macros;
 mod onboarding;
 mod reading;
 mod scheduler;
@@ -4348,8 +4349,10 @@ fn macro_preview(desktop: &Arc<Desktop>, id: String) -> Result<serde_json::Value
         .user_macro(&id)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "Макрос не найден".to_string())?;
-    Ok(serde_json::json!({"macro": item, "executable": false,
-        "note": "Показан сохранённый план. Исполнитель, проверяющий разрешения и состояние после каждого шага, ещё не подключён."}))
+    Ok(
+        serde_json::json!({"macro": item, "executable": item.enabled,
+        "note": "Показан сохранённый план. Макрос выполняется шаг за шагом через мост инструментов: каждый шаг проходит проверку разрешений, первый сбой останавливает запуск. Файловые шаги отменяются командой file.undo."}),
+    )
 }
 
 fn macro_run(
@@ -4360,16 +4363,10 @@ fn macro_run(
     if !confirm {
         return Err("Запуск отменён: требуется явное подтверждение".to_string());
     }
-    let preview = macro_preview(desktop, id)?;
-    if preview
-        .get("macro")
-        .and_then(|item| item.get("enabled"))
-        .and_then(serde_json::Value::as_bool)
-        != Some(true)
-    {
-        return Err("Макрос выключен; для запуска его нужно включить. Эта версия не позволяет включать макросы без безопасного executor.".to_string());
-    }
-    Err("Запуск макроса заблокирован: нет проверенного исполнителя с per-step policy, verification и rollback. Никакие действия не выполнены.".to_string())
+    let db = Arc::new(
+        ixi_memory::MemoryDb::open_secure(&desktop.memory_path).map_err(|e| e.to_string())?,
+    );
+    macros::run_macro(&db, &id).map(|report| report.to_json())
 }
 
 fn macro_delete(desktop: &Arc<Desktop>, id: String) -> Result<bool, String> {

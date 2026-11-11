@@ -1505,6 +1505,7 @@ Defender: `sentinel_defender` вызывает PowerShell `Get-MpComputerStatus`
 - `PermissionEngine` — единая точка: `allowed_permissions` → `preflight` →
   `ToolBridge`/OPAV. Модель и содержимое страниц не могут обойти проверку.
 - Разрешения: `fs.read`, `fs.write`, `fs.paths`, `proc.list`, `proc.launch`,
+  `process.read`, `process.terminate`, `service.read`, `service.control`,
   `sys.info`, `sys.volume`, `sys.network`, `memory.read`, `memory.write`,
   `config.write`; CAE: `screen.capture`, `uia.read`/`ui.inspect`,
   `input.control`, `clipboard.read/write`, `browser.control`,
@@ -1722,7 +1723,8 @@ cargo test -p ixi-platform --test uia_criteria   # Python + uiautomation
 
 ### Реализовано в коде
 
-- **Личная история:** opt-in, FTS-поиск с временными границами, очистка,
+- **Личная история:** включена по умолчанию (локально, в шифрованной базе),
+  выключается из интерфейса; FTS-поиск с временными границами, очистка,
   persisted retention 1–3650 дней и запись пары user/assistant одним
   SQLite-транзакционным turn. На voice/chat используется правильная метка
   источника. Подозрительные строки с ключами и токенами не записываются.
@@ -1741,29 +1743,42 @@ cargo test -p ixi-platform --test uia_criteria   # Python + uiautomation
   запрет symlink, имена/FTS и preview. Commit сначала атомарно гасит token,
   создаёт durable intent до каждого `rename`, затем завершает журнал; recovery
   разбирает намерение, в том числе после падения процесса.
-- **Процессы/окна:** read-only процессы/службы и окна, завершение процесса
-  требует confirm; сохранение известных окон и восстановление фокуса не обещает
-  отсутствующее у платформенного контракта tiling.
-- **Расписания:** единый worker обрабатывает только одноразовые локальные
-  уведомления. Включение явно выполняется пользователем, каждое срабатывание
-  журналируется в event feed и Electron показывает его системным уведомлением;
-  позднее более чем на 60 секунд помечается `missed`. Не подтверждённое
-  уведомление повторно выдаётся после рестарта (at-least-once). Макросы, file
-  watcher, системные триггеры и power actions не исполняются. Legacy-команда
-  `power_schedule_add` закрыта fail-closed: не создаёт вводящую в заблуждение
-  запись, если автоматического исполнителя нет; устаревшие строки `power_schedule`
+- **Процессы/окна:** `proc.top`/`proc.info` читают процессы и объясняют их,
+  `proc.terminate` требует confirm и защищает сам IXI, родителей и основу
+  системы; `service.list`/`service.status` работают read-only, `service.control`
+  (`start`/`stop`/`restart`) требует confirm и прав администратора, критичные
+  службы защищены. Windows использует штатный `sc.exe`, разбор — чистые функции
+  в `ixi-platform/src/service_parse.rs`. Сохранение известных окон и
+  восстановление фокуса не обещает отсутствующее у платформенного контракта tiling.
+- **Расписания:** worker (`ixi-desktop-core/src/scheduler.rs`) выполняет
+  `notify`, `tool` из `SAFE_AUTOMATION_TOOLS` и `macro`; триггеры `at`/`every`/
+  `daily`/`weekly`, `file_changed` и `startup`, политики `missed`, журнал
+  запусков, повторы и автопауза. Включение явно выполняет пользователь, каждое
+  срабатывание журналируется в event feed и Electron показывает его системным
+  уведомлением; позднее более чем на 60 секунд помечается `missed`. Не
+  подтверждённое уведомление повторно выдаётся после рестарта (at-least-once).
+  Отказ базы не убивает worker: соединение переоткрывается с паузой 1 с → 60 с.
+  Power actions и `resume` не исполняются. Legacy-команда `power_schedule_add`
+  закрыта fail-closed: не создаёт вводящую в заблуждение запись, если
+  автоматического исполнителя нет; устаревшие строки `power_schedule`
   не выдаются как активные.
 - **Медиа:** локальная library/queue; play-next проверяет путь под разрешённым
   корнем и передаёт его зарегистрированному Windows system handler. Очередь
   удаляется только после удачного запуска. Состояние воспроизведения/cast не
   симулируется; доступность зарегистрированного обработчика требует проверки
   на целевой Windows-сборке.
+- **Макросы:** `macro_save` пишет план выключенным, `macro_set_enabled(true)` —
+  согласие человека, `macro_preview` показывает план, `macro_run(confirm=true)`
+  выполняет шаги исполнителем `ixi-desktop-core/src/macros.rs`: allowlist
+  проверяется при запуске, каждый шаг идёт через мост и PDP, первый сбой
+  останавливает запуск, отчёт содержит итог каждого шага, файловые шаги
+  отменяются `file.undo`. Автоматического отката остальных шагов нет.
 - **UI интеграции и автоматизации:** панели фактов/истории/буфера, процессов,
-  файлов, окон, расписаний, температурных показаний и локальных email drafts; макросы остаются
-  выключенными. UI для wiki размещён на странице памяти. Пользовательский
+  файлов, окон, расписаний, температурных показаний и локальных email drafts;
+  UI для wiki размещён на странице памяти. Пользовательский
   визуальный ориентир зафиксирован отдельно: чёрная основа, компактные панели,
   фиолетовые акценты/свечение, сохранение оригинального логотипа IXI.
-- Схема БД — версия **43**; команда генератора обновляет
+- Схема БД — версия **44**; команда генератора обновляет
   `apps/electron/src/core-contract.ts` и `docs/contract/schema.json`.
 
 - **Температурные датчики:** `Platform::temperatures` возвращает только
@@ -1778,7 +1793,7 @@ cargo test -p ixi-platform --test uia_criteria   # Python + uiautomation
 
 ### Честно не поддержано в этом срезе
 
-- Исполнение RPA-макросов, DAG с конкуррентностью/cancel/retry, plan self-critique,
+- Запись RPA-макросов (воспроизведение готового плана работает), DAG с конкуррентностью/cancel/retry, plan self-critique,
   реальные model A/B runs, Wasmtime sandbox, Vulkan/AMD/Intel inference.
 - IMAP/CalDAV/MQTT протокольные клиенты, credential flow, mobile pairing,
   smart-home actions, календарные чтения и отправка почты.

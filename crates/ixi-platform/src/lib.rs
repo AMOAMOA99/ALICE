@@ -66,6 +66,7 @@ pub mod platform;
 pub mod process;
 pub mod remote;
 pub mod screen;
+mod service_parse;
 pub mod shell_open;
 pub mod speech;
 pub mod sysinfo_adapters;

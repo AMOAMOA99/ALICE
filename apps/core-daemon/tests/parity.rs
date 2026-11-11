@@ -590,32 +590,30 @@ fn local_features_round_trip_and_unsupported_integrations_fail_closed() {
         false
     );
 
-    // Макросы сохраняются выключенными, а неподключённый исполнитель не
-    // разрешает ни включение, ни исполнение.
+    // Макросы сохраняются выключенными; включение — явное согласие человека,
+    // запуск идёт через исполнитель с allowlist и матрицей разрешений.
     let user_macro = daemon.ok(
         "macro_save",
         json!({
             "name": "safe draft",
-            "stepsJson": "[{\"tool\":\"memory.search\",\"args\":{\"query\":\"notes\"}}]",
+            "stepsJson": "[{\"tool\":\"time.get\",\"args\":{}}]",
         }),
     );
     assert_eq!(user_macro["enabled"], false);
-    assert_eq!(
-        daemon.ok("macro_preview", json!({ "id": user_macro["id"] }))["executable"],
-        false
+    let preview = daemon.ok("macro_preview", json!({ "id": user_macro["id"] }));
+    assert_eq!(preview["executable"], false);
+    daemon.ok(
+        "macro_set_enabled",
+        json!({ "id": user_macro["id"], "enabled": true }),
     );
-    assert!(daemon
-        .err(
-            "macro_set_enabled",
-            json!({ "id": user_macro["id"], "enabled": true })
-        )
-        .contains("нельзя включать"));
-    assert!(daemon
-        .err(
-            "macro_run",
-            json!({ "id": user_macro["id"], "confirm": true })
-        )
-        .contains("выключен"));
+    let preview = daemon.ok("macro_preview", json!({ "id": user_macro["id"] }));
+    assert_eq!(preview["executable"], true);
+    let report = daemon.ok(
+        "macro_run",
+        json!({ "id": user_macro["id"], "confirm": true }),
+    );
+    assert_eq!(report["total"], 1, "{report}");
+    assert_eq!(report["ok"], true, "{report}");
 
     // Одноразовые уведомления и черновики интеграций хранятся локально; сеть
     // не включается от сохранения endpoint.

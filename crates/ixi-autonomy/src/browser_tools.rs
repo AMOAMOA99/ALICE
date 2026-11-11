@@ -777,6 +777,10 @@ mod tests {
 
     #[tokio::test]
     async fn internet_requires_action_and_search_query() {
+        // Тест проверяет путь отдельного браузера. На машине с подключённым
+        // расширением Chrome по умолчанию выбирается расширение, и ответ
+        // приходит другой: фиксируем путь, чтобы тест не зависел от окружения.
+        std::env::set_var("IXI_BROWSER_EXTENSION", "0");
         let tool = InternetTool;
         let no_action = tool.execute("{}", &CancellationToken::new()).await;
         assert_eq!(no_action.status, ixi_core::result::OperationStatus::Fail);

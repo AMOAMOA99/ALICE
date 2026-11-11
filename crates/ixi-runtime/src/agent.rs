@@ -18,7 +18,10 @@ use std::sync::Arc;
 pub const SYSTEM_PROMPT: &str = "Ты IXI, локальный ассистент на Windows. \
 Отвечай кратко, по-русски, без лишних пояснений. \
 Ты действительно выполняешь действия инструментами, а не говоришь «не могу». \
-Ядро: time.get (текущее время), sys.info (сведения о системе), proc.list (список процессов), \
+Ядро: time.get (текущее время), sys.info (сведения о системе), proc.list (список процессов), proc.top (самые тяжёлые процессы по памяти; group=true — по имени), \
+proc.info (что это за процесс, чей он, можно ли его завершить), \
+proc.terminate (завершить процесс по pid; передавай name из proc.info, а основа системы защищена; человек подтверждает), \
+service.list, service.status и service.control (службы: start, stop, restart; нужны права администратора), \
 app.open (запустить программу по имени: chrome, notepad, calc, explorer), \
 internet (единый интерфейс Chrome: search, open, new_tab, read, click, fill, press, links, tabs, switch, state, back, forward, reload), \
 file.find (найти файл), doc.read (прочитать документ по пути), \
@@ -130,11 +133,92 @@ pub fn granted_permissions() -> Vec<String> {
     .map(str::to_string)
     .collect();
     permissions.extend(
+        ixi_tools::PROCESS_PERMISSIONS
+            .into_iter()
+            .map(str::to_string),
+    );
+    permissions.extend(
         ixi_autonomy::VISION_PERMISSIONS
             .into_iter()
             .map(str::to_string),
     );
     permissions
+}
+
+/// Процессы системы через платформенный сервис.
+struct PlatformProcesses;
+
+impl ixi_tools::ProcessController for PlatformProcesses {
+    fn list(&self) -> Result<Vec<ixi_tools::ProcessRow>, String> {
+        let platform = ixi_platform::Platform::current().map_err(|error| error.to_string())?;
+        platform
+            .processes()
+            .list()
+            .map(|rows| {
+                rows.into_iter()
+                    .map(|process| ixi_tools::ProcessRow {
+                        pid: process.pid,
+                        name: process.name,
+                        executable: process
+                            .executable
+                            .map(|path| path.to_string_lossy().into_owned()),
+                        memory_bytes: process.memory_bytes,
+                        parent: process.parent,
+                    })
+                    .collect()
+            })
+            .map_err(|error| error.to_string())
+    }
+
+    fn terminate(&self, pid: u32, force: bool) -> Result<(), String> {
+        let platform = ixi_platform::Platform::current().map_err(|error| error.to_string())?;
+        platform
+            .processes()
+            .terminate(pid, force)
+            .map_err(|error| error.to_string())
+    }
+}
+
+/// Службы системы через платформенный сервис (Windows: `sc.exe`).
+struct PlatformServices;
+
+fn service_row(unit: ixi_platform::UnitStatus) -> ixi_tools::ServiceRow {
+    ixi_tools::ServiceRow {
+        name: unit.unit,
+        running: unit.active,
+        state: unit.state,
+    }
+}
+
+impl ixi_tools::ServiceController for PlatformServices {
+    fn list(&self) -> Result<Vec<ixi_tools::ServiceRow>, String> {
+        let platform = ixi_platform::Platform::current().map_err(|error| error.to_string())?;
+        platform
+            .services()
+            .units()
+            .map(|units| units.into_iter().map(service_row).collect())
+            .map_err(|error| error.to_string())
+    }
+
+    fn status(&self, name: &str) -> Result<ixi_tools::ServiceRow, String> {
+        let platform = ixi_platform::Platform::current().map_err(|error| error.to_string())?;
+        platform
+            .services()
+            .status(name)
+            .map(service_row)
+            .map_err(|error| error.to_string())
+    }
+
+    fn control(&self, name: &str, action: ixi_tools::ServiceAction) -> Result<(), String> {
+        let platform = ixi_platform::Platform::current().map_err(|error| error.to_string())?;
+        let services = platform.services();
+        match action {
+            ixi_tools::ServiceAction::Start => services.start(name),
+            ixi_tools::ServiceAction::Stop => services.stop(name),
+            ixi_tools::ServiceAction::Restart => services.restart(name),
+        }
+        .map_err(|error| error.to_string())
+    }
 }
 
 /// Запуск приложений через платформенный сервис.
@@ -295,6 +379,15 @@ pub fn build_tool_bridge_with(
         bridge
             .register(tool)
             .map_err(|error| format!("инструмент: {error}"))?;
+    }
+    // Процессы и службы: обзор, объяснение и завершение с подтверждением.
+    for tool in ixi_tools::process_service_tools(
+        Some(Arc::new(PlatformProcesses)),
+        Some(Arc::new(PlatformServices)),
+    ) {
+        bridge
+            .register(tool)
+            .map_err(|error| format!("инструмент процессов: {error}"))?;
     }
     for tool in ixi_autonomy::vision_contracted_tools() {
         bridge
@@ -1407,6 +1500,12 @@ const UNIVERSAL_TOOLS: &[&str] = &[
     "time.get",
     "sys.info",
     "proc.list",
+    "proc.top",
+    "proc.info",
+    "proc.terminate",
+    "service.list",
+    "service.status",
+    "service.control",
     // Запуск и вся работа с интернетом идут одним управляемым инструментом.
     "app.open",
     "internet",

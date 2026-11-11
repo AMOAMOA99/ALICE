@@ -805,10 +805,14 @@ mod tests {
             .services()
             .status("definitely-not-a-real-unit")
             .expect_err("службы нет");
-        // Windows: контракт сознательно не поддерживается (Шаг 11.2 служб не требует).
+        // Windows: службами управляет штатный `sc.exe`; несуществующее имя —
+        // типизированный отказ, а не выдуманное состояние.
         // Linux: либо systemd отсутствует, либо службы действительно нет.
         #[cfg(windows)]
-        assert!(error.is_unsupported(), "{error}");
+        assert!(
+            matches!(error, crate::error::PlatformError::Failed(_)),
+            "{error}"
+        );
         #[cfg(target_os = "linux")]
         assert!(
             error.is_unsupported()

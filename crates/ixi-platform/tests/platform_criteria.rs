@@ -498,15 +498,16 @@ fn criterion_step_11_3_platform_specific_contracts_report_their_state() {
     with_time_limit("11.3 специфика платформы", LIMIT, || {
         let (_temporary, platform) = platform();
 
-        // Службы и журналы: на Windows контракт сознательно не поддерживается
-        // (Шаг 11.2 их не требует), на Linux работает по обнаружению systemd.
+        // Службы: на Windows работают через sc.exe, на Linux по обнаружению
+        // systemd. Журнал Windows сознательно не поддерживается.
         let service_result = platform.services().status("definitely-not-a-real-unit");
         let log_result = platform.logs().tail(None, 5);
 
         #[cfg(windows)]
         {
-            let error = service_result.expect_err("службы Windows не поддерживаются");
-            assert!(error.is_unsupported(), "{error}");
+            // Несуществующая служба не может быть найдена: ответ — типизированная
+            // ошибка, а не «успех» и не молчаливая заглушка.
+            service_result.expect_err("несуществующая служба не может быть найдена");
             let error = log_result.expect_err("журнал Windows не поддерживается");
             assert!(error.is_unsupported(), "{error}");
         }

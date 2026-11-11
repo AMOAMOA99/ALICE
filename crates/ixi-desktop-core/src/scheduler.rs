@@ -8,6 +8,8 @@
 //!   же мост и ту же матрицу разрешений, что и просьба пользователя.
 //!   Происхождение — `Trusted`: задание создал и включил сам человек.
 //!   Подтверждающий — `GrantedAutoApprove`: опасное без человека не выполняется;
+//! * `macro` — запуск сохранённого включённого макроса тем же исполнителем,
+//!   что и ручной `macro_run` (`crate::macros`);
 //! * события — наблюдение за файлами опросом (без новых зависимостей) и запуск
 //!   «при старте IXI».
 //!
@@ -297,64 +299,111 @@ fn run_job(
             })
         }
         ScheduledAction::Tool { tool, args } => {
-            let outcome = execute_tool(db, tool, args);
-            let (success, detail, level) = match &outcome {
-                Ok(text) => (true, text.clone(), "info"),
-                Err(reason) => (false, reason.clone(), "warn"),
-            };
-            let _ = emit(
-                desktop,
-                &job.name,
-                if success {
-                    format!("{tool}: выполнено")
+            let outcome = ToolRunner::new(db).and_then(|runner| runner.run(tool, args));
+            finish_action(desktop, db, job, tool, outcome)
+        }
+        ScheduledAction::Macro { macro_id } => {
+            let outcome = crate::macros::run_macro(db, macro_id).and_then(|report| {
+                if report.ok() {
+                    Ok(report.summary())
                 } else {
-                    format!("{tool}: не выполнено ({detail})")
-                },
-                level,
-            );
-            db.finish_schedule_run(&job.id, job.scheduled_ms, success, &detail)
-                .map(|_| ())
-                .map_err(|error| {
-                    format!("Запуск выполнен, но история scheduler-а не закрыта: {error}")
-                })
+                    Err(report.summary())
+                }
+            });
+            finish_action(desktop, db, job, "макрос", outcome)
         }
     }
 }
 
-/// Выполнить инструмент как просьбу пользователя без человека рядом.
-///
-/// Контракт проверяется мостом, а не списком: если инструмент исчез из
-/// реестра или стал небезопасным, он не запустится, и это сбой запуска.
-fn execute_tool(
+/// Записать итог действия в ленту и закрыть запуск в журнале.
+fn finish_action(
+    desktop: &Arc<Desktop>,
     db: &Arc<MemoryDb>,
-    tool: &str,
-    args: &serde_json::Value,
-) -> Result<String, String> {
-    let bridge = ixi_runtime::agent::build_tool_bridge_with(Some(Arc::new(
-        ixi_ai::tools::GrantedAutoApprove,
-    )))
-    .map_err(|error| format!("мост инструментов не собран: {error}"))?;
-    if bridge.contract(tool).is_none() {
-        return Err(format!("инструмент «{tool}» не зарегистрирован"));
+    job: &DueScheduleNotification,
+    label: &str,
+    outcome: Result<String, String>,
+) -> Result<(), String> {
+    let (success, detail, level) = match &outcome {
+        Ok(text) => (true, text.clone(), "info"),
+        Err(reason) => (false, reason.clone(), "warn"),
+    };
+    let _ = emit(
+        desktop,
+        &job.name,
+        if success {
+            format!("{label}: выполнено")
+        } else {
+            format!("{label}: не выполнено ({detail})")
+        },
+        level,
+    );
+    db.finish_schedule_run(&job.id, job.scheduled_ms, success, &detail)
+        .map(|_| ())
+        .map_err(|error| format!("Запуск выполнен, но история scheduler-а не закрыта: {error}"))
+}
+
+/// Исполнитель инструментов без человека рядом: один мост и одна цепочка
+/// журнала на весь запуск (задание или макрос из многих шагов).
+///
+/// Каждый вызов проходит тот же мост и ту же матрицу разрешений, что и
+/// просьба пользователя. Происхождение — `Trusted`: задание или макрос создал
+/// и включил сам человек. Подтверждающий — `GrantedAutoApprove`: опасное
+/// (высокий риск) без человека не выполняется.
+pub(crate) struct ToolRunner {
+    bridge: ixi_ai::tools::ToolBridge,
+    chain: Chain,
+}
+
+impl ToolRunner {
+    /// Собрать исполнитель; запись журнала идёт в базу `db`.
+    pub(crate) fn new(db: &Arc<MemoryDb>) -> Result<Self, String> {
+        let bridge = ixi_runtime::agent::build_tool_bridge_with(Some(Arc::new(
+            ixi_ai::tools::GrantedAutoApprove,
+        )))
+        .map_err(|error| format!("мост инструментов не собран: {error}"))?;
+        let sink: Arc<dyn JournalSink> = db.clone();
+        let chain = Chain::new(ixi_memory::new_correlation_id(), sink);
+        Ok(Self { bridge, chain })
     }
-    let sink: Arc<dyn JournalSink> = db.clone();
-    let chain = Chain::new(ixi_memory::new_correlation_id(), sink);
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|error| format!("runtime не создан: {error}"))?;
-    let call = ixi_ai::message::ToolCall::new("scheduler", tool.to_string(), args.clone());
-    let outcome = runtime.block_on(bridge.execute_in_chain(
-        &call,
-        &tokio_util::sync::CancellationToken::new(),
-        Provenance::Trusted,
-        &chain,
-    ));
-    let content: String = outcome.content.chars().take(RESULT_CHARS).collect();
-    if outcome.is_success() {
-        Ok(content)
-    } else {
-        Err(format!("{}: {content}", outcome.status))
+
+    /// Выполнить один инструмент; `Ok` — текст результата, `Err` — причина.
+    ///
+    /// Контракт проверяется мостом, а не списком: если инструмент исчез из
+    /// реестра или стал небезопасным, он не запустится.
+    pub(crate) fn run(&self, tool: &str, args: &serde_json::Value) -> Result<String, String> {
+        if self.bridge.contract(tool).is_none() {
+            return Err(format!("инструмент «{tool}» не зарегистрирован"));
+        }
+        let call = ixi_ai::message::ToolCall::new("scheduler", tool.to_string(), args.clone());
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let future = self
+            .bridge
+            .execute_in_chain(&call, &cancel, Provenance::Trusted, &self.chain);
+        // Два пути вызова. Поток планировщика не асинхронный: там поднимается
+        // собственный runtime ровно на вызов. Запуск из диспетчера ядра идёт
+        // внутрь async-задачи: вложенный runtime там создать и бросить нельзя,
+        // поэтому блокируем поток задачи через `block_in_place`.
+        let outcome = match tokio::runtime::Handle::try_current() {
+            Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+                tokio::task::block_in_place(|| handle.block_on(future))
+            }
+            Ok(_) => {
+                return Err("инструмент нельзя запускать внутри однопоточного runtime".to_string())
+            }
+            Err(_) => {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|error| format!("runtime не создан: {error}"))?;
+                runtime.block_on(future)
+            }
+        };
+        let content: String = outcome.content.chars().take(RESULT_CHARS).collect();
+        if outcome.is_success() {
+            Ok(content)
+        } else {
+            Err(format!("{}: {content}", outcome.status))
+        }
     }
 }
 

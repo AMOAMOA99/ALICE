@@ -361,6 +361,20 @@ pub trait ServiceControl: Send + Sync {
     /// Перезапустить службу (административное действие).
     fn restart(&self, unit: &str) -> Result<()>;
 
+    /// Запустить службу (административное действие). Уже запущенная служба — не ошибка.
+    fn start(&self, _unit: &str) -> Result<()> {
+        Err(crate::error::PlatformError::unsupported(
+            "запуск службы не поддерживается этим адаптером",
+        ))
+    }
+
+    /// Остановить службу (административное действие). Уже остановленная — не ошибка.
+    fn stop(&self, _unit: &str) -> Result<()> {
+        Err(crate::error::PlatformError::unsupported(
+            "остановка службы не поддерживается этим адаптером",
+        ))
+    }
+
     /// Перечень известных служб.
     fn units(&self) -> Result<Vec<UnitStatus>>;
 }

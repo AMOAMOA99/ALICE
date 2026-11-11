@@ -17,6 +17,7 @@
   - [Спецификации](docs/SPECS.md), [План внедрения](docs/PLAN.md)
   - [Проект и архитектура](docs/PROJECT.md), [Реализация](docs/IMPLEMENTATION.md)
   - [Файловый менеджер](docs/FILES.md), [Планировщик](docs/SCHEDULER.md)
+  - [Макросы](docs/MACROS.md), [Процессы и службы](docs/PROCESSES.md)
   - [Чек-лист релиза 1.0.0](docs/RELEASE_CHECKLIST.md) — обязательные проверки, установщик и отложенные функции
   - [Интерактивная версия аудита](docs/audit-v2/index.html)
 

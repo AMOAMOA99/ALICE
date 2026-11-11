@@ -1848,7 +1848,7 @@ export function LearningPage({ state }: { state: SystemState | null }) {
   const [clipboardExclusions, setClipboardExclusions] = useState<string[]>([]);
   const [macros, setMacros] = useState<import("../lib/types").UserMacro[]>([]);
   const [macroName, setMacroName] = useState("");
-  const [macroSteps, setMacroSteps] = useState('[{"tool":"memory.search","args":{"query":""}}]');
+  const [macroSteps, setMacroSteps] = useState('[{"tool":"timer.set","args":{"minutes":5}}]');
   const [promptRuns, setPromptRuns] = useState<import("../lib/types").PromptEvalRun[]>([]);
   const [schedules, setSchedules] = useState<import("../lib/types").ScheduleDraft[]>([]);
   useEffect(() => {
@@ -2257,7 +2257,7 @@ export function LearningPage({ state }: { state: SystemState | null }) {
         ))}
       </Panel>
       <Panel title="Черновики RPA-макросов" icon={<Play size={16} />}>
-        <p className="note">Макросы выключены по умолчанию. Только allowlist безопасных инструментов; запуск блокируется, пока нет исполнителя с per-step policy, проверкой состояния и rollback.</p>
+        <p className="note">Макросы сохраняются выключенными; включение — согласие человека. Хранилище и исполнитель принимают только allowlist безопасных инструментов, каждый шаг проходит матрицу разрешений, первый сбой останавливает запуск, файловые шаги отменяются командой file.undo.</p>
         <form className="knowledge__form macro-draft-form" onSubmit={(event) => void saveMacroDraft(event)}>
           <input aria-label="Название макроса" value={macroName} onChange={(event) => setMacroName(event.target.value)} placeholder="Название черновика" />
           <textarea aria-label="Шаги макроса JSON" value={macroSteps} onChange={(event) => setMacroSteps(event.target.value)} rows={3} />
@@ -2265,6 +2265,7 @@ export function LearningPage({ state }: { state: SystemState | null }) {
         </form>
         {macros.map((macro) => <div className="learning-skills" key={macro.id}>
           <span>{macro.name} · {macro.enabled ? "включён" : "выключен"} · v{macro.version}</span>
+          <button className="button button--tiny" onClick={() => void bridge.macroSetEnabled(macro.id, !macro.enabled).then(() => bridge.macroList()).then(setMacros).catch((cause) => setLearningError(messageOf(cause)))}>{macro.enabled ? "Отключить" : "Включить"}</button>
           <button className="button button--tiny" onClick={() => void inspectMacro(macro.id)}>Предпросмотр</button>
           <button className="button button--tiny" onClick={() => void bridge.macroRun(macro.id, true).catch((cause) => setLearningError(messageOf(cause)))}>Запустить с подтверждением</button>
           <button className="button button--tiny" onClick={() => void bridge.macroDelete(macro.id).then(() => bridge.macroList()).then(setMacros).catch((cause) => setLearningError(messageOf(cause)))}><Trash2 size={12} /> Удалить</button>
@@ -2276,7 +2277,7 @@ export function LearningPage({ state }: { state: SystemState | null }) {
         {promptRuns.map((run) => <details key={run.id}><summary>{run.datasetId} · {run.candidateA} vs {run.candidateB} · seed {run.seed}</summary><pre className="diagnostics">{JSON.stringify(run.metrics, null, 2)}</pre></details>)}
       </Panel>
       <Panel title="Расписания уведомлений" icon={<CalendarDays size={16} />}>
-        <p className="note">Работают только одноразовые локальные уведомления. Просроченное более чем на минуту задание пропускается; действия устройств и макросов не поддерживаются.</p>
+        <p className="note">Через интерфейс создаются одноразовые уведомления. Ядро поддерживает также действия tool и macro, триггеры daily/weekly/every/file_changed/startup и политики пропусков; power actions и resume недоступны.</p>
         <button className="button" onClick={() => void addScheduleDraft()}>Добавить одноразовый черновик</button>
         {schedules.map((schedule) => <div className="learning-skills" key={schedule.id}>
           <span>{schedule.name} · {schedule.enabled ? `активно до ${schedule.nextRunMs ? new Date(schedule.nextRunMs).toLocaleString("ru-RU") : "выполнения"}` : "выключено"} · {JSON.stringify(schedule.specification)}</span>

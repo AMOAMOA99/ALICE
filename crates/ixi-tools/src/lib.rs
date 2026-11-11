@@ -17,6 +17,7 @@ pub mod base;
 pub mod contract;
 pub mod fileops;
 pub mod files;
+pub mod procs;
 pub mod registry;
 pub mod safety;
 pub mod wrapper;
@@ -26,6 +27,10 @@ pub use contract::{
     ContractedTool, InputSchema, Postcondition, ResourceNeeds, ToolContract, TOOL_CONTRACT_VERSION,
 };
 pub use files::{file_manager_tools, FileManager};
+pub use procs::{
+    process_service_tools, ProcessController, ProcessRow, ServiceAction, ServiceController,
+    ServiceRow, PROCESS_PERMISSIONS,
+};
 pub use registry::{
     base_contracted_tools, base_contracted_tools_full, base_contracted_tools_with,
     base_contracted_tools_with_app_launcher, build_base_tools,

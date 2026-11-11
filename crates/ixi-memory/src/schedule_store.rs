@@ -45,6 +45,11 @@ pub enum ScheduledAction {
         /// Текст уведомления.
         message: String,
     },
+    /// Запустить сохранённый и включённый макрос.
+    Macro {
+        /// Идентификатор макроса.
+        macro_id: String,
+    },
     /// Выполнить инструмент из списка безопасной автоматизации.
     Tool {
         /// Имя инструмента.
@@ -120,9 +125,26 @@ impl ScheduledAction {
                     args: tool_args.clone(),
                 })
             }
-            "approved_macro" => Err(logic(
-                "исполнение макросов в расписаниях выключено: макрос-исполнитель не подключён",
-            )),
+            "macro" => {
+                let macro_id = args
+                    .get("macroId")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| logic("macro action требует args.macroId"))?;
+                if args.len() != 1
+                    || macro_id.is_empty()
+                    || macro_id.len() > 64
+                    || !macro_id
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                {
+                    return Err(logic(
+                        "macro допускает только macroId (буквы, цифры, - и _)",
+                    ));
+                }
+                Ok(Self::Macro {
+                    macro_id: macro_id.to_string(),
+                })
+            }
             _ => Err(logic("неподдерживаемый вид действия расписания")),
         }
     }
@@ -132,6 +154,7 @@ impl ScheduledAction {
         match self {
             Self::Notify { message } => message.clone(),
             Self::Tool { tool, .. } => format!("выполнить {tool}"),
+            Self::Macro { macro_id } => format!("запустить макрос {macro_id}"),
         }
     }
 
@@ -140,6 +163,7 @@ impl ScheduledAction {
         match self {
             Self::Notify { .. } => "notify",
             Self::Tool { .. } => "tool",
+            Self::Macro { .. } => "macro",
         }
     }
 }
@@ -332,6 +356,11 @@ impl MemoryDb {
                 }
             }
             _ => {}
+        }
+        if let ScheduledAction::Macro { macro_id } = &parsed.action {
+            if self.user_macro(macro_id)?.is_none() {
+                return Err(logic("макрос из расписания не найден"));
+            }
         }
         let id = crate::new_correlation_id();
         let now = now_millis();
@@ -940,10 +969,31 @@ mod tests {
             json!({"kind": "tool", "args": {"tool": "memory.search", "args": {"token": "abc"}}}),
             json!({"kind": "tool", "args": {"tool": "volume.set"}}),
             json!({"kind": "approved_macro", "args": {"macroId": "x"}}),
+            json!({"kind": "tool", "args": {"tool": "timer.create", "args": {"minutes": 1}}}),
         ] {
             let spec = json!({"trigger": at, "action": bad}).to_string();
             assert!(db.save_schedule_draft("плохо", &spec).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn macro_action_needs_an_existing_macro() {
+        let db = db();
+        let at = json!({"kind": "at", "atMs": now_millis() + 60_000});
+        let missing =
+            json!({"trigger": at, "action": {"kind": "macro", "args": {"macroId": "nope"}}})
+                .to_string();
+        assert!(db.save_schedule_draft("нет", &missing).is_err());
+        let saved = db
+            .save_user_macro("Утро", r#"[{"tool":"volume.set","args":{"percent":20}}]"#)
+            .unwrap();
+        let ok = json!({"trigger": at, "action": {"kind": "macro", "args": {"macroId": saved.id}}})
+            .to_string();
+        let id = db.save_schedule_draft("утренний макрос", &ok).unwrap();
+        assert!(db.set_schedule_enabled(&id, true).unwrap());
+        let weird = json!({"trigger": at, "action": {"kind": "macro", "args": {"macroId": "a/b"}}})
+            .to_string();
+        assert!(db.save_schedule_draft("плохо", &weird).is_err());
     }
 
     #[test]
