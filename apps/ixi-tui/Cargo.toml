@@ -1,0 +1,20 @@
+[package]
+name = "ixi-tui"
+description = "IXI: терминальный интерфейс ядра (JSON-RPC поверх stdio)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "ixi-tui"
+path = "src/main.rs"
+
+[dependencies]
+serde_json.workspace = true
+crossterm = "0.28"
+ratatui = "0.29"
+
+[lints]
+workspace = true

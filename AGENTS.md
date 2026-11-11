@@ -40,6 +40,7 @@ IXI — локальная персональная ИИ-система (Windows
 ```
 crates/            23 крейта ядра и оболочки
 apps/core-daemon/  процесс ядра: JSON-RPC 2.0 по stdio
+apps/ixi-tui/      терминальный клиент ядра (каркас, после 1.0)
 apps/electron/     Electron main, preload, IPC-контракт (белый список команд)
 ui/                React + TS renderer
 services/          Python-воркеры: voice, desktop, browser, documents, eval

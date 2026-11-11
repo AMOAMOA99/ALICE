@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/ixi-core", "crates/ixi-cli", "crates/ixi-events", "crates/ixi-modules", "crates/ixi-services", "crates/ixi-tasks", "crates/ixi-tools", "crates/ixi-resources", "crates/ixi-telemetry", "crates/ixi-fault", "crates/ixi-memory", "crates/ixi-learning", "crates/ixi-intent", "crates/ixi-plugins", "crates/ixi-platform", "crates/ixi-ai", "crates/ixi-voice", "crates/ixi-autonomy", "crates/ixi-security", "crates/ixi-runtime", "crates/ixi-contract", "crates/ixi-matcher", "crates/ixi-desktop-core", "apps/core-daemon"]
+members = ["crates/ixi-core", "crates/ixi-cli", "crates/ixi-events", "crates/ixi-modules", "crates/ixi-services", "crates/ixi-tasks", "crates/ixi-tools", "crates/ixi-resources", "crates/ixi-telemetry", "crates/ixi-fault", "crates/ixi-memory", "crates/ixi-learning", "crates/ixi-intent", "crates/ixi-plugins", "crates/ixi-platform", "crates/ixi-ai", "crates/ixi-voice", "crates/ixi-autonomy", "crates/ixi-security", "crates/ixi-runtime", "crates/ixi-contract", "crates/ixi-matcher", "crates/ixi-desktop-core", "apps/core-daemon", "apps/ixi-tui"]
 
 [workspace.package]
 version = "1.0.0"
