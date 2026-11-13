@@ -54,8 +54,11 @@ target\debug\ixi-tui.exe --prompt "..."  # один запрос: ответ в 
 - **Панели:** `/status`, `/model`, `/events`, `/journal`, `/errors`, `/tasks`,
   `/health`, `/telemetry`, `/memory`, `/learning`, `/sources`, `/proc`,
   `/windows`, `/services`, `/roots`, `/files`, `/schedule`, `/macros`,
-  `/permissions`, `/guard`, `/sentinel`, `/voice`. Каждая — тонкая обёртка над
-  командой реестра; второго источника истины нет.
+  `/integrations`, `/devices`, `/pairing`, `/nowplaying`, `/weather`, `/mail`,
+  `/calendar`, `/permissions`, `/guard`, `/sentinel`, `/voice`. Каждая — тонкая
+  обёртка над командой реестра; второго источника истины нет. `/calendar`
+  запрашивает окно от текущего момента (по умолчанию неделя), а не выдуманную
+  дату.
 - **Всё остальное:** `/run <команда> [json-объект]` вызывает любую команду
   реестра, включая те, для которых ещё нет отдельной панели. Ответ незнакомого
   вида показывается структурой JSON, а не красивой выдумкой.
@@ -121,11 +124,12 @@ IXI, модель/режим/каталог данных, справа подс�
 `/help`, `/status`, `/model`, `/events`, `/journal`, `/errors`, `/tasks`,
 `/health`, `/telemetry`, `/memory`, `/learning`, `/sources`, `/proc`,
 `/windows`, `/services`, `/roots`, `/files`, `/schedule`, `/macros`,
-`/permissions`, `/allow`, `/deny`, `/guard`, `/sentinel`, `/voice`, `/commands`,
-`/run`, `/cancel`, `/clear`, `/quit`. Каждая команда — тонкая обёртка над
-существующим реестром IPC; второго источника истины не появляется. `/run`
-покрывает команды, для которых отдельной панели ещё нет; `Tab` дополняет имена
-из `core_status`, `/help <команда>` показывает аргументы.
+`/integrations`, `/devices`, `/pairing`, `/nowplaying`, `/weather`, `/mail`,
+`/calendar`, `/permissions`, `/allow`, `/deny`, `/guard`, `/sentinel`, `/voice`,
+`/commands`, `/run`, `/cancel`, `/clear`, `/quit`. Каждая команда — тонкая
+обёртка над существующим реестром IPC; второго источника истины не появляется.
+`/run` покрывает команды, для которых отдельной панели ещё нет; `Tab` дополняет
+имена из `core_status`, `/help <команда>` показывает аргументы.
 
 ## Технические варианты
 

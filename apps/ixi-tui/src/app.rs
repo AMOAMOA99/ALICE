@@ -236,6 +236,13 @@ const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/files", "поиск файлов"),
     ("/schedule", "расписания"),
     ("/macros", "макросы"),
+    ("/integrations", "интеграции и их состояние"),
+    ("/devices", "устройства умного дома"),
+    ("/pairing", "сопряжение с телефоном"),
+    ("/nowplaying", "что играет"),
+    ("/weather", "погода"),
+    ("/mail", "поиск в локальном IMAP"),
+    ("/calendar", "события календаря"),
     ("/permissions", "очередь подтверждений"),
     ("/allow", "разрешить подтверждение"),
     ("/deny", "отклонить подтверждение"),
@@ -789,6 +796,28 @@ impl App {
             "/services" => self.panel("system_services", json!({}), rest),
             "/schedule" => self.panel("evolution_schedule_list", json!({}), rest),
             "/macros" => self.panel("macro_list", json!({}), rest),
+            "/integrations" => self.panel("integration_list", json!({}), rest),
+            "/devices" => self.panel("smarthome_devices", json!({}), rest),
+            "/pairing" => self.panel("mobile_pairing_status", json!({}), rest),
+            "/nowplaying" => self.panel("media_now_playing", json!({}), rest),
+            "/weather" => self.panel("weather", json!({}), rest),
+            "/mail" => {
+                if rest.is_empty() {
+                    self.status = "нужен запрос: /mail <слова для поиска>".to_string();
+                } else {
+                    self.panel("mail_search", json!({ "query": rest }), rest);
+                }
+            }
+            "/calendar" => {
+                let days = limit(rest, 7).clamp(1, 365) as i64;
+                let now = panels::now_ms();
+                let to = now + days * 24 * 60 * 60 * 1000;
+                self.panel(
+                    "calendar_events",
+                    json!({ "fromMs": now, "toMs": to }),
+                    rest,
+                );
+            }
             "/permissions" => self.side(
                 "permission_pending",
                 json!({}),
@@ -1643,6 +1672,15 @@ pub(crate) const HELP: &str = "\
   /files <слова>          поиск по индексу файлов
   /schedule               черновики расписаний
   /macros                 пользовательские макросы
+
+мир и интеграции:
+  /integrations           интеграции и их состояние
+  /devices                устройства умного дома
+  /pairing                сопряжение с телефоном
+  /nowplaying             что играет
+  /weather                погода
+  /mail <слова>           поиск в локальном IMAP
+  /calendar [дней]        события календаря (по умолчанию 7 дней)
 
 безопасность и голос:
   /permissions            запросы подтверждения
