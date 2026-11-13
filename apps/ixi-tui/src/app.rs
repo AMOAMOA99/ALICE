@@ -420,6 +420,21 @@ impl App {
             .map(|completion| (completion.items.as_slice(), completion.index))
     }
 
+    /// Вставить текст из буфера обмена.
+    ///
+    /// Переводы строк не должны отправлять запрос: вставленный многострочный
+    /// текст превращается в одну строку, а ввод не завершается сам.
+    pub(crate) fn on_paste(&mut self, text: &str) {
+        self.completion = None;
+        let cleaned = sanitize_paste(text);
+        if cleaned.is_empty() {
+            return;
+        }
+        let index = byte_index(&self.input, self.cursor);
+        self.input.insert_str(index, &cleaned);
+        self.cursor += cleaned.chars().count();
+    }
+
     /// Обработать нажатие клавиши.
     pub(crate) fn on_key(&mut self, key: KeyEvent) {
         if key.modifiers.contains(KeyModifiers::CONTROL) {
@@ -1424,6 +1439,19 @@ fn parse_catalog(value: &Value) -> Vec<CommandMeta> {
         .unwrap_or_default()
 }
 
+/// Текст из буфера в одну строку: управляющие символы не попадают в запрос.
+fn sanitize_paste(text: &str) -> String {
+    text.chars()
+        .map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect()
+}
+
 /// Границы токена под курсором в символах.
 ///
 /// Токен — всё до ближайшего пробела слева и справа: Tab заменяет его целиком,
@@ -1628,6 +1656,15 @@ mod tests {
         assert_eq!(word_start("/run mem   ", 11), 5);
         assert_eq!(word_start("", 0), 0);
         assert_eq!(word_start("/run ", 5), 0);
+    }
+
+    #[test]
+    fn pasted_text_stays_one_line_and_loses_control_characters() {
+        let cleaned = sanitize_paste("строка 1\r\nстрока 2\n\tтретья\u{7}");
+        assert!(!cleaned.contains('\n'), "{cleaned}");
+        assert!(!cleaned.contains('\r'), "{cleaned}");
+        assert!(!cleaned.contains('\t'), "{cleaned}");
+        assert_eq!(cleaned, "строка 1  строка 2  третья ");
     }
 
     #[test]

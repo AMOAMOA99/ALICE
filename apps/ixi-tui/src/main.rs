@@ -20,7 +20,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::Arc;
 use std::time::Duration;
 
-use crossterm::event::{self, Event, KeyEventKind};
+use crossterm::event::{self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyEventKind};
 use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
@@ -79,11 +79,15 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
         app.tick();
         if event::poll(TICK).map_err(|error| format!("ввод недоступен: {error}"))? {
             let event = event::read().map_err(|error| format!("ввод недоступен: {error}"))?;
-            if let Event::Key(key) = event {
-                // Windows присылает и Press, и Release: обрабатываем нажатие.
-                if key.kind == KeyEventKind::Press {
-                    app.on_key(key);
+            match event {
+                Event::Key(key) => {
+                    // Windows присылает и Press, и Release: обрабатываем нажатие.
+                    if key.kind == KeyEventKind::Press {
+                        app.on_key(key);
+                    }
                 }
+                Event::Paste(text) => app.on_paste(&text),
+                _ => {}
             }
         }
         app.tick();
@@ -352,7 +356,7 @@ struct Screen;
 impl Screen {
     fn start() -> Result<Self, String> {
         enable_raw_mode().map_err(|error| format!("raw-режим не включён: {error}"))?;
-        execute!(stdout(), EnterAlternateScreen)
+        execute!(stdout(), EnterAlternateScreen, EnableBracketedPaste)
             .map_err(|error| format!("альтернативный экран не открыт: {error}"))?;
         Ok(Self)
     }
@@ -361,6 +365,7 @@ impl Screen {
 impl Drop for Screen {
     fn drop(&mut self) {
         let _ = disable_raw_mode();
+        let _ = execute!(stdout(), DisableBracketedPaste);
         let _ = execute!(stdout(), LeaveAlternateScreen);
     }
 }
