@@ -105,6 +105,9 @@ impl Daemon {
                 let _ = sender.send(reply);
             }
             // Канал закрылся: ожидающие получат Disconnected, а не зависнут.
+            if let Ok(mut pending) = routes.lock() {
+                pending.clear();
+            }
         });
 
         let mut daemon = Self {
@@ -199,9 +202,27 @@ impl Daemon {
         }
     }
 
+    /// Отправить запрос, не дожидаясь ответа.
+    ///
+    /// Нужно для отмены: `core_cancel` обязан уйти даже если ядро занято
+    /// подтверждением, а ответ на него не влияет на решение клиента.
+    pub(crate) fn fire(&self, method: &str, params: Value) {
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let request = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params,
+        });
+        if let Ok(mut stdin) = self.stdin.lock() {
+            let _ = writeln!(stdin, "{request}");
+            let _ = stdin.flush();
+        }
+    }
+
     /// Попросить ядро завершиться, не дожидаясь ответа.
     ///
-    /// Ответа может не быть: обработчик `core_shutdown` завершает процесс сразу.
+    /// Ответа может и не быть: обработчик `core_shutdown` завершает процесс сразу.
     pub(crate) fn request_shutdown(&self) {
         if let Ok(mut stdin) = self.stdin.lock() {
             let _ = writeln!(
@@ -210,6 +231,18 @@ impl Daemon {
                 json!({"jsonrpc": "2.0", "id": 0, "method": "core_shutdown"})
             );
             let _ = stdin.flush();
+        }
+    }
+
+    /// Погасить ядро принудительно.
+    ///
+    /// Нужно однострочному режиму: если ядро ждёт подтверждения, а человек
+    /// его не даёт, процесс нельзя оставлять висеть. Ожидающие ответы
+    /// получат ошибку канала, а не выдуманный результат.
+    pub(crate) fn terminate(&self) {
+        if let Ok(mut child) = self.child.lock() {
+            let _ = child.kill();
+            let _ = child.wait();
         }
     }
 }
