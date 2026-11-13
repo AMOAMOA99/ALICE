@@ -18,9 +18,13 @@ const SPINNER: [char; 4] = ['|', '/', '-', '\\'];
 /// Нарисовать всё окно.
 pub(crate) fn draw(frame: &mut Frame, app: &App) {
     let area = frame.area();
+    let completion_rows = app
+        .completion()
+        .map_or(0, |(items, _)| items.len().min(5) as u16 + 2);
     let chunks = Layout::vertical([
         Constraint::Length(5),
         Constraint::Min(3),
+        Constraint::Length(completion_rows),
         Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Length(1),
@@ -29,9 +33,46 @@ pub(crate) fn draw(frame: &mut Frame, app: &App) {
 
     draw_header(frame, app, chunks[0]);
     draw_feed(frame, app, chunks[1]);
-    draw_status(frame, app, chunks[2]);
-    draw_input(frame, app, chunks[3]);
-    draw_hints(frame, chunks[4]);
+    draw_completions(frame, app, chunks[2]);
+    draw_status(frame, app, chunks[3]);
+    draw_input(frame, app, chunks[4]);
+    draw_hints(frame, app, chunks[5]);
+}
+
+fn draw_completions(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
+    let Some((items, selected)) = app.completion() else {
+        return;
+    };
+    if items.is_empty() || area.height < 3 {
+        return;
+    }
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::DarkGray))
+        .title(" Tab: варианты ")
+        .title_style(Style::default().fg(Color::DarkGray));
+    let inner = usize::from(area.width.saturating_sub(2)).max(1);
+    let visible = usize::from(area.height.saturating_sub(2));
+    let lines: Vec<Line<'static>> = items
+        .iter()
+        .take(visible)
+        .enumerate()
+        .map(|(position, item)| {
+            let marker = if position == selected { "› " } else { "  " };
+            let style = if position == selected {
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(Color::DarkGray)
+            };
+            Line::from(Span::styled(
+                clip_chars(&format!("{marker}{} — {}", item.insert, item.hint), inner),
+                style,
+            ))
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(lines).block(block), area);
 }
 
 fn draw_header(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
@@ -159,12 +200,26 @@ fn draw_input(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
-fn draw_hints(frame: &mut Frame, area: ratatui::layout::Rect) {
-    let hints = " / — команды · ↑↓ — история · PgUp/PgDn — лента · ctrl+c — выход";
+fn draw_hints(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
+    let hints = if app.completion().is_some() {
+        " Tab — перебрать · Enter — принять · Esc — закрыть"
+    } else {
+        " / — команды · Tab — дополнить · ↑↓ — история · PgUp/PgDn — лента · ctrl+c — отмена/выход"
+    };
     frame.render_widget(
         Paragraph::new(hints).style(Style::default().fg(Color::DarkGray)),
         area,
     );
+}
+
+/// Обрезать строку по ширине в символах, не разрывая байты.
+fn clip_chars(text: &str, width: usize) -> String {
+    if text.chars().count() <= width {
+        return text.to_string();
+    }
+    let mut clipped: String = text.chars().take(width.saturating_sub(1)).collect();
+    clipped.push('…');
+    clipped
 }
 
 /// Собрать строки ленты с учётом ширины: префикс роли, обёртка, отступ.

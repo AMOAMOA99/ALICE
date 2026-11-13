@@ -78,6 +78,177 @@ struct SideRequest {
     receiver: Receiver<Reply>,
 }
 
+/// Описание команды из `core_status`: тот же реестр, что у ядра.
+///
+/// TUI не тянет `ixi-contract` как зависимость: он остаётся клиентом
+/// JSON-RPC, а метаданные получает тем же протоколом.
+struct CommandMeta {
+    name: String,
+    group: String,
+    doc: String,
+    mutating: bool,
+    args: Vec<CommandArg>,
+}
+
+struct CommandArg {
+    name: String,
+    kind: String,
+    required: bool,
+    doc: String,
+}
+
+impl CommandMeta {
+    fn from_value(value: &Value) -> Option<Self> {
+        let name = value.get("name")?.as_str()?.to_string();
+        let doc = value
+            .get("doc")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let group = value
+            .get("group")
+            .and_then(Value::as_str)
+            .unwrap_or("без группы")
+            .to_string();
+        let mutating = value
+            .get("mutating")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let args = value
+            .get("args")
+            .and_then(Value::as_array)
+            .map(|items| items.iter().filter_map(CommandArg::from_value).collect())
+            .unwrap_or_default();
+        Some(Self {
+            name,
+            group,
+            doc,
+            mutating,
+            args,
+        })
+    }
+
+    /// Подробная справка по одной команде — из её же описания.
+    fn help_text(&self) -> String {
+        let mut text = format!(
+            "{} · {}{}",
+            self.name,
+            self.group,
+            if self.mutating {
+                " · меняет состояние"
+            } else {
+                ""
+            }
+        );
+        if !self.doc.trim().is_empty() {
+            text.push('\n');
+            text.push_str(&self.doc);
+        }
+        if self.args.is_empty() {
+            text.push_str("\nаргументов нет");
+        } else {
+            text.push_str("\nаргументы:");
+            for arg in &self.args {
+                text.push_str(&format!(
+                    "\n  {}{} ({}) — {}",
+                    arg.name,
+                    if arg.required {
+                        " обязателен"
+                    } else {
+                        ""
+                    },
+                    arg.kind,
+                    arg.doc
+                ));
+            }
+        }
+        text.push_str("\nвызов: /run ");
+        text.push_str(&self.name);
+        if !self.args.is_empty() {
+            text.push_str(" {…}");
+        }
+        text
+    }
+}
+
+impl CommandArg {
+    fn from_value(value: &Value) -> Option<Self> {
+        let name = value.get("name")?.as_str()?.to_string();
+        let kind = value
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown")
+            .to_string();
+        let required = value
+            .get("required")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let doc = value
+            .get("doc")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        Some(Self {
+            name,
+            kind,
+            required,
+            doc,
+        })
+    }
+}
+
+/// Вариант автодополнения: что вставить и чем объяснить.
+pub(crate) struct CompletionItem {
+    pub(crate) insert: String,
+    pub(crate) hint: String,
+}
+
+/// Открытое автодополнение: диапазон ввода и варианты.
+struct Completion {
+    /// Начало токена в символах.
+    start: usize,
+    /// Конец токена в символах (обновляется при вставке варианта).
+    end: usize,
+    items: Vec<CompletionItem>,
+    index: usize,
+}
+
+/// Что терминал умеет целиком: один список для Tab и для `/help`.
+const SLASH_COMMANDS: &[(&str, &str)] = &[
+    ("/help", "справка; /help <команда> — детали команды"),
+    ("/status", "состояние ядра"),
+    ("/model", "модель и VRAM"),
+    ("/events", "последние события"),
+    ("/journal", "цепочки журнала"),
+    ("/errors", "запомненные ошибки"),
+    ("/tasks", "снимок задач"),
+    ("/health", "компоненты и чего не хватает"),
+    ("/telemetry", "счётчики сессии"),
+    ("/memory", "записи памяти"),
+    ("/learning", "навыки обучения"),
+    ("/sources", "источники знаний"),
+    ("/proc", "процессы"),
+    ("/windows", "окна"),
+    ("/services", "службы"),
+    ("/roots", "корни файлового индекса"),
+    ("/files", "поиск файлов"),
+    ("/schedule", "расписания"),
+    ("/macros", "макросы"),
+    ("/permissions", "очередь подтверждений"),
+    ("/allow", "разрешить подтверждение"),
+    ("/deny", "отклонить подтверждение"),
+    ("/guard", "метрики защиты"),
+    ("/sentinel", "история Sentinel"),
+    ("/voice", "настройки голоса"),
+    ("/commands", "каталог команд ядра"),
+    ("/run", "любая команда реестра"),
+    ("/cancel", "прервать текущий запрос"),
+    ("/stop", "то же, что /cancel"),
+    ("/clear", "очистить ленту"),
+    ("/quit", "выйти"),
+    ("/exit", "то же, что /quit"),
+];
+
 /// Всё состояние терминала.
 pub(crate) struct App {
     daemon: Arc<Daemon>,
@@ -102,6 +273,10 @@ pub(crate) struct App {
     seen_confirmations: Vec<i64>,
     /// Короткие запросы (ответ на подтверждение, просмотр очереди).
     side: Vec<SideRequest>,
+    /// Метаданные реестра из `core_status`: справка и автодополнение.
+    catalog: Vec<CommandMeta>,
+    /// Открытый список вариантов Tab.
+    completion: Option<Completion>,
     /// Ответ на `core_cancel`: показать честно, отменилось ли что-то.
     cancel_poll: Option<Receiver<Reply>>,
     quit: bool,
@@ -134,12 +309,14 @@ impl App {
             last_confirm_poll: Instant::now(),
             seen_confirmations: Vec::new(),
             side: Vec::new(),
+            catalog: Vec::new(),
+            completion: None,
             cancel_poll: None,
             quit: false,
         }
     }
 
-    /// Стартовое состояние: шапка и краткая сводка в ленте.
+    /// Стартовое состояние: шапка, сводка и каталог команд.
     pub(crate) fn start(&mut self) {
         if let Some(summary) = self.refresh_state() {
             self.entries.insert(
@@ -150,6 +327,39 @@ impl App {
                 },
             );
         }
+        match self.load_catalog() {
+            Ok(count) => {
+                self.status = format!("каталог команд: {count}");
+                if count != self.header.commands {
+                    self.push(
+                        Role::System,
+                        format!(
+                            "каталог команд: {count}, ядро объявило {} — использую каталог",
+                            self.header.commands
+                        ),
+                    );
+                }
+            }
+            Err(error) => self.push(
+                Role::System,
+                format!(
+                    "каталог команд недоступен: {error}; Tab и /help <команда> ограничены встроенным списком"
+                ),
+            ),
+        }
+    }
+
+    /// Загрузить метаданные реестра тем же протоколом, что и всё остальное.
+    fn load_catalog(&mut self) -> Result<usize, String> {
+        let value = self.daemon.call("core_status", json!({}))?;
+        let commands = value.get("commands").cloned().unwrap_or(Value::Null);
+        let catalog = parse_catalog(&commands);
+        if catalog.is_empty() {
+            return Err("ядро ответило без списка команд".to_string());
+        }
+        let count = catalog.len();
+        self.catalog = catalog;
+        Ok(count)
     }
 
     /// Лента для рисования.
@@ -203,15 +413,74 @@ impl App {
             .map(|request| request.started.elapsed())
     }
 
+    /// Открытые варианты Tab: список и выбранный индекс.
+    pub(crate) fn completion(&self) -> Option<(&[CompletionItem], usize)> {
+        self.completion
+            .as_ref()
+            .map(|completion| (completion.items.as_slice(), completion.index))
+    }
+
     /// Обработать нажатие клавиши.
     pub(crate) fn on_key(&mut self, key: KeyEvent) {
-        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
-            self.quit = true;
+        if key.modifiers.contains(KeyModifiers::CONTROL) {
+            match key.code {
+                KeyCode::Char('c') => {
+                    // Во время ответа ctrl+c — это отмена, а не мгновенное
+                    // убийство ядра: незавершённая работа не должна пропадать.
+                    if self.pending.is_some() {
+                        self.cancel();
+                    } else {
+                        self.quit = true;
+                    }
+                }
+                KeyCode::Char('a') => {
+                    self.completion = None;
+                    self.cursor = 0;
+                }
+                KeyCode::Char('e') => {
+                    self.completion = None;
+                    self.cursor = self.input.chars().count();
+                }
+                KeyCode::Char('u') => {
+                    self.completion = None;
+                    self.input.clear();
+                    self.cursor = 0;
+                }
+                KeyCode::Char('k') => {
+                    self.completion = None;
+                    let end = byte_index(&self.input, self.cursor);
+                    self.input.truncate(end);
+                }
+                KeyCode::Char('w') => {
+                    self.completion = None;
+                    let start = word_start(&self.input, self.cursor);
+                    let byte_start = byte_index(&self.input, start);
+                    let byte_end = byte_index(&self.input, self.cursor);
+                    self.input.replace_range(byte_start..byte_end, "");
+                    self.cursor = start;
+                }
+                KeyCode::Char('l') => {
+                    self.entries.clear();
+                    self.status = "лента очищена".to_string();
+                }
+                // Остальные ctrl-сочетания не вставляют букву в текст.
+                _ => {}
+            }
             return;
         }
         match key.code {
-            KeyCode::Enter => self.submit(),
+            KeyCode::Enter => {
+                if self.completion.is_some() {
+                    // Enter принимает подсказку: отправлять недописанную
+                    // команду вместо выбранной было бы сюрпризом.
+                    self.completion = None;
+                } else {
+                    self.submit();
+                }
+            }
+            KeyCode::Tab => self.complete(),
             KeyCode::Backspace => {
+                self.completion = None;
                 if self.cursor > 0 {
                     self.cursor -= 1;
                     let index = byte_index(&self.input, self.cursor);
@@ -219,25 +488,44 @@ impl App {
                 }
             }
             KeyCode::Delete => {
+                self.completion = None;
                 if self.cursor < self.input.chars().count() {
                     let index = byte_index(&self.input, self.cursor);
                     self.input.remove(index);
                 }
             }
-            KeyCode::Left => self.cursor = self.cursor.saturating_sub(1),
+            KeyCode::Left => {
+                self.completion = None;
+                self.cursor = self.cursor.saturating_sub(1);
+            }
             KeyCode::Right => {
+                self.completion = None;
                 if self.cursor < self.input.chars().count() {
                     self.cursor += 1;
                 }
             }
-            KeyCode::Home => self.cursor = 0,
-            KeyCode::End => self.cursor = self.input.chars().count(),
-            KeyCode::Up => self.history_up(),
-            KeyCode::Down => self.history_down(),
+            KeyCode::Home => {
+                self.completion = None;
+                self.cursor = 0;
+            }
+            KeyCode::End => {
+                self.completion = None;
+                self.cursor = self.input.chars().count();
+            }
+            KeyCode::Up => {
+                self.completion = None;
+                self.history_up();
+            }
+            KeyCode::Down => {
+                self.completion = None;
+                self.history_down();
+            }
             KeyCode::PageUp => self.scroll_back = self.scroll_back.saturating_add(10),
             KeyCode::PageDown => self.scroll_back = self.scroll_back.saturating_sub(10),
             KeyCode::Esc => {
-                if self
+                if self.completion.is_some() {
+                    self.completion = None;
+                } else if self
                     .pending
                     .as_ref()
                     .is_some_and(|request| request.method == "send_command")
@@ -251,11 +539,82 @@ impl App {
                 }
             }
             KeyCode::Char(character) => {
+                self.completion = None;
                 let index = byte_index(&self.input, self.cursor);
                 self.input.insert(index, character);
                 self.cursor += 1;
             }
             _ => {}
+        }
+    }
+
+    /// Дополнить текущий токен по Tab; повторный Tab перебирает варианты.
+    fn complete(&mut self) {
+        if let Some(completion) = &mut self.completion {
+            if completion.items.is_empty() {
+                self.completion = None;
+                return;
+            }
+            completion.index = (completion.index + 1) % completion.items.len();
+            self.replace_completion_item();
+            return;
+        }
+        let (start, end) = token_bounds(&self.input, self.cursor);
+        let chars: Vec<char> = self.input.chars().collect();
+        let before: String = chars[..start].iter().collect();
+        let prefix: String = chars[start..self.cursor.min(chars.len())].iter().collect();
+        let items = completion_candidates(&self.catalog, &before, &prefix);
+        match items.len() {
+            0 => {
+                self.status = if prefix.is_empty() {
+                    "здесь нечего дополнять: Tab работает на /командах и аргументах /run и /help"
+                        .to_string()
+                } else {
+                    format!("нет совпадений для «{prefix}»")
+                };
+            }
+            1 => {
+                self.completion = Some(Completion {
+                    start,
+                    end,
+                    items,
+                    index: 0,
+                });
+                self.replace_completion_item();
+                self.completion = None;
+            }
+            _ => {
+                self.completion = Some(Completion {
+                    start,
+                    end,
+                    items,
+                    index: 0,
+                });
+                self.replace_completion_item();
+            }
+        }
+    }
+
+    /// Вставить выбранный вариант вместо текущего токена.
+    fn replace_completion_item(&mut self) {
+        let Some((insert, start, end)) = self.completion.as_ref().and_then(|completion| {
+            completion
+                .items
+                .get(completion.index)
+                .map(|item| (item.insert.clone(), completion.start, completion.end))
+        }) else {
+            return;
+        };
+        if start > end || end > self.input.chars().count() {
+            return;
+        }
+        let byte_start = byte_index(&self.input, start);
+        let byte_end = byte_index(&self.input, end);
+        self.input.replace_range(byte_start..byte_end, &insert);
+        let new_end = start + insert.chars().count();
+        self.cursor = new_end;
+        if let Some(completion) = self.completion.as_mut() {
+            completion.end = new_end;
         }
     }
 
@@ -324,6 +683,7 @@ impl App {
         }
         self.input.clear();
         self.cursor = 0;
+        self.completion = None;
         self.history.push(text.clone());
         self.history_pos = None;
         self.scroll_back = 0;
@@ -353,7 +713,14 @@ impl App {
         }
         self.push(Role::User, command.to_string());
         match name {
-            "/help" => self.push(Role::System, HELP.to_string()),
+            "/help" => {
+                if rest.is_empty() {
+                    self.push(Role::System, HELP.to_string());
+                } else {
+                    self.show_command_help(rest);
+                }
+            }
+            "/commands" => self.list_commands(rest),
             "/status" | "/model" => self.panel("system_state", json!({}), rest),
             "/events" => self.panel("events", json!({ "limit": limit(rest, 20) }), rest),
             "/errors" => self.panel("errors_recent", json!({ "limit": limit(rest, 10) }), rest),
@@ -427,7 +794,123 @@ impl App {
                 }
             }
         };
+        if !self.catalog.is_empty() {
+            if let Some(command) = self.catalog.iter().find(|command| command.name == method) {
+                let missing: Vec<String> = command
+                    .args
+                    .iter()
+                    .filter(|arg| arg.required)
+                    .map(|arg| arg.name.clone())
+                    .collect();
+                let empty_params = params.as_object().map_or(true, |object| object.is_empty());
+                if !missing.is_empty() && empty_params {
+                    let help = command.help_text();
+                    self.push(Role::System, help);
+                    self.status = format!("{method}: нужны аргументы {}", missing.join(", "));
+                    return;
+                }
+            } else {
+                self.push(
+                    Role::Error,
+                    format!(
+                        "команда {method} не найдена в реестре: /commands <фильтр> или /help <команда>"
+                    ),
+                );
+                return;
+            }
+        }
         self.panel(method, params, rest);
+    }
+
+    /// Справка по одной команде реестра: описание и аргументы из ядра.
+    fn show_command_help(&mut self, rest: &str) {
+        let raw = rest.split_whitespace().next().unwrap_or("");
+        if raw.starts_with('/') {
+            if let Some((name, hint)) = SLASH_COMMANDS.iter().find(|(name, _)| *name == raw) {
+                self.push(
+                    Role::System,
+                    format!(
+                        "{name} — {hint}\nэто команда терминала; команды ядра — /commands, вызов — /run"
+                    ),
+                );
+                return;
+            }
+            self.push(
+                Role::Error,
+                format!("{raw}: такой команды терминала нет; список — /help"),
+            );
+            return;
+        }
+        let name = raw.trim_start_matches('/');
+        if name.is_empty() {
+            self.status = "нужно имя команды: /help <команда>".to_string();
+            return;
+        }
+        if self.catalog.is_empty() {
+            self.push(
+                Role::System,
+                "каталог команд недоступен: справка по отдельной команде не получена, /run работает без проверки аргументов".to_string(),
+            );
+            return;
+        }
+        if let Some(command) = self.catalog.iter().find(|command| command.name == name) {
+            let text = command.help_text();
+            self.push(Role::System, text);
+            self.status = format!("справка: {name}");
+        } else {
+            let suggestions: Vec<String> = self
+                .catalog
+                .iter()
+                .filter(|command| command.name.contains(name))
+                .take(5)
+                .map(|command| command.name.clone())
+                .collect();
+            let tail = if suggestions.is_empty() {
+                String::new()
+            } else {
+                format!("; похожие: {}", suggestions.join(", "))
+            };
+            self.push(Role::Error, format!("команда {name} не найдена{tail}"));
+            self.status = "справки нет: команда не найдена".to_string();
+        }
+    }
+
+    /// Каталог команд ядра с фильтром по имени и описанию.
+    fn list_commands(&mut self, rest: &str) {
+        if self.catalog.is_empty() {
+            self.push(
+                Role::System,
+                "каталог команд недоступен: ядро не вернуло список в core_status".to_string(),
+            );
+            return;
+        }
+        let needle = rest.trim().to_lowercase();
+        let matches: Vec<&CommandMeta> = self
+            .catalog
+            .iter()
+            .filter(|command| {
+                needle.is_empty()
+                    || command.name.to_lowercase().contains(&needle)
+                    || command.doc.to_lowercase().contains(&needle)
+            })
+            .collect();
+        let shown = matches.len().min(30);
+        let total = matches.len();
+        let mut lines = vec![format!("команды ядра: {total} (показано {shown})")];
+        for command in matches.iter().take(shown) {
+            lines.push(format!(
+                "{}{} — {}",
+                if command.mutating { "* " } else { "" },
+                command.name,
+                command.doc
+            ));
+        }
+        if total > shown {
+            lines.push(format!("… ещё {}", total - shown));
+        }
+        lines.push("подробно: /help <команда> · вызов: /run <команда> [json-объект]".to_string());
+        self.push(Role::System, lines.join("\n"));
+        self.status = format!("каталог: найдено {total}");
     }
 
     /// Запросить панель: ответ печатается человекочитаемой подписью.
@@ -933,12 +1416,97 @@ fn id_argument(rest: &str) -> Option<u64> {
     rest.split_whitespace().next()?.parse().ok()
 }
 
+/// Разобрать список команд из `core_status`.
+fn parse_catalog(value: &Value) -> Vec<CommandMeta> {
+    value
+        .as_array()
+        .map(|items| items.iter().filter_map(CommandMeta::from_value).collect())
+        .unwrap_or_default()
+}
+
+/// Границы токена под курсором в символах.
+///
+/// Токен — всё до ближайшего пробела слева и справа: Tab заменяет его целиком,
+/// а не дописывает к последнему символу.
+fn token_bounds(input: &str, cursor: usize) -> (usize, usize) {
+    let chars: Vec<char> = input.chars().collect();
+    let cursor = cursor.min(chars.len());
+    let mut start = cursor;
+    while start > 0 && !chars[start - 1].is_whitespace() {
+        start -= 1;
+    }
+    let mut end = cursor;
+    while end < chars.len() && !chars[end].is_whitespace() {
+        end += 1;
+    }
+    (start, end)
+}
+
+/// Начало слова перед курсором в символах: сначала пробелы, потом само слово.
+///
+/// Это `ctrl+w`: он стирает слово целиком, но не съедает соседнее.
+fn word_start(input: &str, cursor: usize) -> usize {
+    let chars: Vec<char> = input.chars().collect();
+    let mut index = cursor.min(chars.len());
+    while index > 0 && chars[index - 1].is_whitespace() {
+        index -= 1;
+    }
+    while index > 0 && !chars[index - 1].is_whitespace() {
+        index -= 1;
+    }
+    index
+}
+
+/// Варианты Tab: слэш-команды в начале ввода, команды реестра после `/run` и
+/// `/help`. В остальных местах подсказок нет: выдумывать аргументы нельзя.
+fn completion_candidates(
+    catalog: &[CommandMeta],
+    before: &str,
+    prefix: &str,
+) -> Vec<CompletionItem> {
+    let context = before.trim_end();
+    let mut items = Vec::new();
+    if context.is_empty() && (prefix.is_empty() || prefix.starts_with('/')) {
+        for (name, hint) in SLASH_COMMANDS {
+            if name.starts_with(prefix) {
+                items.push(CompletionItem {
+                    insert: (*name).to_string(),
+                    hint: (*hint).to_string(),
+                });
+            }
+        }
+    } else if matches!(context, "/run" | "/help") && !prefix.starts_with('/') {
+        for command in catalog {
+            if command.name.starts_with(prefix) {
+                items.push(CompletionItem {
+                    insert: command.name.clone(),
+                    hint: format!(
+                        "{}{}",
+                        if command.mutating {
+                            "⚠ меняет · "
+                        } else {
+                            ""
+                        },
+                        command.doc
+                    ),
+                });
+            }
+        }
+    }
+    items
+}
+
 /// Что умеет терминал — без обещаний того, чего ещё нет.
 pub(crate) const HELP: &str = "\
 диалог:
   обычный текст            просьба модели (send_command)
-  Esc                     прервать текущий запрос; без запроса — очистить ввод
-  ctrl+c                  выйти (ядро останавливается)
+  Tab                     дополнить /команду или имя команды; ещё Tab — перебрать
+  Esc                     закрыть подсказку; прервать запрос; иначе очистить ввод
+  ctrl+c                  прервать запрос; без запроса — выйти
+  ctrl+a, ctrl+e          курсор в начало / в конец строки
+  ctrl+u, ctrl+k          стереть до курсора / после курсора
+  ctrl+w                  стереть слово
+  ctrl+l                  очистить ленту
 
 состояние и диагностика:
   /status, /model         состояние ядра (system_state)
@@ -972,10 +1540,12 @@ pub(crate) const HELP: &str = "\
   /voice                  настройки голоса
 
 прочее:
+  /commands [фильтр]      каталог команд ядра с описаниями
+  /help <команда>         описание и аргументы одной команды
   /run <команда> [json]   любая команда реестра ядра
-  /cancel                 прервать текущий запрос (то же, что Esc)
+  /cancel, /stop          прервать текущий запрос (то же, что Esc)
   /clear                  очистить ленту
-  /quit                   выйти
+  /quit, /exit            выйти
 
 потоковой выдачи токенов в контракте ядра нет: строка «выполняется N с»
 и события шагов показывают реальный ход работы, но не придуманный текст.";
@@ -1009,5 +1579,86 @@ mod tests {
         assert_eq!(id_argument(" 12 причина"), Some(12));
         assert_eq!(id_argument("седьмое"), None);
         assert_eq!(id_argument(""), None);
+    }
+
+    fn fake_catalog() -> Vec<CommandMeta> {
+        parse_catalog(&json!([
+            {
+                "name": "memory_entries",
+                "group": "memory",
+                "doc": "Записи памяти",
+                "mutating": false,
+                "args": [{"name": "query", "type": "string", "required": false, "doc": "Подстрока"}]
+            },
+            {
+                "name": "memory_forget",
+                "group": "memory",
+                "doc": "Удалить запись",
+                "mutating": true,
+                "args": [{"name": "id", "type": "integer", "required": true, "doc": "Идентификатор"}]
+            }
+        ]))
+    }
+
+    #[test]
+    fn catalog_keeps_docs_and_required_arguments() {
+        let catalog = fake_catalog();
+        assert_eq!(catalog.len(), 2);
+        let help = catalog
+            .iter()
+            .find(|command| command.name == "memory_forget")
+            .map(CommandMeta::help_text)
+            .unwrap_or_default();
+        assert!(help.contains("меняет состояние"), "{help}");
+        assert!(help.contains("id обязателен (integer)"), "{help}");
+        assert!(help.contains("Удалить запись"), "{help}");
+    }
+
+    #[test]
+    fn token_bounds_cover_the_word_under_cursor() {
+        assert_eq!(token_bounds("/run mem", 8), (5, 8));
+        assert_eq!(token_bounds("", 0), (0, 0));
+        assert_eq!(token_bounds("/run ", 5), (5, 5));
+    }
+
+    #[test]
+    fn word_start_skips_trailing_spaces_and_stops_at_the_word() {
+        assert_eq!(word_start("/run memory_", 12), 5);
+        assert_eq!(word_start("/run mem", 8), 5);
+        assert_eq!(word_start("/run mem   ", 11), 5);
+        assert_eq!(word_start("", 0), 0);
+        assert_eq!(word_start("/run ", 5), 0);
+    }
+
+    #[test]
+    fn completion_offers_slash_commands_and_registry_names() {
+        let catalog = fake_catalog();
+        let slash = completion_candidates(&catalog, "", "/he");
+        let names: Vec<&str> = slash.iter().map(|item| item.insert.as_str()).collect();
+        assert!(names.contains(&"/help"), "{names:?}");
+        assert!(names.contains(&"/health"), "{names:?}");
+
+        let registry = completion_candidates(&catalog, "/run ", "memory_");
+        assert_eq!(registry.len(), 2);
+        assert!(
+            registry
+                .iter()
+                .any(|item| item.insert == "memory_forget" && item.hint.contains("меняет")),
+            "{:?}",
+            registry
+                .iter()
+                .map(|item| item.insert.as_str())
+                .collect::<Vec<_>>()
+        );
+
+        let none = completion_candidates(&catalog, "/memory ", "алиса");
+        assert!(none.is_empty(), "аргументы памяти не выдумываются");
+    }
+
+    #[test]
+    fn help_mentions_every_slash_command() {
+        for (name, _) in SLASH_COMMANDS {
+            assert!(HELP.contains(name), "в /help нет {name}");
+        }
     }
 }

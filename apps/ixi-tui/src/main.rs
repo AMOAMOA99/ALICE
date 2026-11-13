@@ -140,6 +140,13 @@ fn check(daemon: &daemon::Daemon) -> Result<(), String> {
     println!("профиль: {profile}");
     println!("модель: {model}");
     println!("данные: {}", daemon::data_dir());
+    match daemon.call("core_status", serde_json::json!({})) {
+        Ok(status) => match status.get("commands").and_then(serde_json::Value::as_array) {
+            Some(commands) => println!("каталог команд: {}", commands.len()),
+            None => println!("каталог команд: ядро не вернуло список"),
+        },
+        Err(error) => println!("каталог команд: недоступен ({error})"),
+    }
     Ok(())
 }
 
