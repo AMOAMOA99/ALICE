@@ -481,6 +481,29 @@ impl App {
                     self.input.replace_range(byte_start..byte_end, "");
                     self.cursor = start;
                 }
+                KeyCode::Left => {
+                    self.completion = None;
+                    self.cursor = word_start(&self.input, self.cursor);
+                }
+                KeyCode::Right => {
+                    self.completion = None;
+                    self.cursor = word_end(&self.input, self.cursor);
+                }
+                KeyCode::Backspace => {
+                    self.completion = None;
+                    let start = word_start(&self.input, self.cursor);
+                    let byte_start = byte_index(&self.input, start);
+                    let byte_end = byte_index(&self.input, self.cursor);
+                    self.input.replace_range(byte_start..byte_end, "");
+                    self.cursor = start;
+                }
+                KeyCode::Delete => {
+                    self.completion = None;
+                    let end = word_end(&self.input, self.cursor);
+                    let byte_start = byte_index(&self.input, self.cursor);
+                    let byte_end = byte_index(&self.input, end);
+                    self.input.replace_range(byte_start..byte_end, "");
+                }
                 KeyCode::Char('l') => {
                     self.entries.clear();
                     self.status = "лента очищена".to_string();
@@ -1531,6 +1554,19 @@ fn word_start(input: &str, cursor: usize) -> usize {
     index
 }
 
+/// Конец слова после курсора в символах: пробелы пропускаются, слово — нет.
+fn word_end(input: &str, cursor: usize) -> usize {
+    let chars: Vec<char> = input.chars().collect();
+    let mut index = cursor.min(chars.len());
+    while index < chars.len() && chars[index].is_whitespace() {
+        index += 1;
+    }
+    while index < chars.len() && !chars[index].is_whitespace() {
+        index += 1;
+    }
+    index
+}
+
 /// Варианты Tab: слэш-команды в начале ввода, команды реестра после `/run` и
 /// `/help`. В остальных местах подсказок нет: выдумывать аргументы нельзя.
 fn completion_candidates(
@@ -1580,6 +1616,8 @@ pub(crate) const HELP: &str = "\
   ctrl+a, ctrl+e          курсор в начало / в конец строки
   ctrl+u, ctrl+k          стереть до курсора / после курсора
   ctrl+w                  стереть слово
+  ctrl+←/→                курсор по словам
+  ctrl+Backspace/Delete   удалить слово слева / справа
   ctrl+l                  очистить ленту
   ctrl+End                вернуться к концу ленты
 
@@ -1703,6 +1741,15 @@ mod tests {
         assert_eq!(word_start("/run mem   ", 11), 5);
         assert_eq!(word_start("", 0), 0);
         assert_eq!(word_start("/run ", 5), 0);
+    }
+
+    #[test]
+    fn word_end_skips_spaces_and_stops_after_the_word() {
+        assert_eq!(word_end("/run memory_", 0), 4);
+        assert_eq!(word_end("/run   memory_", 4), 14);
+        assert_eq!(word_end("/run ", 4), 5);
+        assert_eq!(word_end("", 0), 0);
+        assert_eq!(word_end("/run mem", 9), 8);
     }
 
     #[test]
