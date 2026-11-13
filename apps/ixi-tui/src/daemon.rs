@@ -1,20 +1,28 @@
 //! Клиент ядра: запуск `ixi-core-daemon` и запросы JSON-RPC 2.0 по stdio.
 //!
 //! Протокол тот же, что у Electron: построчный JSON, ответы по `id`,
-//! уведомления без `id` (`core_ready`) пропускаются. Запросы сериализуются:
-//! ответ ищется по `id`, поэтому два одновременных вызова могли бы забрать
-//! чужие строки. Один мост, один ядерный процесс, никакого второго источника
-//! истины: TUI не ходит в память, файлы и разрешения напрямую.
+//! уведомления без `id` (`core_ready`) — только при старте. Запросы не
+//! сериализуются: диспетчер ядра запускает каждый вызов отдельной задачей,
+//! поэтому ответы приходят в произвольном порядке, а клиент раскладывает их
+//! по ожидающим каналам. Без этого нельзя ни отменить запрос во время
+//! генерации, ни показывать события, пока модель думает.
+//!
+//! Один мост, один ядерный процесс, никакого второго источника истины: TUI не
+//! ходит в память, файлы и разрешения напрямую.
 
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::sync::Mutex;
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{json, Value};
+
+/// Ответ на запрос: `result` или текст ошибки.
+pub(crate) type Reply = Result<Value, String>;
 
 /// Сколько ждать ответа на команду. Модель может загружаться, а `send_command`
 /// на холодном старте ждёт READY; обрывать такой ответ по короткому тайм-ауту
@@ -27,8 +35,7 @@ const READY_TIMEOUT: Duration = Duration::from_secs(120);
 pub(crate) struct Daemon {
     child: Mutex<Child>,
     stdin: Mutex<ChildStdin>,
-    lines: Mutex<Receiver<String>>,
-    call_lock: Mutex<()>,
+    pending: Arc<Mutex<HashMap<i64, Sender<Reply>>>>,
     next_id: AtomicI64,
     version: String,
     commands: usize,
@@ -64,26 +71,60 @@ impl Daemon {
                 let _ = std::io::copy(&mut BufReader::new(stderr), &mut sink);
             });
         }
-        let (sender, lines) = mpsc::channel();
+
+        let pending: Arc<Mutex<HashMap<i64, Sender<Reply>>>> = Arc::new(Mutex::new(HashMap::new()));
+        let (ready_sender, ready) = mpsc::channel();
+        let routes = Arc::clone(&pending);
         std::thread::spawn(move || {
+            let mut ready_sender = Some(ready_sender);
             for line in BufReader::new(stdout).lines() {
                 let Ok(line) = line else { break };
-                if sender.send(line).is_err() {
-                    break;
+                let Ok(message) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                if let Some(sender) = ready_sender.take() {
+                    if message.get("method").and_then(Value::as_str) == Some("core_ready") {
+                        let _ = sender.send(Ok(message));
+                        continue;
+                    }
+                    let _ = sender.send(Err(format!("ядро не сообщило о готовности: {line}")));
                 }
+                let Some(id) = message.get("id").and_then(Value::as_i64) else {
+                    continue;
+                };
+                let sender = routes.lock().ok().and_then(|mut map| map.remove(&id));
+                let Some(sender) = sender else { continue };
+                let reply = match message.get("error") {
+                    Some(error) => Err(error
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("ошибка без текста")
+                        .to_string()),
+                    None => Ok(message.get("result").cloned().unwrap_or(Value::Null)),
+                };
+                let _ = sender.send(reply);
             }
+            // Канал закрылся: ожидающие получат Disconnected, а не зависнут.
         });
 
         let mut daemon = Self {
             child: Mutex::new(child),
             stdin: Mutex::new(stdin),
-            lines: Mutex::new(lines),
-            call_lock: Mutex::new(()),
+            pending,
             next_id: AtomicI64::new(1),
             version: String::new(),
             commands: 0,
         };
-        let ready = daemon.first_message()?;
+        let ready = match ready.recv_timeout(READY_TIMEOUT) {
+            Ok(Ok(message)) => message,
+            Ok(Err(error)) => return Err(error),
+            Err(error) => {
+                return Err(format!(
+                    "ядро не сообщило о готовности за {} с: {error}",
+                    READY_TIMEOUT.as_secs()
+                ))
+            }
+        };
         daemon.version = ready
             .pointer("/params/version")
             .and_then(Value::as_str)
@@ -107,12 +148,19 @@ impl Daemon {
     }
 
     /// Выполнить команду реестра и вернуть её `result`.
-    pub(crate) fn call(&self, method: &str, params: Value) -> Result<Value, String> {
-        let _serial = self
-            .call_lock
-            .lock()
-            .map_err(|_| "канал ядра занят".to_string())?;
+    ///
+    /// Вызовы можно делать из разных потоков одновременно: ответ ищется по
+    /// `id`, чужие строки не забираются.
+    pub(crate) fn call(&self, method: &str, params: Value) -> Reply {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let (sender, receiver) = mpsc::channel();
+        {
+            let mut pending = self
+                .pending
+                .lock()
+                .map_err(|_| "канал ядра занят".to_string())?;
+            pending.insert(id, sender);
+        }
         let request = json!({
             "jsonrpc": "2.0",
             "id": id,
@@ -124,44 +172,30 @@ impl Daemon {
                 .stdin
                 .lock()
                 .map_err(|_| "stdin ядра занят".to_string())?;
-            writeln!(stdin, "{request}")
-                .map_err(|error| format!("запрос не отправлен: {error}"))?;
-            stdin
-                .flush()
-                .map_err(|error| format!("запрос не отправлен: {error}"))?;
+            let sent = writeln!(stdin, "{request}")
+                .and_then(|()| stdin.flush())
+                .map_err(|error| format!("запрос не отправлен: {error}"));
+            if let Err(error) = sent {
+                if let Ok(mut pending) = self.pending.lock() {
+                    pending.remove(&id);
+                }
+                return Err(error);
+            }
         }
-        let lines = self
-            .lines
-            .lock()
-            .map_err(|_| "канал ядра занят".to_string())?;
-        loop {
-            let line = match lines.recv_timeout(RESPONSE_TIMEOUT) {
-                Ok(line) => line,
-                Err(RecvTimeoutError::Timeout) => {
-                    return Err(format!(
-                        "ядро не ответило за {} с",
-                        RESPONSE_TIMEOUT.as_secs()
-                    ))
+        match receiver.recv_timeout(RESPONSE_TIMEOUT) {
+            Ok(reply) => reply,
+            Err(RecvTimeoutError::Timeout) => {
+                if let Ok(mut pending) = self.pending.lock() {
+                    pending.remove(&id);
                 }
-                Err(RecvTimeoutError::Disconnected) => {
-                    return Err("ядро закрыло канал: процесс завершился".to_string())
-                }
-            };
-            let reply: Value = match serde_json::from_str(&line) {
-                Ok(reply) => reply,
-                Err(error) => return Err(format!("ядро ответило не JSON: {error}")),
-            };
-            if reply.get("id").and_then(Value::as_i64) != Some(id) {
-                continue;
+                Err(format!(
+                    "ядро не ответило за {} с",
+                    RESPONSE_TIMEOUT.as_secs()
+                ))
             }
-            if let Some(error) = reply.get("error") {
-                let message = error
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .unwrap_or("ошибка без текста");
-                return Err(message.to_string());
+            Err(RecvTimeoutError::Disconnected) => {
+                Err("ядро закрыло канал: ответ не придёт".to_string())
             }
-            return Ok(reply.get("result").cloned().unwrap_or(Value::Null));
         }
     }
 
@@ -177,23 +211,6 @@ impl Daemon {
             );
             let _ = stdin.flush();
         }
-    }
-
-    /// Прочитать первое сообщение ядра и проверить, что это `core_ready`.
-    fn first_message(&self) -> Result<Value, String> {
-        let lines = self
-            .lines
-            .lock()
-            .map_err(|_| "канал ядра занят".to_string())?;
-        let line = lines
-            .recv_timeout(READY_TIMEOUT)
-            .map_err(|error| format!("ядро не сообщило о готовности: {error}"))?;
-        let ready: Value = serde_json::from_str(&line)
-            .map_err(|error| format!("ядро ответило не JSON: {error}"))?;
-        if ready.get("method").and_then(Value::as_str) != Some("core_ready") {
-            return Err(format!("ядро не сообщило о готовности: {line}"));
-        }
-        Ok(ready)
     }
 }
 

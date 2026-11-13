@@ -12,6 +12,7 @@
 
 mod app;
 mod daemon;
+mod panels;
 mod ui;
 
 use std::io::stdout;

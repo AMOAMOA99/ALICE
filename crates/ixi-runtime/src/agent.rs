@@ -602,12 +602,36 @@ pub fn run_agent_with_context(
     chain: &Chain,
     context: &str,
 ) -> Result<AgentOutcome, String> {
+    run_agent_with_context_cancel(
+        provider,
+        text,
+        confirmer,
+        chain,
+        context,
+        &ixi_core::cancel::CancelScope::new(),
+    )
+}
+
+/// То же, но с внешним [CancelScope](ixi_core::cancel::CancelScope).
+///
+/// Оболочка создаёт область заранее и может отменить запрос из другого
+/// потока: провайдер проверяет её между фрагментами ответа. Область не
+/// пересоздаётся внутри — иначе отмена не дошла бы до генерации.
+pub fn run_agent_with_context_cancel(
+    provider: &dyn ixi_ai::AiProvider,
+    text: &str,
+    confirmer: Option<Arc<dyn ixi_ai::tools::Confirmer>>,
+    chain: &Chain,
+    context: &str,
+    cancel: &ixi_core::cancel::CancelScope,
+) -> Result<AgentOutcome, String> {
     run_request(
         provider,
         agent_request_with_context(text, context),
         confirmer,
         chain,
         context,
+        cancel,
     )
 }
 
@@ -617,6 +641,23 @@ pub fn run_agent_voice(
     text: &str,
     confirmer: Option<Arc<dyn ixi_ai::tools::Confirmer>>,
     chain: &Chain,
+) -> Result<AgentOutcome, String> {
+    run_agent_voice_cancel(
+        provider,
+        text,
+        confirmer,
+        chain,
+        &ixi_core::cancel::CancelScope::new(),
+    )
+}
+
+/// Голосовой режим с внешней отменой: голосовой ввод тоже можно прервать.
+pub fn run_agent_voice_cancel(
+    provider: &dyn ixi_ai::AiProvider,
+    text: &str,
+    confirmer: Option<Arc<dyn ixi_ai::tools::Confirmer>>,
+    chain: &Chain,
+    cancel: &ixi_core::cancel::CancelScope,
 ) -> Result<AgentOutcome, String> {
     let time = ixi_platform::local_time_label();
     // Дату подставляем только на вопрос о ней: иначе модель читает её вслух
@@ -630,6 +671,7 @@ pub fn run_agent_voice(
         confirmer,
         chain,
         "",
+        cancel,
     )
 }
 
@@ -684,6 +726,7 @@ fn run_request(
     confirmer: Option<Arc<dyn ixi_ai::tools::Confirmer>>,
     chain: &Chain,
     context: &str,
+    cancel: &ixi_core::cancel::CancelScope,
 ) -> Result<AgentOutcome, String> {
     // Просьбу пользователя запоминаем до отправки: она нужна, чтобы отличить
     // «ответ на вопрос» от «действия, которое не произошло».
@@ -701,7 +744,6 @@ fn run_request(
     // а в чат уходит исходная фраза человека.
     let routed = follow_up_request(&asked, context).unwrap_or_else(|| asked.clone());
     let wanted_action = action_request(&routed);
-    let cancel = ixi_core::cancel::CancelScope::new();
     // Подтягиваем релевантные фрагменты из источников обучения (если они
     // есть и память доступна). Опционально: при любой ошибке запрос идёт
     // как раньше.
@@ -798,7 +840,7 @@ fn run_request(
             provider,
             &bridge,
             request,
-            &cancel,
+            cancel,
             MAX_ROUNDS,
             chain,
             Some(&tools),

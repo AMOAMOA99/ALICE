@@ -1,9 +1,10 @@
-//! Состояние экрана: лента, ввод, история, ожидание ответа.
+//! Состояние экрана: лента, ввод, история, панели и текущий запрос.
 //!
 //! Логика отделена от рисования и от терминала: её можно проверить без
 //! настоящего ядра и без TTY. Все данные приходят из ответов ядра; ничего не
 //! додумывается. Если ядро не ответило — в ленте честная ошибка, а не
-//! «выполнено».
+//! «выполнено». Панели — тонкие обёртки над командами реестра: TUI не ходит в
+//! память, файлы и разрешения напрямую и не обходит PDP.
 
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
@@ -12,7 +13,13 @@ use std::time::{Duration, Instant};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde_json::{json, Value};
 
-use crate::daemon::{data_dir, Daemon};
+use crate::daemon::{self, Daemon, Reply};
+use crate::panels;
+
+/// Как часто подтягивать события ядра, пока выполняется просьба.
+const EVENT_POLL: Duration = Duration::from_millis(700);
+/// Как часто проверять, не ждёт ли ядро подтверждения человека.
+const CONFIRM_POLL: Duration = Duration::from_millis(900);
 
 /// Роль строки в ленте: от неё зависит цвет и префикс.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -21,9 +28,9 @@ pub(crate) enum Role {
     User,
     /// Ответ модели.
     Assistant,
-    /// Выполненное действие инструмента.
+    /// Выполненное действие инструмента или событие ядра.
     Action,
-    /// Служебная строка: справка, состояние, подсказка.
+    /// Служебная строка: справка, панель, состояние.
     System,
     /// Ошибка или честный отказ.
     Error,
@@ -47,8 +54,29 @@ pub(crate) struct Header {
     pub(crate) data_dir: String,
 }
 
-/// Ответ, пришедший из рабочего потока.
-type Reply = Result<Value, String>;
+/// Запрос, который сейчас выполняет ядро.
+struct Request {
+    method: String,
+    started: Instant,
+    /// Время старта в Unix ms: события раньше него не печатаются повторно.
+    started_ms: i64,
+    /// Следить за событиями: только у диалога, где важен каждый шаг.
+    follow_events: bool,
+    /// Человек уже попросил отменить запрос.
+    cancel_sent: bool,
+    receiver: Receiver<Reply>,
+}
+
+/// Короткий запрос, который не занимает слот диалога.
+///
+/// Нужен для ответа на подтверждение: ядро ждёт человека внутри
+/// `send_command`, и второй запрос обязан пройти, пока первый ещё выполняется.
+struct SideRequest {
+    method: String,
+    /// Что именно делали: печатается в результате, чтобы не спутать ответы.
+    note: String,
+    receiver: Receiver<Reply>,
+}
 
 /// Всё состояние терминала.
 pub(crate) struct App {
@@ -62,8 +90,20 @@ pub(crate) struct App {
     status: String,
     header: Header,
     scroll_back: usize,
-    pending: Option<Receiver<Reply>>,
-    busy_since: Option<Instant>,
+    pending: Option<Request>,
+    /// Фоновый опрос событий, пока идёт диалог.
+    event_poll: Option<Receiver<Reply>>,
+    last_event_poll: Instant,
+    last_event_id: i64,
+    /// Фоновый опрос очереди подтверждений.
+    confirm_poll: Option<Receiver<Reply>>,
+    last_confirm_poll: Instant,
+    /// Какие подтверждения уже показаны: повторять их в ленте незачем.
+    seen_confirmations: Vec<i64>,
+    /// Короткие запросы (ответ на подтверждение, просмотр очереди).
+    side: Vec<SideRequest>,
+    /// Ответ на `core_cancel`: показать честно, отменилось ли что-то.
+    cancel_poll: Option<Receiver<Reply>>,
     quit: bool,
 }
 
@@ -73,7 +113,7 @@ impl App {
         let header = Header {
             version: daemon.version().to_string(),
             commands: daemon.commands(),
-            data_dir: data_dir(),
+            data_dir: daemon::data_dir(),
             ..Header::default()
         };
         Self {
@@ -87,7 +127,14 @@ impl App {
             header,
             scroll_back: 0,
             pending: None,
-            busy_since: None,
+            event_poll: None,
+            last_event_poll: Instant::now(),
+            last_event_id: 0,
+            confirm_poll: None,
+            last_confirm_poll: Instant::now(),
+            seen_confirmations: Vec::new(),
+            side: Vec::new(),
+            cancel_poll: None,
             quit: false,
         }
     }
@@ -122,13 +169,19 @@ impl App {
 
     /// Строка состояния под лентой.
     pub(crate) fn status(&self) -> String {
-        match self.busy_since {
-            Some(started) => {
-                let elapsed = started.elapsed().as_secs_f32();
-                format!(
-                    "выполняется {elapsed:.1} с · отмена запроса пока не поддержана, дождитесь ответа"
-                )
+        match &self.pending {
+            Some(request) => {
+                let elapsed = request.started.elapsed().as_secs_f32();
+                if request.cancel_sent {
+                    format!("отмена отправлена · ждём ядро ({elapsed:.1} с)")
+                } else {
+                    format!(
+                        "{} · выполняется {elapsed:.1} с · Esc — отменить",
+                        request.method
+                    )
+                }
             }
+            None if self.status.is_empty() => "готово".to_string(),
             None => self.status.clone(),
         }
     }
@@ -141,6 +194,13 @@ impl App {
     /// Пора выходить.
     pub(crate) fn should_quit(&self) -> bool {
         self.quit
+    }
+
+    /// Сколько идёт текущий запрос (для спиннера).
+    pub(crate) fn busy(&self) -> Option<Duration> {
+        self.pending
+            .as_ref()
+            .map(|request| request.started.elapsed())
     }
 
     /// Обработать нажатие клавиши.
@@ -177,8 +237,18 @@ impl App {
             KeyCode::PageUp => self.scroll_back = self.scroll_back.saturating_add(10),
             KeyCode::PageDown => self.scroll_back = self.scroll_back.saturating_sub(10),
             KeyCode::Esc => {
-                self.input.clear();
-                self.cursor = 0;
+                if self
+                    .pending
+                    .as_ref()
+                    .is_some_and(|request| request.method == "send_command")
+                {
+                    self.cancel();
+                } else if self.pending.is_some() {
+                    self.status = "панель уже выполняется: отмена к ней не относится".to_string();
+                } else {
+                    self.input.clear();
+                    self.cursor = 0;
+                }
             }
             KeyCode::Char(character) => {
                 let index = byte_index(&self.input, self.cursor);
@@ -189,90 +259,61 @@ impl App {
         }
     }
 
-    /// Подтянуть всё, что пришло из рабочего потока.
+    /// Подтянуть всё, что пришло из рабочих потоков.
     pub(crate) fn tick(&mut self) {
-        let Some(receiver) = &self.pending else {
-            return;
-        };
-        match receiver.try_recv() {
-            Ok(reply) => {
-                self.pending = None;
-                self.busy_since = None;
-                self.apply_reply(reply);
-            }
-            Err(TryRecvError::Empty) => {}
-            Err(TryRecvError::Disconnected) => {
-                self.pending = None;
-                self.busy_since = None;
-                self.push(Role::Error, "запрос завершился без ответа".to_string());
-            }
-        }
+        self.poll_events();
+        self.poll_confirmations();
+        self.poll_cancel();
+        self.poll_side();
+        self.poll_reply();
     }
 
     /// Запросить состояние ядра, обновить шапку и вернуть сводку для ленты.
     ///
     /// `None` — состояние не получено; причина уже добавлена в ленту.
+    /// Синхронный вариант нужен только на старте, до включения экрана.
     pub(crate) fn refresh_state(&mut self) -> Option<String> {
-        let state = match self.daemon.call("system_state", json!({})) {
-            Ok(state) => state,
+        match self.daemon.call("system_state", json!({})) {
+            Ok(state) => match self.apply_state(&state) {
+                Ok(summary) => Some(summary),
+                Err(error) => {
+                    self.push(Role::Error, error);
+                    None
+                }
+            },
             Err(error) => {
                 self.header.core = "неизвестно".to_string();
                 self.push(Role::Error, format!("system_state не получен: {error}"));
-                return None;
+                None
             }
-        };
-        if state.get("core").is_none() {
-            // Ответ другого вида не выдаём за состояние ядра.
-            self.push(
-                Role::Error,
-                "system_state ответил без поля core: состояние не показано".to_string(),
-            );
-            return None;
         }
-        self.header.core = text(&state, "/core/status").unwrap_or_else(|| "неизвестно".to_string());
+    }
+
+    /// Разобрать `system_state`: шапка и сводка. Ответ другого вида не
+    /// выдаётся за состояние ядра.
+    fn apply_state(&mut self, state: &Value) -> Result<String, String> {
+        if state.get("core").is_none() {
+            return Err("system_state ответил без поля core: состояние не показано".to_string());
+        }
+        self.header.core = text(state, "/core/status").unwrap_or_else(|| "неизвестно".to_string());
         if state.pointer("/core/degraded").and_then(Value::as_bool) == Some(true) {
             self.header.core.push_str(" (DEGRADED)");
         }
         self.header.profile =
-            text(&state, "/profile").unwrap_or_else(|| "профиль неизвестен".to_string());
-        self.header.model = text(&state, "/ai/model");
-        let vram_state = text(&state, "/ai/vramState").unwrap_or_else(|| "неизвестно".to_string());
+            text(state, "/profile").unwrap_or_else(|| "профиль неизвестен".to_string());
+        self.header.model = text(state, "/ai/model");
+        let vram_state = text(state, "/ai/vramState").unwrap_or_else(|| "неизвестно".to_string());
         let vram_mb = state.pointer("/ai/vramMb").and_then(Value::as_u64);
         self.header.vram = match vram_mb {
             Some(mb) => format!("{vram_state}, {mb} МиБ"),
             None => vram_state,
         };
-        Some(format!(
-            "ядро: {} · профиль: {}\nмодель: {} · VRAM: {}\nданные: {}\nкоманд в реестре: {}",
-            self.header.core,
-            self.header.profile,
-            self.header
-                .model
-                .clone()
-                .unwrap_or_else(|| "не названа".to_string()),
-            self.header.vram,
+        Ok(format!(
+            "{}\nданные: {}\nкоманд в реестре: {}",
+            panels::format("system_state", state),
             self.header.data_dir,
             self.header.commands
         ))
-    }
-
-    /// Отправить просьбу модели.
-    fn ask(&mut self, text: &str) {
-        if self.pending.is_some() {
-            self.status = "ядро ещё отвечает на прошлый запрос".to_string();
-            return;
-        }
-        self.push(Role::User, text.to_string());
-        self.status = "отправлено ядру".to_string();
-        self.busy_since = Some(Instant::now());
-        let daemon = Arc::clone(&self.daemon);
-        let request = text.to_string();
-        let (sender, receiver) = mpsc::channel();
-        std::thread::spawn(move || {
-            let reply = daemon.call("send_command", json!({ "text": request, "voice": false }));
-            let _ = sender.send(reply);
-        });
-        self.pending = Some(receiver);
     }
 
     /// Разобрать ввод: слэш-команда или просьба модели.
@@ -295,39 +336,59 @@ impl App {
 
     /// Слэш-команды — тонкие обёртки над реестром ядра.
     fn run_command(&mut self, command: &str) {
-        let name = command.split_whitespace().next().unwrap_or_default();
+        let mut parts = command.splitn(2, char::is_whitespace);
+        let name = parts.next().unwrap_or_default();
+        let rest = parts.next().unwrap_or("").trim();
         match name {
-            "/help" => self.push(Role::System, HELP.to_string()),
-            "/status" => {
-                if self.pending.is_some() {
-                    self.status = "ядро занято ответом; состояние покажу после него".to_string();
-                } else if let Some(summary) = self.refresh_state() {
-                    self.push(Role::System, summary);
-                }
-            }
-            "/model" => {
-                if self.pending.is_some() {
-                    self.status = "ядро занято ответом".to_string();
-                } else if self.refresh_state().is_some() {
-                    let model = self
-                        .header
-                        .model
-                        .clone()
-                        .unwrap_or_else(|| "модель не названа ядром".to_string());
-                    self.push(
-                        Role::System,
-                        format!(
-                            "модель: {model}\nпрофиль: {}\nVRAM: {}",
-                            self.header.profile, self.header.vram
-                        ),
-                    );
-                }
-            }
             "/clear" => {
                 self.entries.clear();
                 self.status = "лента очищена".to_string();
+                return;
             }
-            "/quit" | "/exit" => self.quit = true,
+            "/quit" | "/exit" => {
+                self.quit = true;
+                return;
+            }
+            _ => {}
+        }
+        self.push(Role::User, command.to_string());
+        match name {
+            "/help" => self.push(Role::System, HELP.to_string()),
+            "/status" | "/model" => self.panel("system_state", json!({}), rest),
+            "/events" => self.panel("events", json!({ "limit": limit(rest, 20) }), rest),
+            "/errors" => self.panel("errors_recent", json!({ "limit": limit(rest, 10) }), rest),
+            "/journal" => self.panel("journal_recent", json!({ "limit": limit(rest, 10) }), rest),
+            "/tasks" => self.panel("tasks", json!({}), rest),
+            "/health" => self.panel("health", json!({}), rest),
+            "/telemetry" => self.panel("telemetry", json!({}), rest),
+            "/memory" => self.panel("memory_entries", query_argument(rest), rest),
+            "/files" => {
+                if rest.is_empty() {
+                    self.status = "нужен запрос: /files <слова в имени файла>".to_string();
+                } else {
+                    self.panel("filesystem_search", json!({ "query": rest }), rest);
+                }
+            }
+            "/roots" => self.panel("filesystem_roots", json!({}), rest),
+            "/proc" => self.panel("system_processes", query_argument(rest), rest),
+            "/windows" => self.panel("system_windows", json!({}), rest),
+            "/services" => self.panel("system_services", json!({}), rest),
+            "/schedule" => self.panel("evolution_schedule_list", json!({}), rest),
+            "/macros" => self.panel("macro_list", json!({}), rest),
+            "/permissions" => self.side(
+                "permission_pending",
+                json!({}),
+                "очередь подтверждений".to_string(),
+            ),
+            "/allow" => self.answer_confirmation(rest, true),
+            "/deny" => self.answer_confirmation(rest, false),
+            "/voice" => self.panel("voice_settings", json!({}), rest),
+            "/guard" => self.panel("guard_metrics", json!({}), rest),
+            "/sentinel" => self.panel("sentinel_history", json!({ "limit": 20 }), rest),
+            "/learning" => self.panel("learning_skills", json!({}), rest),
+            "/sources" => self.panel("learning_sources", json!({}), rest),
+            "/cancel" | "/stop" => self.cancel(),
+            "/run" => self.run_raw(rest),
             other => self.push(
                 Role::Error,
                 format!("неизвестная команда {other}: список команд — /help"),
@@ -335,13 +396,406 @@ impl App {
         }
     }
 
+    /// Отправить произвольную команду реестра: `/run <метод> [json]`.
+    ///
+    /// Так доступны все команды ядра, включая те, для которых ещё нет
+    /// отдельной панели. Аргументы обязаны быть JSON-объектом: строка вместо
+    /// объекта молча не превращается в «правильные» параметры.
+    fn run_raw(&mut self, rest: &str) {
+        let mut parts = rest.splitn(2, char::is_whitespace);
+        let method = parts.next().unwrap_or("").trim();
+        if method.is_empty() {
+            self.status = "нужен метод: /run <команда> [json-аргументы]".to_string();
+            return;
+        }
+        let raw = parts.next().unwrap_or("").trim();
+        let params = if raw.is_empty() {
+            json!({})
+        } else {
+            match serde_json::from_str::<Value>(raw) {
+                Ok(value @ Value::Object(_)) => value,
+                Ok(_) => {
+                    self.push(
+                        Role::Error,
+                        "аргументы /run должны быть JSON-объектом".to_string(),
+                    );
+                    return;
+                }
+                Err(error) => {
+                    self.push(Role::Error, format!("аргументы /run не разобраны: {error}"));
+                    return;
+                }
+            }
+        };
+        self.panel(method, params, rest);
+    }
+
+    /// Запросить панель: ответ печатается человекочитаемой подписью.
+    fn panel(&mut self, method: &str, params: Value, _rest: &str) {
+        if self.pending.is_some() {
+            self.status =
+                "ядро занято: дождитесь ответа или нажмите Esc, затем повторите".to_string();
+            return;
+        }
+        self.send(method, params, false);
+    }
+
+    /// Ответить на запрос подтверждения, не дожидаясь конца диалога.
+    ///
+    /// Подтверждение приходит из ядра внутри `send_command`; ответ идёт
+    /// отдельным коротким вызовом, иначе человек не смог бы разрешить действие,
+    /// пока модель ждёт. Неизвестный номер — честная ошибка ядра, не «ок».
+    fn answer_confirmation(&mut self, rest: &str, allow: bool) {
+        let Some(id) = id_argument(rest) else {
+            self.status = "нужен номер подтверждения: /allow <id> или /deny <id>".to_string();
+            return;
+        };
+        let note = format!(
+            "подтверждение #{id}: {}",
+            if allow {
+                "разрешено"
+            } else {
+                "отклонено"
+            }
+        );
+        self.side(
+            "permission_answer",
+            json!({ "id": id, "allow": allow }),
+            note,
+        );
+    }
+
+    /// Короткий фоновый вызов: не занимает слот диалога.
+    fn side(&mut self, method: &str, params: Value, note: String) {
+        if self.side.len() >= 8 {
+            self.status = "слишком много фоновых запросов: дождитесь ответов".to_string();
+            return;
+        }
+        let daemon = Arc::clone(&self.daemon);
+        let name = method.to_string();
+        let (sender, receiver) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(daemon.call(&name, params));
+        });
+        self.side.push(SideRequest {
+            method: method.to_string(),
+            note,
+            receiver,
+        });
+    }
+
+    /// Отправить просьбу модели.
+    fn ask(&mut self, text: &str) {
+        self.push(Role::User, text.to_string());
+        self.send(
+            "send_command",
+            json!({ "text": text, "voice": false }),
+            true,
+        );
+    }
+
+    /// Запустить запрос в рабочем потоке и запомнить его.
+    fn send(&mut self, method: &str, params: Value, follow_events: bool) {
+        if self.pending.is_some() {
+            self.status = "ядро уже отвечает на прошлый запрос".to_string();
+            return;
+        }
+        let daemon = Arc::clone(&self.daemon);
+        let label = method.to_string();
+        let name = method.to_string();
+        let started = Instant::now();
+        let started_ms = panels::now_ms();
+        let (sender, receiver) = mpsc::channel();
+        std::thread::spawn(move || {
+            let reply = daemon.call(&name, params);
+            let _ = sender.send(reply);
+        });
+        self.status = format!("отправлено: {label}");
+        self.pending = Some(Request {
+            method: label,
+            started,
+            started_ms,
+            follow_events,
+            cancel_sent: false,
+            receiver,
+        });
+        self.event_poll = None;
+        self.last_event_poll = Instant::now()
+            .checked_sub(EVENT_POLL)
+            .unwrap_or_else(Instant::now);
+        if follow_events {
+            self.last_event_id = 0;
+        }
+    }
+
+    /// Попросить ядро прервать текущий запрос.
+    fn cancel(&mut self) {
+        if self.pending.is_none() {
+            self.status = "нечего отменять: запрос не выполняется".to_string();
+            return;
+        }
+        if let Some(request) = self.pending.as_mut() {
+            request.cancel_sent = true;
+        }
+        if self.cancel_poll.is_some() {
+            return;
+        }
+        let daemon = Arc::clone(&self.daemon);
+        let (sender, receiver) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(daemon.call("core_cancel", json!({})));
+        });
+        self.cancel_poll = Some(receiver);
+        self.status = "запрос отмены отправлен".to_string();
+    }
+
+    fn poll_cancel(&mut self) {
+        let Some(receiver) = &self.cancel_poll else {
+            return;
+        };
+        match receiver.try_recv() {
+            Ok(Ok(reply)) => {
+                self.cancel_poll = None;
+                let cancelled = reply
+                    .get("cancelled")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if cancelled {
+                    self.push(
+                        Role::System,
+                        "отмена принята: ядро прерывает генерацию между фрагментами".to_string(),
+                    );
+                } else {
+                    self.push(
+                        Role::System,
+                        "отменять нечего: генерация уже завершилась или ещё не начиналась"
+                            .to_string(),
+                    );
+                }
+            }
+            Ok(Err(error)) => {
+                self.cancel_poll = None;
+                self.push(Role::Error, format!("отмена не доставлена: {error}"));
+            }
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => {
+                self.cancel_poll = None;
+            }
+        }
+    }
+
+    fn poll_reply(&mut self) {
+        let outcome = self
+            .pending
+            .as_ref()
+            .map(|request| request.receiver.try_recv());
+        let Some(outcome) = outcome else {
+            return;
+        };
+        let reply = match outcome {
+            Ok(reply) => reply,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err("запрос завершился без ответа".to_string()),
+        };
+        let Some(request) = self.pending.take() else {
+            return;
+        };
+        self.event_poll = None;
+        self.confirm_poll = None;
+        if request.method == "send_command" {
+            self.apply_reply(reply, request.cancel_sent);
+        } else {
+            self.apply_panel(&request.method, reply);
+        }
+    }
+
+    /// Пока идёт диалог, подтягивать события ядра: реальные шаги инструментов,
+    /// а не выдуманный «стриминг». События идут отдельным запросом, поэтому
+    /// не задерживают ответ модели.
+    fn poll_events(&mut self) {
+        let Some(request) = &self.pending else {
+            self.event_poll = None;
+            return;
+        };
+        if !request.follow_events {
+            return;
+        }
+        let started_ms = request.started_ms;
+        if self.event_poll.is_none() && self.last_event_poll.elapsed() >= EVENT_POLL {
+            let daemon = Arc::clone(&self.daemon);
+            let (sender, receiver) = mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = sender.send(daemon.call("events", json!({ "limit": 40 })));
+            });
+            self.event_poll = Some(receiver);
+            self.last_event_poll = Instant::now();
+        }
+        let Some(receiver) = &self.event_poll else {
+            return;
+        };
+        match receiver.try_recv() {
+            Ok(Ok(value)) => {
+                self.event_poll = None;
+                self.show_events(&value, started_ms);
+            }
+            // Фоновый опрос не засоряет ленту: сбой покажется на самом ответе.
+            Ok(Err(_)) | Err(TryRecvError::Disconnected) => self.event_poll = None,
+            Err(TryRecvError::Empty) => {}
+        }
+    }
+
+    /// Пока идёт диалог, проверять очередь подтверждений.
+    ///
+    /// Рискованное действие не выполняется молча: ядро ждёт ответа человека.
+    /// Терминал показывает запрос и подсказывает `/allow`/`/deny`, а не
+    /// пропускает его по тайм-ауту без объяснения.
+    fn poll_confirmations(&mut self) {
+        let Some(request) = &self.pending else {
+            self.confirm_poll = None;
+            return;
+        };
+        if !request.follow_events {
+            return;
+        }
+        if self.confirm_poll.is_none() && self.last_confirm_poll.elapsed() >= CONFIRM_POLL {
+            let daemon = Arc::clone(&self.daemon);
+            let (sender, receiver) = mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = sender.send(daemon.call("permission_pending", json!({})));
+            });
+            self.confirm_poll = Some(receiver);
+            self.last_confirm_poll = Instant::now();
+        }
+        let Some(receiver) = &self.confirm_poll else {
+            return;
+        };
+        match receiver.try_recv() {
+            Ok(Ok(value)) => {
+                self.confirm_poll = None;
+                self.show_confirmations(&value);
+            }
+            // Ошибка опроса не выдаётся за «подтверждений нет»: она просто
+            // не показывается, а настоящий запрос придёт в ответе ядра.
+            Ok(Err(_)) | Err(TryRecvError::Disconnected) => self.confirm_poll = None,
+            Err(TryRecvError::Empty) => {}
+        }
+    }
+
+    fn show_confirmations(&mut self, value: &Value) {
+        let Some(items) = value.as_array() else {
+            return;
+        };
+        for item in items {
+            let Some((id, line)) = panels::confirmation_line(item) else {
+                continue;
+            };
+            if self.seen_confirmations.contains(&id) {
+                continue;
+            }
+            self.seen_confirmations.push(id);
+            self.push(
+                Role::System,
+                format!("{line}\nответить: /allow {id} или /deny {id}"),
+            );
+        }
+    }
+
+    /// Забрать ответы коротких фоновых вызовов.
+    fn poll_side(&mut self) {
+        let mut index = 0;
+        while index < self.side.len() {
+            let outcome = self.side[index].receiver.try_recv();
+            let (request, reply) = match outcome {
+                Err(TryRecvError::Empty) => {
+                    index += 1;
+                    continue;
+                }
+                Ok(reply) => (self.side.remove(index), reply),
+                Err(TryRecvError::Disconnected) => (
+                    self.side.remove(index),
+                    Err("фоновый запрос завершился без ответа".to_string()),
+                ),
+            };
+            if request.method == "permission_answer" {
+                match reply {
+                    Ok(_) => {
+                        self.push(Role::System, format!("{}: принято ядром", request.note));
+                        self.status = "ответ на подтверждение отправлен".to_string();
+                    }
+                    Err(error) => {
+                        self.push(Role::Error, format!("{}: {error}", request.note));
+                        self.status = "подтверждение не отправлено".to_string();
+                    }
+                }
+            } else {
+                self.apply_panel(&request.method, reply);
+            }
+        }
+    }
+
+    fn show_events(&mut self, value: &Value, started_ms: i64) {
+        let Some(items) = value.as_array() else {
+            return;
+        };
+        let mut fresh = Vec::new();
+        let mut newest = self.last_event_id;
+        for item in items {
+            let Some((id, timestamp, is_error, line)) = panels::event_fields(item) else {
+                continue;
+            };
+            newest = newest.max(id);
+            if id > self.last_event_id && timestamp >= started_ms {
+                fresh.push((id, is_error, line));
+            }
+        }
+        self.last_event_id = newest;
+        fresh.sort_by_key(|(id, _, _)| *id);
+        for (_, is_error, line) in fresh {
+            let role = if is_error { Role::Error } else { Role::Action };
+            self.push(role, line);
+        }
+    }
+
+    /// Показать ответ панели: подпись строится по имени команды.
+    fn apply_panel(&mut self, method: &str, reply: Reply) {
+        match reply {
+            Ok(value) => {
+                if method == "system_state" {
+                    match self.apply_state(&value) {
+                        Ok(summary) => {
+                            self.push(Role::System, summary);
+                            self.status = "состояние обновлено".to_string();
+                        }
+                        Err(error) => {
+                            self.push(Role::Error, error);
+                            self.status = "ответ не похож на состояние ядра".to_string();
+                        }
+                    }
+                    return;
+                }
+                let text = panels::format(method, &value);
+                self.push(Role::System, text);
+                self.status = format!("{method}: ответ получен");
+            }
+            Err(error) => {
+                self.push(Role::Error, format!("{method}: {error}"));
+                self.status = format!("{method}: ошибка");
+            }
+        }
+    }
+
     /// Показать ответ ядра в ленте: текст, действия, источники.
-    fn apply_reply(&mut self, reply: Reply) {
+    fn apply_reply(&mut self, reply: Reply, cancelled: bool) {
         let result = match reply {
             Ok(result) => result,
             Err(error) => {
-                self.push(Role::Error, error);
-                self.status = "ответа нет".to_string();
+                if cancelled {
+                    self.push(Role::System, format!("запрос прерван: {error}"));
+                    self.status = "прервано".to_string();
+                } else {
+                    self.push(Role::Error, error);
+                    self.status = "ответа нет".to_string();
+                }
                 return;
             }
         };
@@ -354,7 +808,11 @@ impl App {
         }
         if let Some(error) = result.get("error").and_then(Value::as_str) {
             if !error.trim().is_empty() {
-                self.push(Role::Error, format!("ошибка: {error}"));
+                if cancelled {
+                    self.push(Role::System, format!("запрос прерван: {error}"));
+                } else {
+                    self.push(Role::Error, format!("ошибка: {error}"));
+                }
             }
         }
         if let Some(actions) = result.get("actions").and_then(Value::as_array) {
@@ -383,11 +841,13 @@ impl App {
         }
         let duration = result.get("durationMs").and_then(Value::as_u64);
         self.status = match duration {
+            Some(ms) if cancelled => format!("прервано (успело пройти {ms} мс)"),
             Some(ms) => format!("ответ получен за {ms} мс"),
+            None if cancelled => "прервано".to_string(),
             None if ok => "ответ получен".to_string(),
             None => "ответ получен с ошибкой".to_string(),
         };
-        if !ok && result.get("text").is_none() && result.get("error").is_none() {
+        if !ok && !cancelled && result.get("text").is_none() && result.get("error").is_none() {
             self.push(
                 Role::Error,
                 "ядро ответило ok=false без текста и без причины".to_string(),
@@ -450,25 +910,104 @@ fn text(value: &Value, pointer: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Что умеет каркас — без обещаний того, чего ещё нет.
+/// Лимит из первого слова: мусор не превращается в ноль молча.
+fn limit(rest: &str, default: usize) -> usize {
+    match rest.split_whitespace().next() {
+        Some(word) => word.parse().unwrap_or(default),
+        None => default,
+    }
+}
+
+/// Аргументы фильтра: пустая строка — без аргумента, а не пустой запрос.
+fn query_argument(rest: &str) -> Value {
+    if rest.is_empty() {
+        json!({})
+    } else {
+        json!({ "query": rest })
+    }
+}
+
+/// Номер подтверждения из первого слова. Мусор не превращается в ноль:
+/// подтвердить «что-нибудь» нельзя.
+fn id_argument(rest: &str) -> Option<u64> {
+    rest.split_whitespace().next()?.parse().ok()
+}
+
+/// Что умеет терминал — без обещаний того, чего ещё нет.
 pub(crate) const HELP: &str = "\
-команды:
-  /help     эта справка
-  /status   состояние ядра (system_state)
-  /model    модель, профиль и VRAM
-  /clear    очистить ленту
-  /quit     выйти (ядро останавливается)
+диалог:
+  обычный текст            просьба модели (send_command)
+  Esc                     прервать текущий запрос; без запроса — очистить ввод
+  ctrl+c                  выйти (ядро останавливается)
 
-ввод:
-  обычный текст уходит ядру командой send_command;
-  ответ, действия инструментов и источники печатаются в ленте.
+состояние и диагностика:
+  /status, /model         состояние ядра (system_state)
+  /events [N]             последние события оболочки
+  /journal [N]            цепочки журнала запросов
+  /errors [N]             запомненные ошибки запросов
+  /tasks                  снимок задач
+  /health                 компоненты: что работает и чего не хватает
+  /telemetry              счётчики текущей сессии
 
-пока не поддержано: потоковая выдача ответа, отмена запроса (Esc),
-голосовой ввод и панели памяти/файлов/расписаний.";
+память и знания:
+  /memory [запрос]        записи памяти
+  /learning               навыки обучения
+  /sources                источники знаний
 
-impl App {
-    /// Сколько идёт текущий запрос к ядру (для спиннера).
-    pub(crate) fn busy(&self) -> Option<Duration> {
-        self.busy_since.map(|started| started.elapsed())
+компьютер и файлы:
+  /proc [фильтр]          процессы с PID и памятью
+  /windows                окна и активное окно
+  /services               системные службы
+  /roots                  разрешённые корни файлового индекса
+  /files <слова>          поиск по индексу файлов
+  /schedule               черновики расписаний
+  /macros                 пользовательские макросы
+
+безопасность и голос:
+  /permissions            запросы подтверждения
+  /allow <id>             разрешить запрос подтверждения
+  /deny <id>              отклонить запрос подтверждения
+  /guard                  метрики защитного контура
+  /sentinel               история Sentinel
+  /voice                  настройки голоса
+
+прочее:
+  /run <команда> [json]   любая команда реестра ядра
+  /cancel                 прервать текущий запрос (то же, что Esc)
+  /clear                  очистить ленту
+  /quit                   выйти
+
+потоковой выдачи токенов в контракте ядра нет: строка «выполняется N с»
+и события шагов показывают реальный ход работы, но не придуманный текст.";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn limit_keeps_the_default_for_garbage() {
+        assert_eq!(limit("", 20), 20);
+        assert_eq!(limit("5", 20), 5);
+        assert_eq!(limit("много", 20), 20);
+    }
+
+    #[test]
+    fn empty_filter_is_not_sent_as_an_empty_query() {
+        assert_eq!(query_argument(""), json!({}));
+        assert_eq!(query_argument("алиса"), json!({ "query": "алиса" }));
+    }
+
+    #[test]
+    fn byte_index_handles_multibyte_text() {
+        assert_eq!(byte_index("привет", 2), 4);
+        assert_eq!(byte_index("привет", 99), "привет".len());
+    }
+
+    #[test]
+    fn confirmation_id_must_be_a_number() {
+        assert_eq!(id_argument("7"), Some(7));
+        assert_eq!(id_argument(" 12 причина"), Some(12));
+        assert_eq!(id_argument("седьмое"), None);
+        assert_eq!(id_argument(""), None);
     }
 }

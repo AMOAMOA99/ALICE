@@ -91,6 +91,22 @@ async fn handle(desktop: Arc<ixi_desktop_core::Desktop>, output: Output, line: S
         std::process::exit(0);
     }
 
+    if method == "core_cancel" {
+        // Транспортный вызов, не команда реестра: отмена относится к каналу
+        // оболочки, а не к доменной операции. Ответ честный: `cancelled`
+        // истинно только если запрос действительно выполнялся.
+        let cancelled = ixi_desktop_core::cancel_active(&desktop);
+        send(
+            &output,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": { "cancelled": cancelled },
+            }),
+        );
+        return;
+    }
+
     if !ixi_desktop_core::COMMANDS.contains(&method) {
         send(
             &output,

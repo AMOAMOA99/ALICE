@@ -996,6 +996,10 @@ pub struct Desktop {
     events: Mutex<EventLog>,
     runtime: Mutex<Option<ixi_runtime::Runtime>>,
     runtime_error: Mutex<Option<String>>,
+    /// Область отмены текущего запроса модели: оболочка держит её у себя и
+    /// может прервать генерацию, не дожидаясь конца ответа. `None` — запроса
+    /// нет. Область одна: запросы диалога не идут параллельно.
+    active_cancel: Mutex<Option<ixi_core::cancel::CancelScope>>,
     /// Резидентный распознаватель Vosk: живёт между репликами диалога.
     asr: Mutex<Option<ixi_voice::VoskEngine>>,
     /// Состояние потоковой реплики: гипотеза, её зрелость, итоговые куски.
@@ -1134,6 +1138,7 @@ impl Desktop {
             events: Mutex::new(events),
             runtime: Mutex::new(None),
             runtime_error: Mutex::new(None),
+            active_cancel: Mutex::new(None),
             tasks: ixi_tasks::TaskManager::new(),
             memory_path,
             platform_ok,
@@ -2079,6 +2084,12 @@ async fn send_command(
         recent_dialogue_context(&desktop, 4)
     };
     let began = Instant::now();
+    // Область отмены создаётся до запуска: если человек передумал, ядро
+    // прерывает генерацию между фрагментами, а не ждёт конца ответа.
+    let cancel = ixi_core::cancel::CancelScope::new();
+    if let Ok(mut slot) = desktop.active_cancel.lock() {
+        *slot = Some(cancel.clone());
+    }
     let outcome = tokio::task::spawn_blocking(move || {
         // Команда, пришедшая во время загрузки модели, — нормальный случай, а
         // не ошибка: интерфейс уже на экране, а модель ещё поднимается. Ждём
@@ -2105,14 +2116,24 @@ async fn send_command(
             timeout: CONFIRM_TIMEOUT,
         });
         let answer = if voice {
-            runtime.ask_voice_with(&worker_text, Some(confirmer))
+            runtime.ask_voice_with_cancel(&worker_text, Some(confirmer), &cancel)
         } else {
-            runtime.ask_confirming_with_context(&worker_text, confirmer, &dialogue_context)
+            runtime.ask_confirming_with_context_cancel(
+                &worker_text,
+                confirmer,
+                &dialogue_context,
+                &cancel,
+            )
         };
         answer.map_err(|error| error.to_string())
     })
-    .await
-    .map_err(|error| format!("Запрос прерван: {error}"))?;
+    .await;
+    // Область живёт ровно столько, сколько запрос: следующий запрос получит
+    // свою, а отмена «в пустоту» честно вернёт false.
+    if let Ok(mut slot) = desktop.active_cancel.lock() {
+        *slot = None;
+    }
+    let outcome = outcome.map_err(|error| format!("Запрос прерван: {error}"))?;
 
     let duration_ms = began.elapsed().as_millis() as u64;
     match outcome {
@@ -6245,6 +6266,25 @@ impl ixi_ai::tools::Confirmer for UiConfirmer {
             self.timeout,
         );
         matches!(answer, Some(ConfirmationAnswer::Allow))
+    }
+}
+
+/// Прервать текущий запрос модели, если он выполняется.
+///
+/// Возвращает `true`, только когда отменять было что: честный `false` лучше
+/// выдуманного «отменила». Область живёт от старта запроса до его конца;
+/// генератор проверяет её между фрагментами, поэтому уже начатый ответ может
+/// успеть дойти — интерфейс обязан показать это как отмену, а не как успех.
+pub fn cancel_active(desktop: &Arc<Desktop>) -> bool {
+    let Ok(slot) = desktop.active_cancel.lock() else {
+        return false;
+    };
+    match slot.as_ref() {
+        Some(scope) => {
+            scope.cancel();
+            true
+        }
+        None => false,
     }
 }
 

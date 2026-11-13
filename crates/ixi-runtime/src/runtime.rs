@@ -453,11 +453,35 @@ impl Runtime {
         confirmer: Arc<dyn Confirmer>,
         context: &str,
     ) -> Result<Answer, String> {
+        self.ask_confirming_with_context_cancel(
+            text,
+            confirmer,
+            context,
+            &ixi_core::cancel::CancelScope::new(),
+        )
+    }
+
+    /// То же, но отмена приходит снаружи: оболочка держит область у себя и
+    /// может прервать генерацию, не дожидаясь конца ответа.
+    pub fn ask_confirming_with_context_cancel(
+        &self,
+        text: &str,
+        confirmer: Arc<dyn Confirmer>,
+        context: &str,
+        cancel: &ixi_core::cancel::CancelScope,
+    ) -> Result<Answer, String> {
         // Цепочка одна на просьбу: откат с облака на локальную модель не должен
         // выглядеть как два разных запроса.
         let chain = self.new_chain(text);
         if let Some(remote) = &self.remote {
-            match self.ask_in_chain(remote, text, Some(confirmer.clone()), &chain, context) {
+            match self.ask_in_chain(
+                remote,
+                text,
+                Some(confirmer.clone()),
+                &chain,
+                context,
+                cancel,
+            ) {
                 Ok(answer) => return Ok(answer),
                 Err(error) => {
                     warn!("удалённый провайдер не ответил ({error}); откат на локальную модель");
@@ -475,6 +499,7 @@ impl Runtime {
             Some(confirmer),
             &chain,
             context,
+            cancel,
         );
         resident.ai.server.mark_idle();
         outcome
@@ -718,6 +743,16 @@ impl Runtime {
         text: &str,
         confirmer: Option<Arc<dyn Confirmer>>,
     ) -> Result<Answer, String> {
+        self.ask_voice_with_cancel(text, confirmer, &ixi_core::cancel::CancelScope::new())
+    }
+
+    /// Голосовой путь с внешней отменой: прервать ответ можно и здесь.
+    pub fn ask_voice_with_cancel(
+        &self,
+        text: &str,
+        confirmer: Option<Arc<dyn Confirmer>>,
+        cancel: &ixi_core::cancel::CancelScope,
+    ) -> Result<Answer, String> {
         let chain = self.new_chain(text);
         // Быстрый путь — до всего, что трогает модель. «Который час» не должен
         // стоить загрузки 3 ГиБ с диска и места в VRAM рядом с синтезом речи.
@@ -736,8 +771,13 @@ impl Runtime {
             .as_ref()
             .ok_or_else(|| "модель не подготовлена".to_string())?;
         resident.ai.server.mark_serving();
-        let outcome =
-            agent::run_agent_voice(resident.ai.server.provider(), text, confirmer, &chain);
+        let outcome = agent::run_agent_voice_cancel(
+            resident.ai.server.provider(),
+            text,
+            confirmer,
+            &chain,
+            cancel,
+        );
         resident.ai.server.mark_idle();
         let outcome = outcome?;
         Ok(Answer {
@@ -768,7 +808,14 @@ impl Runtime {
         confirmer: Option<Arc<dyn Confirmer>>,
     ) -> Result<Answer, String> {
         let chain = self.new_chain(text);
-        self.ask_in_chain(provider, text, confirmer, &chain, "")
+        self.ask_in_chain(
+            provider,
+            text,
+            confirmer,
+            &chain,
+            "",
+            &ixi_core::cancel::CancelScope::new(),
+        )
     }
 
     /// То же, но в заданной цепочке: откат с облака на локальную модель не
@@ -781,8 +828,11 @@ impl Runtime {
         confirmer: Option<Arc<dyn Confirmer>>,
         chain: &Chain,
         context: &str,
+        cancel: &ixi_core::cancel::CancelScope,
     ) -> Result<Answer, String> {
-        let outcome = agent::run_agent_with_context(provider, text, confirmer, chain, context)?;
+        let outcome = agent::run_agent_with_context_cancel(
+            provider, text, confirmer, chain, context, cancel,
+        )?;
         Ok(Answer {
             text: outcome.text,
             actions: outcome.actions,
