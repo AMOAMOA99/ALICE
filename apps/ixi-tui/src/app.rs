@@ -20,6 +20,8 @@ use crate::panels;
 const EVENT_POLL: Duration = Duration::from_millis(700);
 /// Как часто проверять, не ждёт ли ядро подтверждения человека.
 const CONFIRM_POLL: Duration = Duration::from_millis(900);
+/// Как часто обновлять шапку: состояние ядра меняется и без запроса.
+const STATE_POLL: Duration = Duration::from_secs(5);
 
 /// Роль строки в ленте: от неё зависит цвет и префикс.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -269,6 +271,9 @@ pub(crate) struct App {
     /// Фоновый опрос очереди подтверждений.
     confirm_poll: Option<Receiver<Reply>>,
     last_confirm_poll: Instant,
+    /// Фоновое обновление шапки: состояние ядра меняется без запроса человека.
+    state_poll: Option<Receiver<Reply>>,
+    last_state_poll: Instant,
     /// Какие подтверждения уже показаны: повторять их в ленте незачем.
     seen_confirmations: Vec<i64>,
     /// Короткие запросы (ответ на подтверждение, просмотр очереди).
@@ -307,6 +312,8 @@ impl App {
             last_event_id: 0,
             confirm_poll: None,
             last_confirm_poll: Instant::now(),
+            state_poll: None,
+            last_state_poll: Instant::now(),
             seen_confirmations: Vec::new(),
             side: Vec::new(),
             catalog: Vec::new(),
@@ -635,6 +642,7 @@ impl App {
 
     /// Подтянуть всё, что пришло из рабочих потоков.
     pub(crate) fn tick(&mut self) {
+        self.poll_state();
         self.poll_events();
         self.poll_confirmations();
         self.poll_cancel();
@@ -1104,6 +1112,43 @@ impl App {
             self.apply_reply(reply, request.cancel_sent);
         } else {
             self.apply_panel(&request.method, reply);
+        }
+    }
+
+    /// Обновлять шапку в фоне.
+    ///
+    /// Состояние ядра меняется и без запроса человека: воркер упал, модель
+    /// выгрузилась, профиль переключился. Сбой фонового опроса не засоряет
+    /// ленту, но и не оставляет старое значение: честнее показать «неизвестно».
+    fn poll_state(&mut self) {
+        if self.state_poll.is_none() && self.last_state_poll.elapsed() >= STATE_POLL {
+            let daemon = Arc::clone(&self.daemon);
+            let (sender, receiver) = mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = sender.send(daemon.call("system_state", json!({})));
+            });
+            self.state_poll = Some(receiver);
+            self.last_state_poll = Instant::now();
+        }
+        let Some(receiver) = &self.state_poll else {
+            return;
+        };
+        match receiver.try_recv() {
+            Ok(Ok(state)) => {
+                self.state_poll = None;
+                if self.apply_state(&state).is_err() {
+                    self.header.core = "неизвестно".to_string();
+                }
+            }
+            Ok(Err(_)) => {
+                self.state_poll = None;
+                self.header.core = "неизвестно".to_string();
+            }
+            Err(TryRecvError::Disconnected) => {
+                self.state_poll = None;
+                self.header.core = "неизвестно".to_string();
+            }
+            Err(TryRecvError::Empty) => {}
         }
     }
 
