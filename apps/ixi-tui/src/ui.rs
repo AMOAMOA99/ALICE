@@ -256,47 +256,74 @@ fn feed_lines(app: &App, width: usize) -> Vec<Line<'static>> {
     lines
 }
 
-/// Перенос по словам; слишком длинное слово режется по ширине.
+/// Перенос по словам с сохранением отступов и колонок.
+///
+/// Справка описывает команды столбцами: если схлопнуть пробелы, она станет
+/// нечитаемой. Поэтому ведущий отступ повторяется на переносах, а пробелы
+/// внутри строки сохраняются, пока слово помещается; слишком длинное слово
+/// режется по ширине.
 fn wrap_text(text: &str, width: usize) -> Vec<String> {
     let width = width.max(1);
     let mut rows = Vec::new();
-    for paragraph in text.split('\n') {
-        if paragraph.trim().is_empty() {
+    for raw in text.split('\n') {
+        if raw.trim().is_empty() {
             rows.push(String::new());
             continue;
         }
-        let mut current = String::new();
-        let mut current_len = 0usize;
-        for word in paragraph.split_whitespace() {
-            let word_len = word.chars().count();
-            if current_len > 0 && current_len + 1 + word_len > width {
-                rows.push(current.clone());
-                current.clear();
-                current_len = 0;
-            }
-            if word_len > width {
-                if !current.is_empty() {
-                    rows.push(current.clone());
-                    current.clear();
+        // Отступ — только пробелы и табы в начале, они однобайтовые.
+        let trimmed = raw.trim_start_matches([' ', '\t']);
+        let indent_len = (raw.len() - trimmed.len()).min(width.saturating_sub(1));
+        let indent: String = raw.chars().take(indent_len).collect();
+        let mut current = indent.clone();
+        let mut current_len = indent_len;
+        let mut pending = String::new();
+        let chars: Vec<char> = trimmed.chars().collect();
+        let mut index = 0;
+        while index < chars.len() {
+            if chars[index].is_whitespace() {
+                let start = index;
+                while index < chars.len() && chars[index].is_whitespace() {
+                    index += 1;
                 }
-                let mut chunk = String::new();
-                for character in word.chars() {
-                    if chunk.chars().count() == width {
-                        rows.push(chunk.clone());
-                        chunk.clear();
-                    }
-                    chunk.push(character);
-                }
-                current = chunk;
-                current_len = current.chars().count();
+                pending.extend(&chars[start..index]);
                 continue;
             }
-            if current_len > 0 {
-                current.push(' ');
-                current_len += 1;
+            let start = index;
+            while index < chars.len() && !chars[index].is_whitespace() {
+                index += 1;
             }
-            current.push_str(word);
-            current_len += word_len;
+            let word: String = chars[start..index].iter().collect();
+            let word_len = word.chars().count();
+            let gap = if current_len > indent_len {
+                pending.chars().count()
+            } else {
+                0
+            };
+            if current_len + gap + word_len <= width {
+                if gap > 0 {
+                    current.push_str(&pending);
+                    current_len += gap;
+                }
+                current.push_str(&word);
+                current_len += word_len;
+            } else {
+                // Перенос по пробелу: висячий пробел в новую строку не идёт.
+                if current_len > indent_len {
+                    rows.push(current);
+                }
+                current = indent.clone();
+                current_len = indent_len;
+                for character in word.chars() {
+                    if current_len == width {
+                        rows.push(current);
+                        current = indent.clone();
+                        current_len = indent_len;
+                    }
+                    current.push(character);
+                    current_len += 1;
+                }
+            }
+            pending.clear();
         }
         rows.push(current);
     }
@@ -339,6 +366,30 @@ mod tests {
     #[test]
     fn explicit_newlines_start_a_new_row() {
         assert_eq!(wrap_text("первая\nвторая", 40), vec!["первая", "вторая"]);
+    }
+
+    #[test]
+    fn help_columns_and_hanging_indent_survive() {
+        assert_eq!(
+            wrap_text("  обычный текст            просьба модели", 60),
+            vec!["  обычный текст            просьба модели"]
+        );
+        assert_eq!(
+            wrap_text("  первое второе третье", 12),
+            vec!["  первое", "  второе", "  третье"]
+        );
+    }
+
+    #[test]
+    fn indented_long_word_is_cut_within_width() {
+        for width in 2..=10 {
+            for row in wrap_text("  оченьдлинноеслово", width) {
+                assert!(
+                    row.chars().count() <= width,
+                    "ширина {width}: «{row}» длиннее строки"
+                );
+            }
+        }
     }
 
     #[test]
