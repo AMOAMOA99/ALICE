@@ -202,9 +202,15 @@ fn draw_input(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
 
 fn draw_hints(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
     let hints = if app.completion().is_some() {
-        " Tab — перебрать · Enter — принять · Esc — закрыть"
+        " Tab — перебрать · Enter — принять · Esc — закрыть".to_string()
+    } else if app.scroll_back() > 0 {
+        format!(
+            " ↑ прокручено {} строк · ctrl+End — вниз · Esc — отмена · ctrl+c — отмена/выход",
+            app.scroll_back()
+        )
     } else {
         " / — команды · Tab — дополнить · ↑↓ — история · PgUp/PgDn — лента · ctrl+c — отмена/выход"
+            .to_string()
     };
     frame.render_widget(
         Paragraph::new(hints).style(Style::default().fg(Color::DarkGray)),

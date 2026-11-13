@@ -485,6 +485,7 @@ impl App {
                     self.entries.clear();
                     self.status = "лента очищена".to_string();
                 }
+                KeyCode::End => self.scroll_back = 0,
                 // Остальные ctrl-сочетания не вставляют букву в текст.
                 _ => {}
             }
@@ -1580,6 +1581,7 @@ pub(crate) const HELP: &str = "\
   ctrl+u, ctrl+k          стереть до курсора / после курсора
   ctrl+w                  стереть слово
   ctrl+l                  очистить ленту
+  ctrl+End                вернуться к концу ленты
 
 состояние и диагностика:
   /status, /model         состояние ядра (system_state)
