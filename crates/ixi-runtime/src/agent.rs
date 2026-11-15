@@ -23,7 +23,7 @@ proc.info (что это за процесс, чей он, можно ли ег�
 proc.terminate (завершить процесс по pid; передавай name из proc.info, а основа системы защищена; человек подтверждает), \
 service.list, service.status и service.control (службы: start, stop, restart; нужны права администратора), \
 app.open (запустить программу по имени: chrome, notepad, calc, explorer), \
-internet (единый интерфейс Chrome: search, open, new_tab, read, click, fill, press, links, tabs, switch, state, back, forward, reload), \
+internet (единый интерфейс Chrome: search, open, new_tab, read, click, fill, press, links, tabs, switch, state, back, forward, reload, download), \
 file.find (найти файл), doc.read (прочитать документ по пути), \
 file.write (записать текст в файл: path и content; append=true — дописать в конец, без него файл перезаписывается), \
 file.list (показать каталог), file.info (сведения о файле или каталоге), \
@@ -32,6 +32,15 @@ file.copy и file.move (sources или source, dest — каталог назн�
 file.trash (убрать в корзину: удаления насовсем нет), file.undo (отменить последнюю операцию; list=true — журнал), \
 note.create (записать заметку), volume.set (изменить громкость: level — проценты, delta — шаг, muted — без звука), \
 timer.set (поставить таймер на minutes или seconds; сигнал прозвенит, когда срок выйдет). \
+Расписания: schedule.create (создать напоминание: name, message и kind — at, every, daily, weekly, file_changed или startup; \
+для at — inMinutes, для every — everyMinutes, для daily и weekly — time «ЧЧ:ММ», для weekly ещё days «пн,ср,пт», \
+для file_changed — path; создаётся выключенным черновиком), \
+schedule.enable (включить черновик по id; человек подтверждает включение; enabled=false — выключить), \
+schedule.list (показать расписания и время следующего запуска). \
+Расписание срабатывает само и после перезапуска, поэтому заводи его только по явной просьбе и не включай без согласия. \
+VPN: vpn.control (action=status проверяет состояние клиента и внешний адрес, connect включает, \
+disconnect выключает; на этой машине клиент — Happ, панель WARP понимается тоже). После connect вызови status и назови \
+внешний адрес — без этого «подключено» не подтверждено. Регистрацию и вход в аккаунт делает человек. \
 Экран и управление: window.list (список открытых окон: строка «впереди всех: id | заголовок», затем строки «id | заголовок»), \
 window.focus (поднять окно по части заголовка или по 'id' и развернуть во весь экран), \
 screen.see (посмотреть, что сейчас на экране: распознанный текст и окна; 'window' — только одно окно, 'region' — область), \
@@ -75,6 +84,10 @@ open открывает выбранный http(s)-адрес в этой же �
 click нажимает ссылку/кнопку по видимому тексту, fill заполняет поле, press нажимает клавишу, \
 links перечисляет ссылки, tabs/switch показывают и меняют вкладку, \
 state проверяет адрес и заголовок, back/forward/reload управляют историей. \
+download(url) берёт файл по прямому http(s)-адресу и кладёт его в Загрузки; в ответе назови путь и размер. \
+Для расписаний есть schedule.list (что уже заведено), schedule.create (name, message, kind и поля) и \
+schedule.enable (включить по id после подтверждения человека): созданный черновик сам не срабатывает. \
+VPN: vpn.control (action=status|connect|disconnect) управляет клиентом владельца; после connect проверь status. \
 Для «найди и открой»: internet(action=search, query=...) → выбери реальную ссылку из ответа → \
 internet(action=open, url=...). Затем при необходимости read/click/fill/press и state для проверки. \
 Не выполняй один search и не останавливайся, если пользователь просил открыть результат. \
@@ -87,7 +100,8 @@ internet(action=open, url=...). Затем при необходимости rea
 а переход не подтверждается — живой прогон 2026-11-01 кончился тем, что адрес ушёл в поисковую строку. \
 У тебя есть зрение (screen.see), мышь и клавиатура (ui.*) — для программ вне браузера: ты умеешь всё, \
 что человек за компьютером — искать, открывать, скачивать кнопками на страницах, настраивать программы, \
-проверять результат. Записать текст в файл умеет file.write — не печатай его через ui.type в чужие окна. \
+проверять результат. Прямой адрес файла скачивай через internet(action=download, url=...): инструмент сохранит файл в Загрузки \
+и вернёт путь с размером — это и есть проверка, что файл есть. Записать текст в файл умеет file.write — не печатай его через ui.type в чужие окна. \
 Просят сделать — делай инструментами, а не объясняй, почему не можешь. \
 Если просят открыть, найти или включить сайт/видео/музыку — это действие в браузере, а не просьба \
 сгенерировать контент: работай через internet и не имитируй выполненные действия. \
@@ -142,6 +156,12 @@ pub fn granted_permissions() -> Vec<String> {
             .into_iter()
             .map(str::to_string),
     );
+    permissions.extend(
+        ixi_autonomy::SCHEDULE_PERMISSIONS
+            .into_iter()
+            .map(str::to_string),
+    );
+    permissions.push(ixi_autonomy::VPN_PERMISSION.to_string());
     permissions
 }
 
@@ -329,6 +349,23 @@ pub fn build_tool_bridge() -> Result<ixi_ai::tools::ToolBridge, String> {
     build_tool_bridge_with(None)
 }
 
+/// Корни, которые видит модель: временный каталог и папки пользователя.
+///
+/// Один список и для чтения, и для записи, и для файлового менеджера: если
+/// `file.find` и `file.list` смотрят в разные места, «найди мой файл» врёт.
+fn user_roots(profile: Option<PathBuf>) -> Vec<PathBuf> {
+    let mut roots = vec![std::env::temp_dir()];
+    if let Some(profile) = profile {
+        for folder in ["Documents", "Downloads"] {
+            let path = profile.join(folder);
+            if path.is_dir() {
+                roots.push(path);
+            }
+        }
+    }
+    roots
+}
+
 /// Собрать инструменты с подтверждением рискованных действий.
 ///
 /// Без явного `confirmer` используется `GrantedAutoApprove`: действия, которые
@@ -348,18 +385,13 @@ pub fn build_tool_bridge_with(
     if let Some(confirmer) = confirmer {
         bridge = bridge.with_confirmer(confirmer);
     }
-    // Корни записи для file.write: временный каталог плюс папки пользователя
-    // (Документы, Загрузки), если существуют. Запись строго внутри корней;
-    // всё прочее инструмент отклоняет.
-    let mut write_roots = vec![std::env::temp_dir()];
-    if let Ok(profile) = std::env::var("USERPROFILE") {
-        for folder in ["Documents", "Downloads"] {
-            let path = PathBuf::from(&profile).join(folder);
-            if path.is_dir() {
-                write_roots.push(path);
-            }
-        }
-    }
+    // Корни чтения и записи у модели и файлового менеджера одни и те же:
+    // временный каталог плюс папки пользователя (Документы, Загрузки), если
+    // существуют. Раньше `file.find` и `doc.read` видели только `%TEMP%`, а
+    // файловый менеджер — Документы и Загрузки: «найди мой файл» не находил
+    // ничего, а скачанный браузером файл оставался невидимым. Всё прочее
+    // инструменты по-прежнему отклоняют.
+    let roots = user_roots(std::env::var_os("USERPROFILE").map(PathBuf::from));
     // Файловый менеджер читает и пишет в одних и тех же папках; корзина и
     // журнал его операций лежат рядом с базой памяти, вне этих папок.
     let trash_dir = crate::memory_path().parent().map_or_else(
@@ -367,12 +399,12 @@ pub fn build_tool_bridge_with(
         |dir| dir.join("trash"),
     );
     let base = ixi_tools::base_contracted_tools_full(
-        vec![std::env::temp_dir()],
-        write_roots.clone(),
+        roots.clone(),
+        roots.clone(),
         std::env::temp_dir(),
         Some(Arc::new(PlatformAppLauncher)),
         Some(Arc::new(PlatformVolume)),
-        &write_roots,
+        &roots,
         trash_dir,
     );
     for tool in base {
@@ -413,6 +445,20 @@ pub fn build_tool_bridge_with(
     bridge
         .register(Arc::new(ixi_autonomy::WebSearchTool))
         .map_err(|error| format!("инструмент поиска: {error}"))?;
+    // Расписания: та же база и тот же планировщик, что у окна «Расписания».
+    // Создание — выключенный черновик; включение — отдельный инструмент с
+    // подтверждением, потому что включённое задание срабатывает без человека.
+    for tool in ixi_autonomy::schedule_contracted_tools(crate::memory_path()) {
+        bridge
+            .register(tool)
+            .map_err(|error| format!("инструмент расписания: {error}"))?;
+    }
+    // VPN: управляем клиентом владельца (сейчас Cloudflare WARP), своего
+    // туннеля не поднимаем. Без клиента инструмент остаётся и честно отвечает
+    // «не найден», а не притворяется, что выключил сеть.
+    bridge
+        .register(Arc::new(ixi_autonomy::VpnControlTool::detect()))
+        .map_err(|error| format!("инструмент VPN: {error}"))?;
     Ok(bridge)
 }
 
@@ -1564,6 +1610,12 @@ const UNIVERSAL_TOOLS: &[&str] = &[
     "file.undo",
     "doc.read",
     "note.create",
+    // Расписания: черновик, включение с подтверждением, список.
+    "schedule.create",
+    "schedule.enable",
+    "schedule.list",
+    // Сеть через клиент владельца.
+    "vpn.control",
     // Экран и окна.
     "window.list",
     "window.focus",
@@ -2410,6 +2462,11 @@ mod tests {
             "ui.keys",
             "window.list",
             "window.focus",
+            // Расписание и VPN — не браузерные действия, но живут в том же мосте.
+            "schedule.create",
+            "schedule.enable",
+            "schedule.list",
+            "vpn.control",
         ] {
             assert!(names.contains(&expected.to_string()), "нет {expected}");
         }
@@ -2418,6 +2475,38 @@ mod tests {
         sorted.dedup();
         assert_eq!(sorted.len(), names.len());
         assert!(started.elapsed() < LIMIT);
+    }
+
+    /// VPN-просьба получает инструмент управления клиентом, а не только
+    /// клавиатуру: «включи VPN» — это своё действие, у него своя проверка.
+    #[test]
+    fn vpn_request_gets_the_client_tool() {
+        for phrase in ["включи vpn", "подключи впн", "выключи VPN"] {
+            let names = relevant_tools(phrase);
+            assert!(
+                names.iter().any(|name| name == "vpn.control"),
+                "«{phrase}»: нет vpn.control"
+            );
+        }
+    }
+
+    /// Модель и файловый менеджер смотрят в одни и те же папки.
+    ///
+    /// Проверка на уровне списка корней: именно он попадает и в `file.find`,
+    /// и в файловый менеджер. Раньше список чтения был `%TEMP%`, а записи —
+    /// Документы и Загрузки, и «найди файл» не видел реальных папок.
+    #[test]
+    fn model_reads_the_same_folders_it_writes() {
+        let dir = tempfile::tempdir().expect("каталог");
+        std::fs::create_dir_all(dir.path().join("Documents")).expect("документы");
+        std::fs::create_dir_all(dir.path().join("Downloads")).expect("загрузки");
+        let roots = user_roots(Some(dir.path().to_path_buf()));
+        assert!(roots.contains(&std::env::temp_dir()));
+        assert!(roots.contains(&dir.path().join("Documents")));
+        assert!(roots.contains(&dir.path().join("Downloads")));
+        // Несуществующая папка не становится корнем.
+        let missing = user_roots(Some(dir.path().join("нет-такой")));
+        assert_eq!(missing, vec![std::env::temp_dir()]);
     }
 
     #[test]
