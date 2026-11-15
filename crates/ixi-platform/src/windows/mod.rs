@@ -39,8 +39,9 @@ pub use speech::{PiperSpeechService, SapiSpeechService, WinRtSpeechService};
 pub use tesseract::TesseractOcrService;
 pub use uia::PythonUiAutomation;
 pub use win32::{
-    dpi_awareness, ensure_dpi_awareness, enumerate_windows, local_date_label, local_time_label,
-    virtual_screen, DpiAwareness, RawWindow,
+    dpi_awareness, ensure_dpi_awareness, enumerate_windows, internet_proxy, local_date_label,
+    local_time_label, local_utc_offset_min, restore_window, virtual_screen, window_rect,
+    window_state, DpiAwareness, RawWindow,
 };
 
 use std::path::Path;

@@ -15,7 +15,7 @@ use windows::core::{Interface, BOOL, PCWSTR, PSTR};
 use windows::Media::SpeechSynthesis::{SpeechSynthesizer, VoiceGender};
 use windows::Storage::Streams::{DataReader, IInputStream};
 use windows::Win32::Foundation::{
-    CloseHandle, HANDLE, HWND, LPARAM, WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM,
+    CloseHandle, ERROR_SUCCESS, HANDLE, HWND, LPARAM, WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, EnumDisplayMonitors,
@@ -34,8 +34,14 @@ use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
 };
+use windows::Win32::System::Registry::{
+    RegGetValueW, HKEY_CURRENT_USER, REG_VALUE_TYPE, RRF_RT_REG_DWORD, RRF_RT_REG_EXPAND_SZ,
+    RRF_RT_REG_SZ,
+};
 use windows::Win32::System::SystemInformation::GetLocalTime;
-use windows::Win32::System::Threading::{CreateEventW, GetCurrentThreadId, WaitForSingleObject};
+use windows::Win32::System::Threading::{
+    AttachThreadInput, CreateEventW, GetCurrentThreadId, WaitForSingleObject,
+};
 use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
 use windows::Win32::UI::HiDpi::{
     GetAwarenessFromDpiAwarenessContext, GetDpiForMonitor, GetThreadDpiAwarenessContext,
@@ -48,11 +54,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOD_SHIFT, MOD_WIN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindowRect,
-    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
-    IsWindowVisible, IsZoomed, PeekMessageW, PostThreadMessageW, SetForegroundWindow, ShowWindow,
-    MONITORINFOF_PRIMARY, MSG, PM_NOREMOVE, PW_RENDERFULLCONTENT, SM_CXVIRTUALSCREEN,
-    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_MAXIMIZE, WM_HOTKEY, WM_QUIT,
+    BringWindowToTop, EnumWindows, GetForegroundWindow, GetMessageW, GetSystemMetrics,
+    GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+    IsWindow, IsWindowVisible, IsZoomed, PeekMessageW, PostThreadMessageW, SetForegroundWindow,
+    ShowWindow, MONITORINFOF_PRIMARY, MSG, PM_NOREMOVE, PW_RENDERFULLCONTENT, SHOW_WINDOW_CMD,
+    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_MAXIMIZE,
+    SW_RESTORE, WM_HOTKEY, WM_QUIT,
 };
 
 use crate::error::{PlatformError, Result};
@@ -227,17 +234,34 @@ pub fn window_state(id: u64) -> WindowState {
 /// «ввела» адрес в чужое окно и отрапортовала, что ютуб открыт). Поэтому фокус
 /// проверяется, а вызов ждёт подтверждения.
 pub fn focus_window(id: u64) -> Result<()> {
+    bring_forward(id, SW_MAXIMIZE)
+}
+
+/// Вернуть окно в обычный размер и вывести на передний план.
+///
+/// В отличие от [`focus_window`], окно не разворачивается на весь экран:
+/// `SW_RESTORE` снимает и «свёрнуто», и «развёрнуто», возвращая прежний размер.
+/// Это нужно там, где нажатие считается от размера окна: после разворота доли
+/// окна означали бы другое место. Свёрнутое окно к тому же нельзя снять на
+/// снимок — оно всё ещё «видимо», но лежит за пределами экрана.
+pub fn restore_window(id: u64) -> Result<()> {
+    bring_forward(id, SW_RESTORE)
+}
+
+/// Показать окно заданным способом и дождаться, что оно стало передним.
+fn bring_forward(id: u64, show: SHOW_WINDOW_CMD) -> Result<()> {
     ensure_dpi_awareness();
     if !window_exists(id) {
         return Err(PlatformError::not_found(format!("окно {id}")));
     }
     let window = HWND(id as usize as *mut core::ffi::c_void);
     unsafe {
-        // Развёрнутое окно нужно и для работы, и для зрения: на весь экран
-        // влезает больше, а распознавание мелкого текста работает точнее.
-        let _ = ShowWindow(window, SW_MAXIMIZE);
-        let _ = SetForegroundWindow(window);
+        // `SW_MAXIMIZE` нужен для работы и для зрения: на весь экран влезает
+        // больше, а распознавание мелкого текста работает точнее.
+        // `SW_RESTORE` — наоборот, возвращает прежний размер.
+        let _ = ShowWindow(window, show);
     }
+    raise(window);
     for attempt in 0..FOCUS_ATTEMPTS {
         if foreground_window() == Some(id) {
             return Ok(());
@@ -245,15 +269,40 @@ pub fn focus_window(id: u64) -> Result<()> {
         // Повтор помогает, если первый вызов пришёлся на момент, когда система
         // ещё завершала предыдущий перевод фокуса.
         if attempt % 2 == 1 {
-            unsafe {
-                let _ = SetForegroundWindow(window);
-            }
+            raise(window);
         }
         thread::sleep(FOCUS_STEP);
     }
     Err(PlatformError::denied(format!(
         "окно {id} не вышло на передний план: система оставила впереди другое окно"
     )))
+}
+
+/// Поднять окно на передний план, обходя блокировку фокуса.
+///
+/// Windows не даёт фоновому процессу увести фокус у переднего окна:
+/// `SetForegroundWindow` в этом случае возвращает успех, но окно остаётся
+/// позади (и нажатия ушли бы в чужое окно). Разрешение выдаёт только передний
+/// процесс, поэтому на время перевода фокуса очередь ввода присоединяется к
+/// его потоку — стандартный приём автоматизации, а не обход защиты: окно
+/// по-прежнему принадлежит своему процессу.
+fn raise(window: HWND) {
+    // SAFETY: `window` получен из проверенного дескриптора; вызовы Win32 не
+    // хранят указателей дольше самого вызова.
+    unsafe {
+        let foreground = GetForegroundWindow();
+        if foreground == window {
+            return;
+        }
+        let foreground_thread = GetWindowThreadProcessId(foreground, None);
+        let current_thread = GetCurrentThreadId();
+        let attached = AttachThreadInput(current_thread, foreground_thread, true).as_bool();
+        let _ = SetForegroundWindow(window);
+        let _ = BringWindowToTop(window);
+        if attached {
+            let _ = AttachThreadInput(current_thread, foreground_thread, false);
+        }
+    }
 }
 
 /// Осведомлённость процесса о масштабировании экрана.
@@ -1521,6 +1570,162 @@ pub fn local_time_label() -> String {
 pub fn local_date_label() -> String {
     local_labels().1
 }
+
+/// Смещение местного времени от UTC в минутах.
+///
+/// Расписания `daily`/`weekly` хранят местное время и смещение, снятое в
+/// момент создания: модуль расписаний не угадывает часовые пояса и переходы
+/// на летнее время. Считаем из двух системных времён — локального и UTC, —
+/// а не из строки «ЧЧ:ММ»: строка теряет дату, и у границы суток знак
+/// смещения угадывался бы.
+pub fn local_utc_offset_min() -> Option<i64> {
+    // SAFETY: вызов без аргументов возвращает локальное время процесса.
+    let local = unsafe { GetLocalTime() };
+    let utc = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs() as i64;
+    let local_seconds = days_from_civil(
+        i64::from(local.wYear),
+        i64::from(local.wMonth),
+        i64::from(local.wDay),
+    ) * 86_400
+        + i64::from(local.wHour) * 3_600
+        + i64::from(local.wMinute) * 60
+        + i64::from(local.wSecond);
+    let offset = (local_seconds - utc) / 60;
+    // Реальные смещения лежат в UTC−12:00…+14:00. Всё вне этого — сбитые
+    // часы, и подставлять такое смещение в расписание нельзя.
+    (offset.abs() <= 840).then_some(offset)
+}
+
+/// Дни от 1970-01-01 по гражданской дате (алгоритм Хауарда Хиннанта).
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = if year >= 0 { year } else { year - 399 } / 400;
+    let year_of_era = year - era * 400;
+    let month_prime = (month + 9) % 12;
+    let day_of_year = (153 * month_prime + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
+/// Прокси из настроек Windows (WinINET): `ProxyEnable=1` и `ProxyServer`.
+///
+/// Так систему настраивает клиент VPN в режиме «системный прокси» (Happ и
+/// подобные). Браузер и всё, что уважает настройки Windows, идёт через этот
+/// адрес; IXI обязана делать то же самое — иначе «включённый VPN» не
+/// распространяется на её собственные запросы.
+///
+/// Значение возвращается как записано (`127.0.0.1:10809` или
+/// `http=…;https=…`): разбор — в [`crate::network::normalize_proxy`].
+pub fn internet_proxy() -> Option<String> {
+    const SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+    if reg_dword(SUBKEY, "ProxyEnable")? == 0 {
+        return None;
+    }
+    let server = reg_string(SUBKEY, "ProxyServer")?;
+    let server = server.trim();
+    (!server.is_empty()).then(|| server.to_string())
+}
+
+/// Строковое значение из `HKCU` (REG_SZ или REG_EXPAND_SZ).
+fn reg_string(subkey: &str, name: &str) -> Option<String> {
+    let key = wide(subkey);
+    let value = wide(name);
+    let mut kind = REG_VALUE_TYPE::default();
+    let mut size = 0u32;
+    // SAFETY: `key` и `value` — обычные UTF-16 строки с нулём на конце, живут
+    // до конца вызова. При `pvdata = NULL` система только сообщает размер.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(key.as_ptr()),
+            PCWSTR(value.as_ptr()),
+            RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
+            Some(&mut kind),
+            None,
+            Some(&mut size),
+        )
+    };
+    if status != ERROR_SUCCESS || size == 0 {
+        return None;
+    }
+    let mut buffer = vec![0u16; size as usize / 2 + 1];
+    let mut size = (buffer.len() * 2) as u32;
+    // SAFETY: буфер больше сообщённого размера на один символ — под
+    // завершающий ноль.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(key.as_ptr()),
+            PCWSTR(value.as_ptr()),
+            RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
+            Some(&mut kind),
+            Some(buffer.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return None;
+    }
+    let length = buffer
+        .iter()
+        .position(|symbol| *symbol == 0)
+        .unwrap_or(buffer.len());
+    Some(String::from_utf16_lossy(&buffer[..length]))
+}
+
+/// Числовое значение из `HKCU` (REG_DWORD).
+fn reg_dword(subkey: &str, name: &str) -> Option<u32> {
+    let key = wide(subkey);
+    let value = wide(name);
+    let mut kind = REG_VALUE_TYPE::default();
+    let mut data: u32 = 0;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    // SAFETY: `data` — живой `u32`, размер передан честно.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(key.as_ptr()),
+            PCWSTR(value.as_ptr()),
+            RRF_RT_REG_DWORD,
+            Some(&mut kind),
+            Some(std::ptr::addr_of_mut!(data).cast()),
+            Some(&mut size),
+        )
+    };
+    (status == ERROR_SUCCESS).then_some(data)
+}
+
+/// UTF-16 строка с нулём на конце.
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(test)]
+mod clock_tests {
+    use super::*;
+
+    #[test]
+    fn civil_dates_are_counted_from_the_unix_epoch() {
+        assert_eq!(days_from_civil(1970, 1, 1), 0);
+        assert_eq!(days_from_civil(1970, 1, 2), 1);
+        assert_eq!(days_from_civil(1969, 12, 31), -1);
+        assert_eq!(days_from_civil(2000, 1, 1), 10_957);
+        assert_eq!(days_from_civil(2000, 3, 1), 11_017);
+        assert_eq!(days_from_civil(2026, 11, 15), 20_772);
+    }
+
+    #[test]
+    fn local_offset_is_a_real_time_zone() {
+        let offset = local_utc_offset_min().expect("локальное смещение на Windows");
+        assert!(
+            (-720..=840).contains(&offset),
+            "смещение {offset} минут вне UTC−12:00…+14:00"
+        );
+    }
+}
 #[cfg(test)]
 mod winrt_tests {
     use super::*;
@@ -1530,5 +1735,24 @@ mod winrt_tests {
         winrt_start().expect("WinRT");
         winrt_start().expect("повторная инициализация");
         winrt_stop();
+    }
+}
+
+#[cfg(test)]
+mod proxy_tests {
+    use super::*;
+
+    #[test]
+    fn internet_proxy_is_either_absent_or_an_address() {
+        // На машине без клиента VPN настройка отсутствует или выключена; с
+        // клиентом в режиме «системный прокси» — это адрес. Проверяем форму,
+        // а не конкретную настройку машины.
+        if let Some(raw) = internet_proxy() {
+            assert!(!raw.trim().is_empty());
+            assert!(
+                raw.contains(':') || raw.contains('='),
+                "запись прокси без адреса: {raw}"
+            );
+        }
     }
 }

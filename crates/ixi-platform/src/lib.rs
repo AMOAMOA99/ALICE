@@ -87,13 +87,13 @@ pub use error::{PlatformError, Result};
 pub use files::SandboxFileService;
 pub use input::{UnavailableClipboardService, UnavailableInputService};
 pub use media::{now_playing, NowPlaying};
-pub use network::TcpNetworkService;
+pub use network::{normalize_proxy, system_proxy, TcpNetworkService};
 pub use neural_voice::{
     neural_voice_available, neural_voice_model, open_neural_voice, NeuralVoice, VoiceMetrics,
 };
 pub use platform::{
-    alarm_sound, encode_png, local_date_label, local_time_label, ContractStatus, Platform,
-    DEFAULT_MAX_READ,
+    alarm_sound, encode_png, local_date_label, local_time_label, local_utc_offset_min,
+    ContractStatus, Platform, DEFAULT_MAX_READ,
 };
 pub use process::hide_console;
 pub use remote::{

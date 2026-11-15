@@ -70,6 +70,70 @@ impl NetworkService for TcpNetworkService {
     }
 }
 
+/// Прокси, которым пользуется система.
+///
+/// На Windows это настройки WinINET: клиент VPN в режиме «системный прокси»
+/// (Happ, WARP и подобные) прописывает туда свой локальный порт. Если настройка
+/// выключена, остаются переменные окружения `HTTPS_PROXY`/`HTTP_PROXY` — так
+/// задают прокси в консоли и в CI.
+///
+/// Возвращается готовый адрес вида `http://127.0.0.1:10809`.
+pub fn system_proxy() -> Option<String> {
+    #[cfg(windows)]
+    {
+        if let Some(raw) = crate::windows::internet_proxy() {
+            if let Some(proxy) = normalize_proxy(&raw) {
+                return Some(proxy);
+            }
+        }
+    }
+    for name in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"] {
+        let Ok(raw) = std::env::var(name) else {
+            continue;
+        };
+        if let Some(proxy) = normalize_proxy(&raw) {
+            return Some(proxy);
+        }
+    }
+    None
+}
+
+/// Привести запись прокси к адресу, который понимает HTTP-клиент.
+///
+/// Windows хранит либо `host:port`, либо список `http=…;https=…;socks=…`.
+/// Разбор вынесен отдельно от чтения реестра: ошибку в записи видно тестом,
+/// а не только на машине с клиентом VPN.
+///
+/// `socks` не поддержан намеренно: HTTP-клиент без SOCKS-транспорта молча
+/// пошёл бы напрямую — то есть выдал бы «через VPN» за правду.
+pub fn normalize_proxy(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    if raw.contains('=') {
+        let mut http = None;
+        let mut https = None;
+        for part in raw.split(';') {
+            let Some((key, value)) = part.split_once('=') else {
+                continue;
+            };
+            match key.trim().to_ascii_lowercase().as_str() {
+                "https" => https = Some(value.trim()),
+                "http" => http = Some(value.trim()),
+                _ => {}
+            }
+        }
+        return normalize_proxy(https.or(http)?);
+    }
+    if raw.contains("://") {
+        let scheme = raw.split("://").next()?.to_ascii_lowercase();
+        return matches!(scheme.as_str(), "http" | "https").then(|| raw.to_string());
+    }
+    // Без схемы Windows пишет `host:port`; без порта это не адрес прокси.
+    raw.contains(':').then(|| format!("http://{raw}"))
+}
+
 /// Как системный отказ соединения превращается в исход проверки.
 ///
 /// «Узел отказал» (`ConnectionRefused`) и «узел молчит» (`TimedOut`) — разные
@@ -150,6 +214,27 @@ mod tests {
             service.probe("127.0.0.1", 80, Duration::ZERO),
             Err(PlatformError::InvalidArgument(_))
         ));
+    }
+
+    /// Запись из настроек Windows превращается в адрес, понятный клиенту.
+    #[test]
+    fn windows_proxy_records_are_understood() {
+        assert_eq!(
+            normalize_proxy("127.0.0.1:10809").as_deref(),
+            Some("http://127.0.0.1:10809")
+        );
+        assert_eq!(
+            normalize_proxy("http=10.0.0.1:3128;https=10.0.0.1:3128").as_deref(),
+            Some("http://10.0.0.1:3128")
+        );
+        assert_eq!(
+            normalize_proxy("http://127.0.0.1:8080").as_deref(),
+            Some("http://127.0.0.1:8080")
+        );
+        assert_eq!(normalize_proxy("   "), None);
+        assert_eq!(normalize_proxy("127.0.0.1"), None);
+        // SOCKS не поддержан: лучше «прокси нет», чем молчаливый обход.
+        assert_eq!(normalize_proxy("socks=127.0.0.1:10808"), None);
     }
 
     /// Зависит от глобальной маршрутизации хоста: TEST-NET-2 (198.51.100.0/24)
