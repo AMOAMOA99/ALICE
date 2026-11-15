@@ -2020,7 +2020,7 @@ async fn tasks(desktop: &Arc<Desktop>) -> Result<TasksSnapshot, String> {
         })
         .collect();
     let note = if items.is_empty() {
-        Some("Планировщик не создавал задач в этой сессии".to_string())
+        Some("Задач в этой сессии ещё не было".to_string())
     } else {
         None
     };
@@ -2070,6 +2070,19 @@ async fn send_command(
         format!("Запрос: {}", truncate(&clean, 120)),
         "info",
     );
+    // Панель «Задачи» показывает настоящие просьбы: задача заводится здесь и
+    // закрывается итогом. Раньше `TaskManager::submit` вызывался только в
+    // тестах, и панель всегда была пуста. Сбой записи не мешает выполнить
+    // просьбу — это отображение, а не разрешение.
+    let task_id = desktop
+        .tasks
+        .record_started(ixi_tasks::Task::new(
+            history_source,
+            truncate(&clean, 120).to_string(),
+            ixi_tasks::Priority(5),
+        ))
+        .await
+        .ok();
 
     let worker = Arc::clone(&desktop);
     let worker_text = clean.clone();
@@ -2133,7 +2146,27 @@ async fn send_command(
     if let Ok(mut slot) = desktop.active_cancel.lock() {
         *slot = None;
     }
-    let outcome = outcome.map_err(|error| format!("Запрос прерван: {error}"))?;
+    let outcome = match outcome {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            // Прерванный запрос — не «выполняется вечно»: задача закрывается
+            // ошибкой, иначе панель показывала бы вечную работу.
+            let message = format!("Запрос прерван: {error}");
+            if let Some(id) = &task_id {
+                let _ = desktop
+                    .tasks
+                    .record_finished(
+                        id,
+                        ixi_core::result::OperationResult::failure(
+                            message.clone(),
+                            message.clone(),
+                        ),
+                    )
+                    .await;
+            }
+            return Err(message);
+        }
+    };
 
     let duration_ms = began.elapsed().as_millis() as u64;
     match outcome {
@@ -2159,6 +2192,19 @@ async fn send_command(
                 ),
                 "info",
             );
+            if let Some(id) = &task_id {
+                let _ = desktop
+                    .tasks
+                    .record_finished(
+                        id,
+                        ixi_core::result::OperationResult::success(format!(
+                            "ответ за {} мс, шагов: {}",
+                            duration_ms,
+                            answer.actions.len()
+                        )),
+                    )
+                    .await;
+            }
             // Не считать выполненный вызов подтверждением качества: действие
             // могло быть понято неверно. Паттерны попадут в опыт только после
             // явной положительной оценки пользователем.
@@ -2182,6 +2228,18 @@ async fn send_command(
                 format!("{message} ({} мс)", duration_ms),
                 "error",
             );
+            if let Some(id) = &task_id {
+                let _ = desktop
+                    .tasks
+                    .record_finished(
+                        id,
+                        ixi_core::result::OperationResult::failure(
+                            message.clone(),
+                            message.clone(),
+                        ),
+                    )
+                    .await;
+            }
             Ok(CommandResult {
                 ok: false,
                 text: String::new(),

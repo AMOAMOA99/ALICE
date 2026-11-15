@@ -108,6 +108,13 @@ impl ExecutionStats {
     }
 }
 
+/// Сколько внешних задач держать в снимке интерфейса.
+///
+/// Цикл агента живёт всю сессию и заводит задачу на каждую просьбу; без
+/// предела снимок рос бы бесконечно. Пятьдесят — это видимая история
+/// последних просьб, а не журнал: полный журнал лежит в памяти и цепочках.
+const MAX_TRACKED_TASKS: usize = 50;
+
 /// Task Manager (Шаг 4.1).
 #[derive(Default)]
 pub struct TaskManager {
@@ -115,6 +122,9 @@ pub struct TaskManager {
     active: Mutex<BTreeMap<String, Task>>,
     /// Завершённые задачи (для журнала и восстановления).
     finished: Mutex<Vec<Task>>,
+    /// Задачи внешнего цикла (просьбы человека): их ведёт не планировщик, а
+    /// сам цикл, но интерфейсу нужен тот же снимок.
+    tracked: Mutex<Vec<Task>>,
     /// Инструменты и зависимости (общие для всех задач).
     tools: RwLock<ToolRegistry>,
 }
@@ -145,12 +155,64 @@ impl TaskManager {
         Ok(id)
     }
 
-    /// Снимок активных задач для интерфейса.
+    /// Снимок задач для интерфейса.
     ///
     /// Возвращает копии: вызывающий не держит guard и не блокирует
-    /// планировщик, пока рисует панель.
+    /// планировщик, пока рисует панель. В снимок входят и задачи внешнего
+    /// цикла (просьбы человека) — панель «Задачи» показывает работу, а не
+    /// только то, что успел создать планировщик.
     pub async fn snapshot(&self) -> Vec<Task> {
-        self.lock_active().await.values().cloned().collect()
+        let mut tasks: Vec<Task> = self.lock_active().await.values().cloned().collect();
+        tasks.extend(self.tracked.lock().await.iter().cloned());
+        tasks
+    }
+
+    /// Записать задачу внешнего цикла и сразу перевести её в «выполняется».
+    ///
+    /// Планировщик такие задачи не исполняет: у цикла агента свой цикл
+    /// «модель ↔ инструменты». Без записи панель «Задачи» была пуста всегда —
+    /// `submit` вызывался только в тестах, и человек видел «планировщик не
+    /// создавал задач» после каждой настоящей просьбы.
+    ///
+    /// # Errors
+    /// Строка, если переход состояния невозможен.
+    pub async fn record_started(&self, mut task: Task) -> Result<String, String> {
+        task.transition(TaskState::AwaitingPlanning)?;
+        task.transition(TaskState::Running)?;
+        let id = task.id.clone();
+        let mut tracked = self.tracked.lock().await;
+        tracked.push(task);
+        // Старые уходят первыми, завершённые — раньше выполняющихся: просьба,
+        // которая ещё работает, не должна исчезнуть из панели из-за давней
+        // истории. Предел держится всегда, а не «когда-нибудь потом».
+        while tracked.len() > MAX_TRACKED_TASKS {
+            let index = tracked
+                .iter()
+                .position(|item| item.state.is_terminal())
+                .unwrap_or(0);
+            tracked.remove(index);
+        }
+        Ok(id)
+    }
+
+    /// Закрыть задачу внешнего цикла итогом просьбы.
+    ///
+    /// # Errors
+    /// Строка, если задачи нет или переход состояния невозможен.
+    pub async fn record_finished(
+        &self,
+        task_id: &str,
+        result: OperationResult<String>,
+    ) -> Result<(), String> {
+        let mut tracked = self.tracked.lock().await;
+        let task = tracked
+            .iter_mut()
+            .find(|item| item.id == task_id)
+            .ok_or_else(|| format!("задача '{task_id}' не найдена"))?;
+        if task.state.is_terminal() {
+            return Ok(());
+        }
+        task.finish(result)
     }
 
     /// Следующая задача к исполнению (по приоритету, затем по id).
@@ -686,5 +748,63 @@ mod tests {
             .expect("снимок задач не должен зависать");
         assert_eq!(snapshot.len(), 1);
         assert_eq!(snapshot[0].id, id);
+    }
+
+    /// Просьба человека, исполненная циклом агента, видна в панели задач.
+    #[tokio::test]
+    async fn external_task_is_tracked_from_start_to_finish() {
+        let mgr = TaskManager::new();
+        let task = Task::new("chat", "скачай установщик", Priority(5));
+        let id = mgr.record_started(task).await.unwrap();
+        let snapshot = mgr.snapshot().await;
+        assert_eq!(snapshot.len(), 1);
+        assert_eq!(snapshot[0].state, TaskState::Running);
+        // Планировщик не должен считать такую задачу своей работой.
+        assert!(mgr.next_by_priority().await.is_none());
+
+        mgr.record_finished(&id, OperationResult::success("готово".to_string()))
+            .await
+            .unwrap();
+        let snapshot = mgr.snapshot().await;
+        assert_eq!(snapshot[0].state, TaskState::Completed);
+        assert_eq!(
+            snapshot[0].result.as_ref().unwrap().data.as_deref(),
+            Some("готово")
+        );
+    }
+
+    #[tokio::test]
+    async fn finishing_an_unknown_task_is_an_error() {
+        let mgr = TaskManager::new();
+        let error = mgr
+            .record_finished("нет-такой", OperationResult::success("x".to_string()))
+            .await
+            .expect_err("выдуманный id не закрывается");
+        assert!(error.contains("не найдена"), "{error}");
+    }
+
+    /// История внешних задач не растёт бесконечно: панель показывает
+    /// последние просьбы, а не всю сессию.
+    #[tokio::test]
+    async fn tracked_history_is_bounded() {
+        let mgr = TaskManager::new();
+        let mut ids = Vec::new();
+        for index in 0..MAX_TRACKED_TASKS + 5 {
+            let task = Task::new("chat", format!("просьба {index}"), Priority(5));
+            ids.push(mgr.record_started(task).await.unwrap());
+        }
+        for id in &ids {
+            // Самые старые задачи уже ушли из снимка — закрывать их нечего.
+            let _ = mgr
+                .record_finished(id, OperationResult::success("ок".to_string()))
+                .await;
+        }
+        let snapshot = mgr.snapshot().await;
+        assert_eq!(snapshot.len(), MAX_TRACKED_TASKS);
+        assert!(
+            !snapshot.iter().any(|task| task.id == ids[0]),
+            "самая старая задача должна уйти из снимка"
+        );
+        assert!(snapshot.iter().any(|task| task.id == ids[ids.len() - 1]));
     }
 }
